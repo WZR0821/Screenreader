@@ -2,8 +2,10 @@ import XCTest
 import UIKit
 @testable import ScreenTranslate
 
-/// 1.3.3: without 原图直译 a quick screenshot goes out as plain text, as it
-/// did before 1.3.0; the numbered blocks are only sent when something uses them.
+/// 1.3.3 sent a quick screenshot without 原图直译 as plain text. Since 1.5.0
+/// every screenshot keeps its pieces: quick mode as light numbered lines, so
+/// the reader can follow the screen's layout and pair each line with its
+/// source, professional mode as JSON blocks.
 final class Release133IntegrationTests: XCTestCase {
     private static func menu() -> Data {
         let format = UIGraphicsImageRendererFormat(); format.scale = 1
@@ -25,7 +27,7 @@ final class Release133IntegrationTests: XCTestCase {
         var all: [(request: Int, reply: Int, blocks: Bool)] { lock.lock(); defer { lock.unlock() }; return values }
     }
 
-    func testQuickScreenshotSendsPlainTextUnlessImageOverlayIsOn() async throws {
+    func testQuickScreenshotSendsNumberedLinesLighterThanProfessionalBlocks() async throws {
         let config = URLSessionConfiguration.ephemeral; config.protocolClasses = [StubURLProtocol.self]
         let session = URLSession(configuration: config)
         defer { session.invalidateAndCancel(); StubURLProtocol.registry.set(nil) }
@@ -43,15 +45,16 @@ final class Release133IntegrationTests: XCTestCase {
         }
         var settings = AppSettings(); settings.provider = .custom; settings.source = .english; settings.cacheTranslations = false
         settings.configuration.baseURL = "https://mock.test"; settings.configuration.model = "fixture"
-        XCTAssertFalse(TranslationPipeline.sendsBlocks(settings))
-        let pipeline = TranslationPipeline(client: APIClient(session: session))
-        let plain = try await pipeline.image(Self.menu(), settings: settings, key: "fixture-key")
-        XCTAssertNil(plain.blocks)
-        XCTAssertTrue(ImageTranslationLayout.items(in: plain).isEmpty)
-        XCTAssertTrue(plain.translated.contains("咖啡") && plain.translated.contains("450"))
-
-        settings.imageOverlay = true
         XCTAssertTrue(TranslationPipeline.sendsBlocks(settings))
+        let pipeline = TranslationPipeline(client: APIClient(session: session))
+        let quick = try await pipeline.image(Self.menu(), settings: settings, key: "fixture-key")
+        let pieces = try XCTUnwrap(quick.blocks)
+        XCTAssertTrue(pieces.allSatisfy { $0.sourceBox?.isValid == true && $0.original != nil })
+        XCTAssertNotNil(ScreenLayout.make(pieces))
+        XCTAssertFalse(ImageTranslationLayout.items(in: quick).isEmpty, "原图直译 can place it without another request")
+        XCTAssertTrue(quick.translated.contains("咖啡") && quick.translated.contains("450"))
+
+        settings.mode = .professional
         let overlay = try await pipeline.image(Self.menu(), settings: settings, key: "fixture-key")
         XCTAssertFalse(ImageTranslationLayout.items(in: overlay).isEmpty)
         XCTAssertTrue(overlay.blocks!.allSatisfy { $0.sourceBox?.isValid == true })
@@ -60,24 +63,25 @@ final class Release133IntegrationTests: XCTestCase {
         XCTAssertEqual(sent.map(\.blocks), [false, true])
         XCTAssertLessThan(sent[0].request, sent[1].request)
         XCTAssertLessThan(sent[0].reply, sent[1].reply)
-        let log = #"{"plainRequestBytes":\#(sent[0].request),"overlayRequestBytes":\#(sent[1].request),"plainReplyBytes":\#(sent[0].reply),"overlayReplyBytes":\#(sent[1].reply)}"#
-        print("RELEASE133_SIZES " + log)
-        let attachment = XCTAttachment(string: log); attachment.name = "1.3.3-request-size"; attachment.lifetime = .keepAlways; add(attachment)
+        let log = #"{"quickLinesRequestBytes":\#(sent[0].request),"professionalRequestBytes":\#(sent[1].request),"quickLinesReplyBytes":\#(sent[0].reply),"professionalReplyBytes":\#(sent[1].reply)}"#
+        print("RELEASE150_SIZES " + log)
+        let attachment = XCTAttachment(string: log); attachment.name = "1.5.0-request-size"; attachment.lifetime = .keepAlways; add(attachment)
     }
 
-    func testOnlyProfessionalModeOrImageOverlaySendsBlocks() {
+    func testEveryScreenshotSendsItsPieces() {
         var settings = AppSettings()
         for mode in [TranslationMode.quick, .professional] {
             for overlay in [false, true] {
                 settings.mode = mode; settings.imageOverlay = overlay
-                XCTAssertEqual(TranslationPipeline.sendsBlocks(settings), mode == .professional || overlay, "\(mode) \(overlay)")
+                XCTAssertTrue(TranslationPipeline.sendsBlocks(settings), "\(mode) \(overlay)")
             }
         }
     }
 
-    /// 原图直译 turned on after a plain quick result: the main button sends the
-    /// same screenshot again, this time with blocks, and only once.
-    @MainActor func testImageOverlayTurnedOnLaterTranslatesTheSameScreenshotOnce() async throws {
+    /// 原图直译 turned on after a quick result: since 1.5.0 the quick result
+    /// already carries positions, so the main button reopens it without
+    /// another request.
+    @MainActor func testImageOverlayTurnedOnLaterReusesTheQuickResult() async throws {
         let suite = "ScreenTranslate.Release133.\(UUID())"
         let defaults = UserDefaults(suiteName: suite)!
         let keychain = KeychainStore(service: suite)
@@ -102,20 +106,14 @@ final class Release133IntegrationTests: XCTestCase {
         model.translate()
         for _ in 0..<100 where model.busy { try await Task.sleep(nanoseconds: 100_000_000) }
         XCTAssertNil(model.error)
-        XCTAssertNil(try XCTUnwrap(model.result).blocks)
-        XCTAssertFalse(model.needsImageTranslation(store.settings), "With 原图直译 off the button reopens the text")
-
-        settings = store.settings; settings.imageOverlay = true
-        try store.save(settings, keys: [:])
-        XCTAssertTrue(model.needsImageTranslation(store.settings))
-        model.translate()
-        for _ in 0..<100 where model.busy { try await Task.sleep(nanoseconds: 100_000_000) }
-        XCTAssertNil(model.error)
         let placed = try XCTUnwrap(model.result)
         XCTAssertFalse(ImageTranslationLayout.items(in: placed).isEmpty)
         XCTAssertTrue(placed.translated.contains("早餐菜单"))
-        XCTAssertFalse(model.needsImageTranslation(store.settings), "A result with positions is reopened, so this cannot repeat")
-        XCTAssertEqual(requests.all.map(\.blocks), [false, true], "The second request reused the on-screen OCR with its blocks")
+
+        settings = store.settings; settings.imageOverlay = true
+        try store.save(settings, keys: [:])
+        XCTAssertFalse(model.needsImageTranslation(store.settings), "A result with positions is reopened")
+        XCTAssertEqual(requests.all.map(\.blocks), [false], "One numbered-line request, no professional blocks")
 
         // Edited text has no positions left; the button translates as usual.
         model.text += " Updated."

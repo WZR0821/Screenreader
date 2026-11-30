@@ -4,8 +4,10 @@ import ImageIO
 import UniformTypeIdentifiers
 @testable import ScreenTranslate
 
-/// Answers a stubbed request in the format it used: numbered blocks
-/// (professional mode, 原图直译) or plain text (quick mode without 原图直译).
+/// Answers a stubbed request in the format it used: JSON blocks
+/// (professional mode) are translated block by block; anything else
+/// (quick mode's numbered lines since 1.5.0, plain text) goes to `transform`
+/// whole, so tags such as "[3] " pass through unless `transform` changes them.
 func imageLayoutResponse(_ request: URLRequest, transform: (String) -> String) throws -> (Int, Data) {
     let body = try JSONSerialization.jsonObject(with: requestBody(request)) as! [String: Any]
     let text = (body["messages"] as! [[String: Any]]).last!["content"] as! String

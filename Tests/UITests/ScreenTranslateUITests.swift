@@ -85,8 +85,9 @@ final class ScreenTranslateUITests: XCTestCase {
         let heading = app.staticTexts["画面大意"]
         for _ in 0..<8 where !heading.isHittable { app.swipeUp() }
         XCTAssertTrue(heading.isHittable)
-        let original = app.buttons["查看原文"]
-        for _ in 0..<5 where !original.isHittable { app.swipeUp() }
+        // 1.5.0: the header's 原文 switch (逐行对照原文) shows the source.
+        let original = app.buttons["originalPairsToggle"]
+        for _ in 0..<5 where !original.isHittable { app.swipeDown() }
         XCTAssertTrue(original.isHittable); original.tap()
         let source = app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "ランチメニュー")).firstMatch
         for _ in 0..<8 where !source.isHittable { app.swipeUp() }

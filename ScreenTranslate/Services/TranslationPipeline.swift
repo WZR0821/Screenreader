@@ -154,12 +154,13 @@ struct TranslationPipeline {
         client.warmUp(configuration: settings.configuration)
     }
 
-    /// Numbered blocks keep OCR geometry for 原图直译 and structure for
-    /// professional mode. Quick mode without 原图直译 sends plain text, as it did
-    /// before 1.3.0: a shorter request and reply, so the answer arrives sooner.
-    static func sendsBlocks(_ settings: AppSettings) -> Bool {
-        settings.mode == .professional || settings.imageOverlay
-    }
+    /// Screenshot text always goes out as numbered pieces that keep their OCR
+    /// geometry: the reader rebuilds the screen's arrangement from it and pairs
+    /// each translation with its source line. Quick mode uses the light
+    /// numbered-line protocol (a few tokens per piece), professional mode its
+    /// JSON blocks. Before 1.5.0 quick mode without 原图直译 sent plain text,
+    /// which lost both the arrangement and the pairing.
+    static func sendsBlocks(_ settings: AppSettings) -> Bool { true }
 
     private func visualReference(_ data: Data, settings: AppSettings, direction: OCRTextDirection) async throws -> OCRResult? {
         do {

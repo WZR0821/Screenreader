@@ -89,17 +89,13 @@ final class ShortcutsSystemTests: XCTestCase {
         XCTAssertTrue(reading.exists)
         reading.tap()
         XCTAssertFalse(screenshotImage.exists)
-        let source = reader.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "截屏"))
+        // 1.5.0: no fold inside the page (a tap there can hide the system
+        // toolbar); 逐行对照原文 is a setting, off in this fixture.
         let original = reader.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "查看原文")).firstMatch
-        XCTAssertTrue(original.waitForExistence(timeout: 5))
-        let collapsedSourceCount = source.count
-        original.tap()
-        XCTAssertGreaterThan(source.count, collapsedSourceCount, "Native disclosure must expose the original without script")
-        let expanded = XCTAttachment(screenshot: system.screenshot()); expanded.name = "展开原文-1.8.1"; expanded.lifetime = .keepAlways; add(expanded)
-        XCTAssertTrue(close.exists, "Expanding original must not hide the system close control")
-        original.tap()
-        XCTAssertEqual(source.count, collapsedSourceCount, "Original can be collapsed again")
-        let clean = XCTAttachment(screenshot: system.screenshot()); clean.name = "精简全文首屏-1.8.1"; clean.lifetime = .keepAlways; add(clean)
+        XCTAssertFalse(original.exists)
+        XCTAssertTrue(reader.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "关闭键在窗口顶部")).firstMatch.exists)
+        XCTAssertTrue(close.exists)
+        let clean = XCTAttachment(screenshot: system.screenshot()); clean.name = "精简全文首屏-1.5.0"; clean.lifetime = .keepAlways; add(clean)
         // Check that tapping a non-interactive area does not make closing
         // unavailable in this runtime; do not change the system presentation.
         reader.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.25)).tap()

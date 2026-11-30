@@ -309,6 +309,9 @@ enum OCRLayout {
 
     private static func startsParagraph(after last: RecognizedLine, line: RecognizedLine, typicalHeight: Double) -> Bool {
         if last.vertical || line.vertical { return true }
+        // A post header (name, @handle, · and a short time) is its own line,
+        // not the start of the post's text.
+        if isPostHeader(last.text) { return true }
         if japaneseWrap(after: last, line: line) { return false }
         if line.text.range(of: #"^(?:[（(]注[）)]|※)"#, options: .regularExpression) != nil { return true }
                 let gap = last.y - (line.y + line.height)
@@ -355,6 +358,10 @@ enum OCRLayout {
         let emRatio = max(estimatedEm(last), estimatedEm(line)) / max(0.0001, min(estimatedEm(last), estimatedEm(line)))
         return gap >= -min(last.height, line.height) * 0.25
             && gap <= max(last.height, line.height) * 1.2 && emRatio < 1.2
+    }
+
+    static func isPostHeader(_ text: String) -> Bool {
+        text.count <= 60 && text.range(of: #"[@＠][A-Za-z0-9_.]{2,30}\s*[・•·]\s*\S{1,8}$"#, options: .regularExpression) != nil
     }
 
     private static func isAmount(_ text: String) -> Bool {

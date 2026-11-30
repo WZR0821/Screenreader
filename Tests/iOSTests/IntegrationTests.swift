@@ -80,7 +80,10 @@ final class OCRIntegrationTests: XCTestCase {
         let pipeline = TranslationPipeline(client: APIClient(session: session))
         let result = try await pipeline.image(Self.fixtureImage(), settings: settings, key: "fixture-key")
         XCTAssertTrue(result.translated.contains("你好，世界")); XCTAssertTrue(result.translated.contains("12345"))
-        XCTAssertTrue(ImageTranslationLayout.items(in: result).isEmpty, "Quick mode sends plain text unless 原图直译 is on")
+        // 1.5.0: quick mode numbers the screen's pieces, so the result keeps
+        // their positions (the reader rebuilds the layout from them). The
+        // 原图直译 picker still needs the setting (ResultContent).
+        XCTAssertNotNil(result.blocks); XCTAssertTrue(result.blocks!.allSatisfy { $0.original != nil && $0.sourceBox != nil })
         XCTAssertTrue(result.original.contains("12345"))
         XCTAssertGreaterThan(result.elapsed, 0)
     }
@@ -137,7 +140,9 @@ final class PersistenceIntegrationTests: XCTestCase {
         let config = URLSessionConfiguration.ephemeral; config.protocolClasses = [StubURLProtocol.self]
         let session = URLSession(configuration: config)
         defer { session.invalidateAndCancel(); StubURLProtocol.registry.set(nil) }
-        StubURLProtocol.registry.set { request in try imageLayoutResponse(request) { "你好，世界。" + $0 } }
+        // Every numbered piece gets the prefix, as every JSON block did before 1.5.0.
+        StubURLProtocol.registry.set { request in try imageLayoutResponse(request) {
+            $0.replacingOccurrences(of: #"(?m)^\[(\d+)\] "#, with: "[$1] 你好，世界。", options: .regularExpression) } }
         let model = TranslationViewModel(store: store, pipeline: TranslationPipeline(client: APIClient(session: session)))
         try model.acceptImage(OCRIntegrationTests.fixtureImage())
         model.translate()

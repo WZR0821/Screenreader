@@ -125,7 +125,6 @@ struct ErrorBanner: View {
 struct ResultContent: View {
     @Environment(\.appTheme) private var theme
     @ScaledMetric(relativeTo: .body) private var textScale = 1.0
-    @State private var originalExpanded = false
     @State private var showInformation = false
     @State private var copied = false
     @State private var copyCount = 0
@@ -147,6 +146,9 @@ struct ResultContent: View {
                 Text(compactHeading ? result.target : "译文").font(.subheadline.weight(.semibold))
                 if !compactHeading { Text(result.target).font(.caption).foregroundStyle(.secondary).padding(.leading, 6) }
                 Spacer(minLength: 4)
+                if hasOriginal, let store {
+                    OriginalPairsToggleButton(store: store)
+                }
                 if JapaneseFurigana.isJapanese(target: result.target), let store {
                     FuriganaToggleButton(store: store)
                 }
@@ -194,16 +196,32 @@ struct ResultContent: View {
             }
             if hasImageTranslation, showsImageTranslation, let sourceImageData {
                 ImageTranslationView(data: sourceImageData, result: result, isWorking: isWorking) { onReviewBlock?($0) }
+            } else if let layout = screenLayout {
+                ScreenLayoutReading(layout: layout, result: result, reader: theme.settings.reader, textScale: textScale,
+                    pairs: pairs, onReviewBlock: onReviewBlock, isWorking: isWorking)
+                    .textSelection(.enabled)
             } else {
             VStack(alignment: .leading, spacing: theme.settings.reader.paragraphSpacing) {
+                if let paired = pairedParagraphs {
+                    ForEach(Array(paired.enumerated()), id: \.offset) { index, pair in
+                        VStack(alignment: .leading, spacing: 1) {
+                            if let source = pair.original { sourceText(source, index: index) }
+                            JapaneseTranslationText(text: pair.translation, target: result.target, reader: theme.settings.reader, textScale: textScale)
+                                .accessibilityIdentifier(index == 0 ? "translationResult" : "translationParagraph-\(index)")
+                        }.frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                } else {
                 ForEach(Array(readingGroups.enumerated()), id: \.offset) { groupIndex, group in
                     let index = readingGroups.prefix(groupIndex).reduce(0) { $0 + $1.count }
                     let block = group[0]
                     if block.tableCells != nil {
                         TranslationTableView(blocks: group, firstIndex: index,
                             reader: theme.settings.reader, textScale: textScale, target: result.target, onReviewBlock: onReviewBlock, isWorking: isWorking,
-                            reviewableIDs: Set(group.filter { TranslationReview.canReview(result, blockID: $0.id) }.map(\.id)))
+                            reviewableIDs: Set(group.filter { TranslationReview.canReview(result, blockID: $0.id) }.map(\.id)),
+                            sources: pairs)
                     } else {
+                    VStack(alignment: .leading, spacing: 1) {
+                    if pairs, let source = OriginalPairing.original(of: block) { sourceText(source, index: index) }
                     HStack(alignment: .firstTextBaseline, spacing: 4) {
                     Group {
                         if let field = block.fieldParts {
@@ -235,30 +253,34 @@ struct ResultContent: View {
                     }
                     }
                     }
+                    }
+                }
                 }
             }
-            if !result.original.isEmpty && ((result.mode != .visual && result.imageMode != .visual) || result.visualOCR == true) {
-              DisclosureGroup("查看原文", isExpanded: $originalExpanded) {
-                Text(result.original).font(.subheadline).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(.top, 8)
-                if let raw = result.rawOCR {
-                    DisclosureGroup("完整识别文字（含已过滤项）") {
-                        Text(raw).font(.subheadline).foregroundStyle(.secondary).textSelection(.enabled)
-                            .fixedSize(horizontal: false, vertical: true).padding(.top, 8)
-                    }.padding(.top, 8)
-                }
-              }.font(.caption).foregroundStyle(.secondary).padding(.top, 2)
             }
+            if showsOriginalSection {
+                // No line-by-line pairing is known (vision mode, or paragraphs
+                // that do not line up): the source follows as one section.
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("原文").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    Text(result.original).font(.subheadline).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                        .accessibilityIdentifier("originalSection")
+                }.padding(.top, 4)
+            }
+            if pairs, let raw = result.rawOCR {
+                DisclosureGroup("完整识别文字（含已过滤项）") {
+                    Text(raw).font(.subheadline).foregroundStyle(.secondary).textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true).padding(.top, 8)
+                }.font(.caption).foregroundStyle(.secondary)
             }
             if hasReviews {
                 Text("已局部重译 · \((result.blocks ?? []).filter { $0.reviewEngine != nil }.count) 段")
                     .font(.caption).foregroundStyle(.secondary).accessibilityIdentifier("translationReviewSummary")
             }
         }
-        .onAppear { originalExpanded = theme.settings.reader.showOriginal }
-        .onChange(of: theme.settings.reader.showOriginal) { _, value in originalExpanded = value }
-        .onChange(of: result.id) { _, _ in originalExpanded = theme.settings.reader.showOriginal; copied = false; showsImageTranslation = true }
+        .onChange(of: result.id) { _, _ in copied = false; showsImageTranslation = true }
         .task(id: copyCount) {
             guard copyCount > 0 else { return }
             try? await Task.sleep(for: .seconds(2))
@@ -277,6 +299,32 @@ struct ResultContent: View {
             textScale: textScale, heading: block.kind == .heading, medium: alignment == .right, alignment: alignment)
     }
     private var hasReviews: Bool { result.blocks?.contains { $0.reviewEngine != nil } == true }
+    private var isVisual: Bool { result.mode == .visual || result.imageMode == .visual }
+    /// 逐行对照原文 (the setting also shapes the action button's page).
+    private var pairs: Bool { theme.settings.reader.showOriginal && hasOriginal }
+    private var hasOriginal: Bool { !result.original.isEmpty && (!isVisual || result.visualOCR == true) }
+    /// The screenshot's own arrangement, when the result carries its geometry.
+    private var screenLayout: ScreenLayout? {
+        guard !isVisual, let blocks = result.blocks else { return nil }
+        return ScreenLayout.make(blocks)
+    }
+    private var pairedParagraphs: [OriginalPairing.Pair]? {
+        guard pairs, !isVisual, result.blocks == nil else { return nil }
+        return OriginalPairing.paragraphs(original: result.original, translated: result.translated)
+    }
+    private var showsOriginalSection: Bool {
+        guard pairs else { return false }
+        if isVisual { return true }
+        guard let blocks = result.blocks else { return pairedParagraphs == nil }
+        // Results saved without the source of each block.
+        return !blocks.contains { $0.original != nil }
+    }
+    private func sourceText(_ text: String, index: Int) -> some View {
+        Text(text).font(theme.settings.reader.displayFont(scale: textScale * 0.82)).foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityIdentifier("translationSource-\(index)")
+    }
     private var readingGroups: [[ReadingBlock]] {
         var groups: [[ReadingBlock]] = []
         for block in result.blocks ?? ReadingBlock.plainText(result.translated) {

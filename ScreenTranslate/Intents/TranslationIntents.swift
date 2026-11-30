@@ -101,7 +101,7 @@ struct TranslateScreenshotDocumentIntent: AppIntent {
             let settings = await store.settings
             // Without 原图直译 the document holds text only, which opens sooner.
             let prepared = !settings.imageOverlay || ImageTranslationLayout.items(in: result).isEmpty ? nil
-                : await Task.detached(priority: .userInitiated) { SourceImagePresentation.prepare(image.data) }.value
+                : try await PromptCancellation.value(of: Task.detached(priority: .userInitiated) { SourceImagePresentation.prepare(image.data) })
             try Task.checkCancellation()
             let data = TranslationDocument.html(result, settings: settings, image: prepared)
             return .result(value: IntentFile(data: data, filename: "Screenreader.html", type: .html))

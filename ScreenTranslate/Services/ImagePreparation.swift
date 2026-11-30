@@ -44,7 +44,7 @@ enum ImagePreparation {
             try Task.checkCancellation()
             return PreparedVisionImage(overview: overview, details: details)
         }
-        return try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
+        return try await PromptCancellation.value(of: worker)
     }
 
     private static func encode(_ image: CGImage, maximumDimension: Int) throws -> Data {
@@ -91,6 +91,6 @@ enum ImagePreparation {
             try Task.checkCancellation()
             return output as Data
         }
-        return try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
+        return try await PromptCancellation.value(of: worker)
     }
 }

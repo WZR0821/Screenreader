@@ -19,42 +19,100 @@ enum TranslationDocument {
             }
             return output + escaped(source.substring(from: cursor))
         }
+        // 逐行对照原文: each piece's source sits right above its translation.
+        // There is no switch inside the page: in the system reader a tap can
+        // hide the toolbar that holds the close button.
+        let pairs = reader.showOriginal
+        let visual = result.imageMode == .visual || result.mode == .visual
         let blocks = result.blocks ?? ReadingBlock.plainText(result.translated)
-        var content = "", inList = false, inTable = false
-        for block in blocks {
-            let table = block.kind == .tableHeader || block.kind == .tableRow
-            if !table && inTable { content += "</tbody></table></div>"; inTable = false }
-            if block.kind == .listItem && !inList { content += "<ul>"; inList = true }
-            if block.kind != .listItem && inList { content += "</ul>"; inList = false }
-            if table && !inTable {
-                let columns = block.tableCells?.count ?? 0
-                let minimum = columns > 3 ? " style=\"min-width:\(columns * 112)px\"" : ""
-                content += "<div class=\"table-scroll\" role=\"region\" aria-label=\"表格，可左右滑动\" tabindex=\"0\"><table\(minimum)><tbody>"
-                inTable = true
+        var content = ""
+        var originalSection = ""
+        func source(_ text: String?) -> String {
+            guard pairs, let text else { return "" }
+            return "<div class=\"src\">\(escaped(text))</div>"
+        }
+        func translation(_ block: ReadingBlock) -> String {
+            if block.kind == .field, let parts = block.fieldParts {
+                return "<div class=\"field-row\"><span class=\"field-label\">\(rendered(parts.label))</span><span class=\"field-value\">\(rendered(parts.value))</span></div>"
             }
-            switch block.kind {
-            case .heading: content += "<h1>\(rendered(block.text))</h1>"
-            case .listItem: content += "<li\(block.hasVisibleListMarker ? " class=\"numbered\"" : "")>\(rendered(block.listText))</li>"
-            case .field:
-                if let parts = block.fieldParts {
-                    content += "<div class=\"field-row\"><span class=\"field-label\">\(rendered(parts.label))</span><span class=\"field-value\">\(rendered(parts.value))</span></div>"
-                } else { content += "<p class=\"field\">\(rendered(block.text))</p>" }
-            case .paragraph: content += "<p>\(rendered(block.text))</p>"
-            case .tableHeader, .tableRow:
+            return "<div class=\"tr\">\(rendered(block.text))</div>"
+        }
+        func table(_ rows: [ReadingBlock]) -> String {
+            let columns = rows.first?.tableCells?.count ?? 0
+            let minimum = columns > 3 ? " style=\"min-width:\(columns * 112)px\"" : ""
+            var html = "<div class=\"table-scroll\" role=\"region\" aria-label=\"表格，可左右滑动\" tabindex=\"0\"><table\(minimum)><tbody>"
+            for block in rows {
                 let tag = block.kind == .tableHeader ? "th" : "td"
-                content += "<tr>" + (block.tableCells ?? [block.text]).map {
+                if pairs, OriginalPairing.original(of: block) != nil, let original = block.original {
+                    html += "<tr class=\"src\">" + original.components(separatedBy: "\t").map { "<td>\(escaped($0.trimmingCharacters(in: .whitespaces)))</td>" }.joined() + "</tr>"
+                }
+                html += "<tr>" + (block.tableCells ?? [block.text]).map {
                     "<\(tag)\(tag == "th" ? " scope=\"col\"" : "")>\(rendered($0))</\(tag)>"
                 }.joined() + "</tr>"
             }
+            return html + "</tbody></table></div>"
         }
-        if inList { content += "</ul>" }
-        if inTable { content += "</tbody></table></div>" }
-        // Keep operational/quality diagnostics in the app and history, not in
-        // the document's reading area. Native HTML disclosure needs no script.
-        let visual = result.imageMode == .visual || result.mode == .visual
-        let hasOriginal = !result.original.isEmpty && (!visual || result.visualOCR == true)
-        let original = hasOriginal
-            ? "<details class=\"original\"\(reader.showOriginal ? " open" : "")><summary>查看原文</summary><p>\(escaped(result.original))</p></details>" : ""
+        if !visual, let layout = ScreenLayout.make(blocks) {
+            // The screenshot's own arrangement: side-by-side pieces share a row
+            // at their own positions; spacing follows the screen.
+            let spacingScale = min(1.8, max(0.5, reader.paragraphSpacing / 14))
+            for (index, row) in layout.rows.enumerated() {
+                let top = index == 0 ? "" : "margin-top:\(Self.number(row.spaceBefore * spacingScale))em"
+                if row.isTable {
+                    content += "<div class=\"row-table\" style=\"\(top)\">\(table(row.items.map(\.block)))</div>"
+                    continue
+                }
+                var columns: [String] = []
+                for (gapIndex, gap) in row.gaps.enumerated() {
+                    columns.append(row.isFixedIndent(gapIndex) ? "\(Self.number(gap * 100))%"
+                        : "minmax(0,\(Self.number(max(0.001, gap * 100)))fr)")
+                    if gapIndex < row.items.count { columns.append("auto") }
+                }
+                content += "<div class=\"row\" style=\"grid-template-columns:\(columns.joined(separator: " "));\(top)\">"
+                for (itemIndex, item) in row.items.enumerated() {
+                    var style = "grid-column:\(itemIndex * 2 + 2)"
+                    if item.scale != 1 { style += ";font-size:\(Self.number(item.scale))em" }
+                    if item.align == .center { style += ";text-align:center" }
+                    if item.align == .trailing { style += ";text-align:right" }
+                    let heading = item.block.kind == .heading ? " heading" : ""
+                    content += "<div class=\"cell\(heading)\" style=\"\(style)\">\(source(OriginalPairing.original(of: item.block)))\(translation(item.block))</div>"
+                }
+                content += "</div>"
+            }
+        } else if result.blocks == nil, !visual, pairs, let paired = OriginalPairing.paragraphs(original: result.original, translated: result.translated) {
+            for pair in paired {
+                content += "<div class=\"flow\">\(source(pair.original))<div class=\"tr\">\(rendered(pair.translation))</div></div>"
+            }
+        } else {
+            var tableRows: [ReadingBlock] = []
+            var inList = false
+            for block in blocks {
+                let isTable = block.kind == .tableHeader || block.kind == .tableRow
+                if !isTable, !tableRows.isEmpty { content += table(tableRows); tableRows = [] }
+                if block.kind == .listItem && !inList { content += "<ul>"; inList = true }
+                if block.kind != .listItem && inList { content += "</ul>"; inList = false }
+                let original = result.blocks == nil ? "" : source(OriginalPairing.original(of: block))
+                switch block.kind {
+                case .heading: content += "\(original)<h1>\(rendered(block.text))</h1>"
+                case .listItem: content += "<li\(block.hasVisibleListMarker ? " class=\"numbered\"" : "")>\(original)\(rendered(block.listText))</li>"
+                case .field:
+                    if let parts = block.fieldParts {
+                        content += "\(original)<div class=\"field-row\"><span class=\"field-label\">\(rendered(parts.label))</span><span class=\"field-value\">\(rendered(parts.value))</span></div>"
+                    } else { content += "\(original)<p class=\"field\">\(rendered(block.text))</p>" }
+                case .paragraph: content += "\(original)<p>\(rendered(block.text))</p>"
+                case .tableHeader, .tableRow: tableRows.append(block)
+                }
+            }
+            if inList { content += "</ul>" }
+            if !tableRows.isEmpty { content += table(tableRows) }
+            // No pairing is known (vision mode, or paragraphs that do not line
+            // up): the source follows the text as one section.
+            let hasOriginal = !result.original.isEmpty && (!visual || result.visualOCR == true)
+            let blocksCarrySource = result.blocks?.contains { $0.original != nil } == true
+            if pairs, hasOriginal, visual || !blocksCarrySource {
+                originalSection = "<section class=\"original\"><h2>原文</h2><p>\(escaped(result.original))</p></section>"
+            }
+        }
         let colorScheme: String
         switch settings.appearance { case .system: colorScheme = "light dark"; case .light: colorScheme = "light"; case .dark: colorScheme = "dark" }
         let base = settings.accentTheme == .custom ? settings.customAccent : settings.accentTheme.color
@@ -69,6 +127,7 @@ enum TranslationDocument {
         switch result.target { case "Japanese", "日语", "日本語": language = "ja"; case "英语", "English": language = "en"; default: language = "zh-Hans" }
         let rubyControl = japanese
             ? "<input type=\"checkbox\" id=\"show-furigana\"\(reader.showJapaneseFurigana ? " checked" : "")><label for=\"show-furigana\">日语注音</label>" : ""
+        let screenClass = !visual && ScreenLayout.make(blocks) != nil ? " class=\"screen\"" : ""
         let imageContent = image.map { ImageTranslationDocument.fragment(result, image: $0, rendered: rendered) } ?? ""
         let document = """
         <!doctype html><html lang="\(language)"><head><meta charset="utf-8">
@@ -77,11 +136,12 @@ enum TranslationDocument {
         <title>读屏</title>
         <style>
         :root { color-scheme:\(colorScheme); }
-        body { margin:0; padding:20px max(20px, env(safe-area-inset-right)) max(24px, env(safe-area-inset-bottom)) max(20px, env(safe-area-inset-left)); background:var(--paper); color:var(--ink); -webkit-text-size-adjust:100%; font:\(reader.fontSize)px/\(reader.htmlLineHeight) \(reader.font.cssFamily); font-weight:\(reader.emphasized ? 500 : 400); line-break:strict; word-break:normal; }
+        body { margin:0; padding:14px max(18px, env(safe-area-inset-right)) max(24px, env(safe-area-inset-bottom)) max(18px, env(safe-area-inset-left)); background:var(--paper); color:var(--ink); -webkit-text-size-adjust:100%; font:\(reader.fontSize)px/\(reader.htmlLineHeight) \(reader.font.cssFamily); font-weight:\(reader.emphasized ? 500 : 400); line-break:strict; word-break:normal; }
         .reader { max-width:680px; margin:auto; }
-        .reader-header { display:flex; flex-wrap:wrap; justify-content:space-between; gap:8px; padding-bottom:16px; margin-bottom:20px; border-bottom:1px solid var(--line); font:500 13px/1.5 -apple-system, BlinkMacSystemFont, sans-serif; color:var(--muted); }
+        .reader-header { display:flex; flex-wrap:wrap; justify-content:space-between; column-gap:8px; padding-bottom:8px; margin-bottom:12px; border-bottom:1px solid var(--line); font:500 13px/1.45 -apple-system, BlinkMacSystemFont, sans-serif; color:var(--muted); }
         .reader-header strong { color:var(--ink); font-weight:600; }
-        .target-note { margin:-6px 0 18px; font:400 13px/1.5 -apple-system, BlinkMacSystemFont, sans-serif; color:var(--muted); }
+        .reader-header .close-hint { flex-basis:100%; font-weight:400; font-size:12px; }
+        .target-note { margin:-4px 0 12px; font:400 13px/1.5 -apple-system, BlinkMacSystemFont, sans-serif; color:var(--muted); }
         main { margin:0; }
         h1,p,li { white-space:pre-wrap; overflow-wrap:anywhere; margin:0 0 \(reader.paragraphSpacing)px; }
         h1 { font-size:\(reader.fontSize + 3)px; font-weight:600; }
@@ -97,9 +157,18 @@ enum TranslationDocument {
         td,th { padding:9px 8px; vertical-align:top; white-space:pre-wrap; overflow-wrap:anywhere; text-align:left; border-bottom:1px solid rgba(128,128,128,0.2); }
         td:first-child,th:first-child { padding-left:0; } td:last-child,th:last-child { padding-right:0; text-align:right; }
         th { font-weight:600; font-size:0.9em; }
-        summary { cursor:pointer; color:var(--accent); font-size:0.85em; min-height:44px; display:list-item; align-content:center; }
-        .original { margin-top:24px; padding-top:8px; border-top:1px solid var(--line); color:var(--muted); }
-        .original p { margin-top:12px; font-size:0.9em; }
+        .screen { line-height:\(Self.number(max(1.25, reader.htmlLineHeight - 0.15))); }
+        .row { display:grid; column-gap:0.5em; align-items:start; }
+        .cell { min-width:0; white-space:pre-wrap; overflow-wrap:anywhere; }
+        .cell.heading { font-weight:600; }
+        .cell .field-row { margin:0; column-gap:0.6em; }
+        .src { color:var(--muted); font-size:0.82em; line-height:1.35; white-space:pre-wrap; overflow-wrap:anywhere; margin-bottom:1px; }
+        .flow { margin:0 0 \(reader.paragraphSpacing)px; white-space:pre-wrap; overflow-wrap:anywhere; }
+        .src + h1, .src + p, .src + .field-row { margin-top:0; }
+        tr.src td { color:var(--muted); font-size:0.82em; padding-bottom:0; border-bottom:none; }
+        .original { margin-top:20px; padding-top:8px; border-top:1px solid var(--line); color:var(--muted); }
+        .original h2 { margin:0; font-size:0.8em; font-weight:600; }
+        .original p { margin-top:6px; font-size:0.9em; }
         ruby { display:inline; ruby-position:over; ruby-align:center; }
         rt { display:none; font-size:0.5em; font-weight:400; -webkit-user-select:none; user-select:none; }
         #show-furigana:checked ~ main ruby { display:revert; }
@@ -110,9 +179,15 @@ enum TranslationDocument {
         label[for="show-furigana"] { display:inline-flex; align-items:center; min-height:44px; box-sizing:border-box; margin:0 0 18px; padding:0 16px; border:1px solid var(--line); border-radius:22px; background:var(--tint); color:var(--muted); font:500 14px/1.5 -apple-system, BlinkMacSystemFont, sans-serif; cursor:pointer; }
         \(appearance)
         \(imageContent.isEmpty ? "" : ImageTranslationDocument.css)
-        </style></head><body><div class="reader"><header class="reader-header"><strong>读屏 · 译文</strong><span>\(escaped(result.sourceLanguages)) → \(escaped(result.target))</span></header>\(targetNote)\(rubyControl)\(imageContent)<main>\(content)</main>\(original)</div></body></html>
+        </style></head><body><div class="reader"><header class="reader-header"><strong>读屏 · 译文</strong><span>\(escaped(result.sourceLanguages)) → \(escaped(result.target))</span><span class="close-hint">关闭键在窗口顶部；看不到时，轻点一下页面空白处。</span></header>\(targetNote)\(rubyControl)\(imageContent)<main\(screenClass)>\(content)</main>\(originalSection)</div></body></html>
         """
         return Data(document.utf8)
+    }
+
+    /// CSS number without float noise ("0.3", not "0.30000000000000004").
+    static func number(_ value: Double) -> String {
+        let rounded = (value * 1000).rounded() / 1000
+        return rounded == rounded.rounded() ? String(Int(rounded)) : String(rounded)
     }
 
     static func escaped(_ text: String) -> String {

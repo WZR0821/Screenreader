@@ -359,11 +359,10 @@ final class TranslationViewModel: ObservableObject {
         result = nil; error = nil
     }
 
-    /// 原图直译 was turned on after a quick translation that went out as plain
-    /// text. That result has no positions to place on the screenshot, but the
-    /// on-screen OCR still has them, so the main button translates again
-    /// instead of reopening the result. A block request always comes back
-    /// with blocks, so this cannot repeat once it has run.
+    /// 原图直译 was turned on after a quick translation without positions:
+    /// one saved before 1.5.0, or a reply that ignored the numbered lines and
+    /// fell back to plain text. The on-screen OCR still has the positions, so
+    /// the main button translates again instead of reopening the result.
     func needsImageTranslation(_ settings: AppSettings) -> Bool {
         guard settings.imageOverlay, settings.imageMode != .visual, !busy, imageData != nil,
               let result, result.mode == .quick, result.imageMode == .text, result.blocks == nil,

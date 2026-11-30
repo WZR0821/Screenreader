@@ -119,8 +119,8 @@ final class PreferencesIntegrationTests: XCTestCase {
         XCTAssertTrue(html.contains("&lt;script&gt;not executable&lt;/script&gt;")); XCTAssertFalse(html.contains("<script>"))
         settings.reader.showOriginal = false
         let collapsed = String(decoding: TranslationDocument.html(value, settings: settings), as: UTF8.self)
-        XCTAssertTrue(collapsed.contains("<details class=\"original\"><summary>查看原文</summary>"))
-        XCTAssertTrue(collapsed.contains("not executable"), "Original must remain available on demand")
-        XCTAssertFalse(collapsed.contains("class=\"original\" open"))
+        // 1.5.0: no fold inside the page; 逐行对照原文 decides.
+        XCTAssertFalse(collapsed.contains("<details")); XCTAssertFalse(collapsed.contains("not executable"))
+        XCTAssertTrue(html.contains("<h2>原文</h2>"), "Blocks saved without their source: the source follows as a section")
     }
 }

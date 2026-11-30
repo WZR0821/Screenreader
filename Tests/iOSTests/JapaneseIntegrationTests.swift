@@ -106,8 +106,10 @@ final class JapaneseIntegrationTests: XCTestCase {
         XCTAssertTrue(result.original.contains("特製ソース"))
         XCTAssertEqual(result.blocks?.filter { $0.kind == .heading }.map(\.text), ["文字大意", "画面大意"])
         XCTAssertEqual(result.blocks?.filter { $0.kind == .listItem }.count, 4)
-        let html = String(decoding: TranslationDocument.html(result, settings: settings), as: UTF8.self)
-        XCTAssertTrue(html.contains("<summary>查看原文</summary>")); XCTAssertTrue(html.contains("<h1>画面大意</h1>"))
+        var shown = settings; shown.reader.showOriginal = true
+        let html = String(decoding: TranslationDocument.html(result, settings: shown), as: UTF8.self)
+        XCTAssertTrue(html.contains("<h2>原文</h2>")); XCTAssertTrue(html.contains("特製ソース")); XCTAssertTrue(html.contains("<h1>画面大意</h1>"))
+        XCTAssertFalse(String(decoding: TranslationDocument.html(result, settings: settings), as: UTF8.self).contains("特製ソース"))
         XCTAssertTrue(html.contains("不加酱汁")); XCTAssertFalse(html.contains("未生成本地 OCR"))
     }
 

@@ -55,7 +55,7 @@ final class ScreenreaderIntegrationTests: XCTestCase {
             let html = String(decoding: TranslationDocument.html(result), as: UTF8.self)
             let code = target == .english ? "en" : (target == .japanese ? "ja" : "zh-Hans")
             XCTAssertTrue(html.contains("<html lang=\"\(code)\""))
-            XCTAssertTrue(html.contains("Last item")); XCTAssertTrue(html.contains("<summary>查看原文</summary>"))
+            XCTAssertTrue(html.contains("Last item")); XCTAssertFalse(html.contains("<details"))
             XCTAssertFalse(html.contains("fixture"), "Diagnostics must not fill the reading area")
         }
     }
@@ -90,7 +90,6 @@ final class RefinementReaderTests: XCTestCase {
           marked:[...document.querySelectorAll('li.numbered')].map(x=>x.textContent),
           price:document.querySelector('.field-value').textContent,
           last:document.querySelector('main').lastChild.textContent,
-          summary:document.querySelector('summary').textContent,
           paragraphs:[...document.querySelectorAll('main>p')].map(x=>x.textContent)}))()
         """) as! [String: Any]
         XCTAssertLessThanOrEqual(stats["width"] as! Double, (stats["viewport"] as! Double) + 1)
@@ -98,7 +97,6 @@ final class RefinementReaderTests: XCTestCase {
         XCTAssertEqual(stats["marked"] as! [String], ["⚠️ Contains nuts", "1. Water", "2. Tea"])
         XCTAssertEqual(stats["price"] as? String, "¥1,100")
         XCTAssertEqual(stats["last"] as? String, "Final note: no substitutions.")
-        XCTAssertEqual(stats["summary"] as? String, "查看原文")
         XCTAssertTrue((stats["paragraphs"] as! [String]).contains("1.5 kg · 2026/10/06 · Thanks ❤️"))
         let image = try await view.takeSnapshot(configuration: nil)
         let attachment = XCTAttachment(image: image); attachment.name = "build17-English-reader-320-large"; attachment.lifetime = .keepAlways; add(attachment)

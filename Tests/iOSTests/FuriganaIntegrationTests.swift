@@ -70,7 +70,8 @@ final class FuriganaIntegrationTests: XCTestCase {
     }
 
     func testFullReaderRubyToggleEscapesContentAndDoesNotAnnotateOriginalOrChinese() {
-        var settings = AppSettings(); settings.reader.showJapaneseFurigana = true
+        // 1.5.0: the source is on the page only with 逐行对照原文.
+        var settings = AppSettings(); settings.reader.showJapaneseFurigana = true; settings.reader.showOriginal = true
         var value = TranslationResult(original: "日本語 <script>source</script>", translated: "日本語 <script>translation</script>",
             sourceLanguages: "中文", target: "日语", engine: "fixture", elapsed: 0.1)
         value.blocks = [.init(id: 1, text: value.translated, kind: .paragraph),

@@ -130,7 +130,9 @@ final class TranslationInteractionTests: XCTestCase {
             .init(id: 5, text: "紅茶\t三百円\t二\t温かい飲み物\t無料", kind: .tableRow)]
         let value = TranslationResult(original: "Original text <script>source</script>", translated: blocks.map(\.text).joined(separator: "\n\n"),
             sourceLanguages: "英语", target: "日语", engine: "fixture", elapsed: 0.1, blocks: blocks)
-        var settings = AppSettings(); settings.reader.showJapaneseFurigana = true
+        // 1.5.0: the source is on the page only with 逐行对照原文; these blocks
+        // carry none of their own, so it follows the translation as a section.
+        var settings = AppSettings(); settings.reader.showJapaneseFurigana = true; settings.reader.showOriginal = true
         let html = String(decoding: TranslationDocument.html(value, settings: settings), as: UTF8.self)
         let web = WKWebView(frame: CGRect(x: 0, y: 0, width: 320, height: 700))
         let loaded = expectation(description: "Reader loaded")
@@ -151,8 +153,9 @@ final class TranslationInteractionTests: XCTestCase {
         XCTAssertEqual(metrics["after"] as? Bool, true); XCTAssertEqual(metrics["original"] as? String, value.original)
         XCTAssertGreaterThanOrEqual(metrics["hit"] as! Double, 44)
         XCTAssertEqual(metrics["tableScroll"] as? Bool, true); XCTAssertNotEqual(metrics["ruby"] as? String, "none")
-        let open = try await web.evaluateJavaScript("document.querySelector('summary').click(); document.querySelector('.original').open")
-        XCTAssertEqual(open as? Bool, true)
+        // Nothing on the page folds: a tap near the top must not hide Quick Look's close button.
+        let folds = try await web.evaluateJavaScript("document.querySelectorAll('details, summary').length")
+        XCTAssertEqual(folds as? Int, 0)
         let image = try await web.takeSnapshot(configuration: nil)
         let attachment = XCTAttachment(image: image); attachment.name = "快捷指令全文窗口-320pt"
         attachment.lifetime = .keepAlways; add(attachment)

@@ -7,7 +7,7 @@
 
 | 平台 | 当前版本 | 开发者 | 许可 |
 |---|---|---|---|
-| iOS 18+（iPhone） | 1.4.0（build 33） | Jerry Wong | [MIT](LICENSE) |
+| iOS 18+（iPhone） | 1.5.0（build 34） | Jerry Wong | [MIT](LICENSE) |
 
 ## 主要功能
 
@@ -57,9 +57,9 @@
 
 ### 操作按钮与全文阅读
 
-已提供完整的 **截屏 → 翻译截图全文 → 快速查看** 快捷指令。结果窗口可上下滚动阅读全文，展开“查看原文”核对识别内容。已有“屏译全文”指令保持兼容。
+已提供完整的 **截屏 → 翻译截图全文 → 快速查看** 快捷指令。结果窗口按截图原来的位置排版（并排的内容仍在一行，居中的仍居中，聊天里自己发的消息靠右），可上下滚动阅读全文；打开“逐行对照原文”后，每段原文显示在它的译文正上方。运行中点快捷指令的停止按钮会立刻停下。已有“屏译全文”指令保持兼容。
 
-App 内和全文文稿可设置字体、字重、字号、行距、段距与原文默认展开状态。复制、分享和翻译记录均保留完整译文。
+App 内和全文文稿可设置字体、字重、字号、行距、段距，以及是否逐行对照原文。复制、分享和翻译记录均保留完整译文。
 
 ### API 与模式提示词
 
@@ -85,7 +85,7 @@ App 内和全文文稿可设置字体、字重、字号、行距、段距与原�
 
 ## 下载与安装
 
-安装包在 [GitHub Releases](https://github.com/WZR0821/Screenreader/releases/latest)。`Screenreader-iOS-v1.4.0-build33-unsigned.ipa` 是 iPhoneOS arm64 未签名 Release，需要自行签名后安装，最低 iOS 18。
+安装包在 [GitHub Releases](https://github.com/WZR0821/Screenreader/releases/latest)。`Screenreader-iOS-v1.5.0-build34-unsigned.ipa` 是 iPhoneOS arm64 未签名 Release，需要自行签名后安装，最低 iOS 18。
 
 ### 开始使用
 
@@ -117,7 +117,7 @@ xcodebuild build -project ScreenTranslate.xcodeproj -scheme ScreenTranslate \
 
 python3 Scripts/package_unsigned_ipa.py \
   work/DeviceBuild/Build/Products/Release-iphoneos/ScreenTranslate.app \
-  work/release-1.4.0/Screenreader-iOS-v1.4.0-build33-unsigned.ipa
+  work/release-1.5.0/Screenreader-iOS-v1.5.0-build34-unsigned.ipa
 ```
 
 在模拟器上跑测试时，测试包要让 Xcode 正常做本地签名（不要加 `CODE_SIGNING_ALLOWED=NO`）；否则 App 读写不了钥匙串，测试数据存不进去，依赖 API Key 的测试会失败。本仓库在 iCloud 同步的 `~/Documents` 里，放在仓库内的编译产物会带上扩展属性，codesign 会报 `resource fork, Finder information, or similar detritus not allowed`。所以测试编译目录要放在 iCloud 之外：
@@ -125,7 +125,7 @@ python3 Scripts/package_unsigned_ipa.py \
 ```sh
 xcodebuild build-for-testing -project ScreenTranslate.xcodeproj -scheme ScreenTranslate \
   -configuration Debug -destination 'generic/platform=iOS Simulator' \
-  -derivedDataPath /Users/Shared/ScreenreaderBuilds/1.4.0-test -jobs 2
+  -derivedDataPath /Users/Shared/ScreenreaderBuilds/1.5.0-test -jobs 2
 ```
 
 各版本的测试范围和结果见 [更新记录的“各版验证记录”](Docs/CHANGELOG.md#各版验证记录)。
@@ -146,6 +146,7 @@ xcodebuild build-for-testing -project ScreenTranslate.xcodeproj -scheme ScreenTr
 
 ## 版本记录
 
+- **1.5.0（34）**：全文窗口和 App 里的结果按截图原来的样子排；“显示原文”改成逐行对照；快捷指令停止后立刻停下。[更新说明](Docs/Release-1.5.0/更新说明.md)
 - **1.4.0（33）**：操作按钮、截图和识图也按语言优先级改译：按画面的主要内容判断，链接和界面上的短标签不算。和早先的内部测试包 1.4.0（28）无关。[更新说明](Docs/Release-1.4.0/更新说明.md)
 - **1.3.4（32）**：语言优先级。自动识别出原文已经是目标语言时，按 中文 › 日语 › 英语 的顺序改译成另一种语言；顺序可调，可关闭。[更新说明](Docs/Release-1.3.4/更新说明.md)
 - **1.3.3（31）**：截图翻译默认只出文字，“原图直译”改成默认关闭的开关；快速模式提速；原图直译按原文的行位和颜色排。[更新说明](Docs/Release-1.3.3/更新说明.md)
@@ -164,11 +165,12 @@ xcodebuild build-for-testing -project ScreenTranslate.xcodeproj -scheme ScreenTr
 
 - 翻译范围为提供的截图，不会自动滚动原 App 获取屏外内容。
 - 模糊、微小竖排和艺术字可能识别不全；可明确选择识图重试，模型也不应猜补无法辨认的文字。
-- 全文窗口使用系统 Quick Look，其关闭工具栏、推荐应用和高度由 iOS 控制。
+- 全文窗口使用系统 Quick Look，其关闭工具栏、推荐应用和高度由 iOS 控制；工具栏被收起时轻点页面可以让它重新出现，这是系统的行为。
+- 按原屏排版靠识字得到的位置：聊天气泡很宽时分不清是哪一方发的，就按左对齐排；头像、图标被认成的字也会显示出来。
 - Apple 系统翻译在 App 前台运行，可能需要下载语言包；操作按钮使用已配置 API。
 - 只提供未签名 IPA，安装前要自己签名。
 - 语言优先级靠本机判断原文语言：键盘输入的日语词如果只有中日文共用的汉字（“山田”“学生”），默认顺序下会被当成中文；少于 20 个字母的拉丁字母内容一律当成英语。翻译页在发送前会显示实际译成什么。截图和识图按本机识字的结果判断，整屏都是很短的消息时可能判断不出来，照常按所选的目标语言翻译。
-- 1.3.3 到 1.4.0 的回归都在模拟器上完成，没有上真机；1.3.3 的提速没有用真实密钥计时，1.3.2 新增的供应商和 1.3.4、1.4.0 的改译也没有用真实密钥连过。
+- 1.3.3 到 1.5.0 的回归都在模拟器上完成，没有上真机；1.3.3 的提速没有用真实密钥计时，1.3.2 新增的供应商和 1.3.4、1.4.0 的改译也没有用真实密钥连过，1.5.0 的编号回复没有用真实模型试过。
 
 ## 许可与致谢
 

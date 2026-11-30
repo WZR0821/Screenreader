@@ -254,7 +254,7 @@ struct SettingsView: View {
                 Toggle("原图直译", isOn: setting(\.imageOverlay))
                     .accessibilityIdentifier("imageOverlayToggle")
             } header: { Text("模式与识字").sectionTitle() } footer: {
-                Text("快速模式完整简译；专业模式保留段落、列表及价格关系；识图模式解释文字与画面。也可在翻译页切换。原图直译把截图译文叠在原文位置；开启后，AI 快速模式会多用一些 token，也会慢一点。")
+                Text("快速模式完整简译；专业模式保留段落、列表及价格关系；识图模式解释文字与画面。也可在翻译页切换。截图按行编号送去翻译，译文按截图原来的版面排列，也能逐行对照原文。原图直译把截图译文叠在原文位置。")
             }
             Section {
                 Toggle("每次运行时选择模式", isOn: setting(\.askModeInShortcuts))

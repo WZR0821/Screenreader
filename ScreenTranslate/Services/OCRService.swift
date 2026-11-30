@@ -40,9 +40,8 @@ struct OCRService {
         guard data.count <= 25 * 1_024 * 1_024 else { throw TranslationError.imageTooLarge }
         // Vision is synchronous; keep it off the UI and App Intent presentation thread.
         let worker = Task.detached(priority: .userInitiated) { try Self.recognizeSynchronously(data, source: source, customWords: customWords, cleanScreenText: cleanScreenText, mode: mode, direction: direction) }
-        return try await withTaskCancellationHandler {
-            try await worker.value
-        } onCancel: { worker.cancel() }
+        // Stopping returns at once; Vision's current pass is abandoned.
+        return try await PromptCancellation.value(of: worker)
     }
 
     static func recognizeSynchronously(_ data: Data, source language: SourceLanguage = .automatic, customWords: [String] = [], cleanScreenText: Bool = true, mode: TranslationMode = .professional, direction: OCRTextDirection = .automatic) throws -> OCRResult {

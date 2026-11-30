@@ -30,7 +30,7 @@ struct JapaneseTranslationText: View {
                 Text(text).font(reader.displayFont(scale: textScale, heading: heading))
                     .fontWeight(semibold ? .semibold : (heading ? .semibold : (reader.emphasized || medium ? .medium : .regular)))
                     .lineSpacing(reader.lineSpacing * textScale)
-                    .multilineTextAlignment(alignment == .right ? .trailing : .leading)
+                    .multilineTextAlignment(alignment == .right ? .trailing : (alignment == .center ? .center : .leading))
                     .textSelection(.enabled)
             }
         }.fixedSize(horizontal: false, vertical: true)

@@ -70,16 +70,25 @@ struct APIClient {
         guard imageDetails.count <= 2, imageBytes <= 8_388_608 else { throw TranslationError.imageTooLarge }
         let clean = try TextPreparation.validated(text)
         let layoutMode = preserveBlocks && imageJPEG == nil
+        // Quick mode pairs screen pieces with numbered lines; professional mode
+        // keeps its strict JSON protocol.
+        let lineMode = layoutMode && settings.mode == .quick && readingBlocks?.isEmpty == false
         let request = Request(settings: settings, apiKey: apiKey, timeout: timeout, fromImageText: fromImageText)
-        let output: TranslationOutput
+        var output: TranslationOutput
         if imageJPEG == nil, clean.count > TranslationChunking.threshold,
-           let chunked = try await translateInChunks(clean, layoutMode: layoutMode, readingBlocks: readingBlocks,
+           let chunked = try await translateInChunks(clean, layoutMode: layoutMode, lineMode: lineMode, readingBlocks: readingBlocks,
                                                      request: request, onPartial: onPartial) {
             output = chunked
         } else {
-            let layout = layoutMode ? ProfessionalLayout(clean, readingBlocks: readingBlocks) : nil
-            output = try await translateOnce(clean, layout: layout, request: request,
+            let layout = layoutMode && !lineMode ? ProfessionalLayout(clean, readingBlocks: readingBlocks) : nil
+            let lines = lineMode ? readingBlocks.map(NumberedLines.init) : nil
+            output = try await translateOnce(clean, layout: layout, lines: lines, request: request,
                                              imageJPEG: imageJPEG, imageDetails: imageDetails, onPartial: onPartial)
+        }
+        if lineMode, let blocks = output.blocks {
+            let folded = NumberedLines.folded(blocks)
+            output.blocks = folded
+            output.text = folded.map(\.text).joined(separator: "\n\n")
         }
         try Self.validateOutputLanguage(output.text, target: settings.target, fromImage: imageJPEG != nil)
         return output
@@ -94,8 +103,32 @@ struct APIClient {
     }
 
     /// Returns nil when the text fits in one request.
-    private func translateInChunks(_ clean: String, layoutMode: Bool, readingBlocks: [ReadingBlock]?,
+    private func translateInChunks(_ clean: String, layoutMode: Bool, lineMode: Bool = false, readingBlocks: [ReadingBlock]?,
                                    request: Request, onPartial: PartialHandler?) async throws -> TranslationOutput? {
+        if lineMode, let readingBlocks {
+            let groups = TranslationChunking.blockGroups(readingBlocks)
+            guard groups.count > 1 else { return nil }
+            let collector = onPartial.map {
+                PartialTextCollector(count: groups.count, separators: Array(repeating: "\n", count: groups.count - 1), emit: $0)
+            }
+            let outputs = try await TranslationChunking.run(count: groups.count) { index in
+                let group = groups[index]
+                let partial: PartialHandler? = collector.map { collector in { @Sendable text in collector.update(index, text) } }
+                return try await self.translateOnce(group.map(\.text).joined(separator: "\n\n"), layout: nil,
+                                                    lines: NumberedLines(group), request: request,
+                                                    imageJPEG: nil, imageDetails: [], onPartial: partial)
+            }
+            // One request that ignored the tags makes the pairing unreliable:
+            // keep the plain text of every request, in order.
+            guard outputs.allSatisfy({ $0.blocks != nil }) else {
+                return TranslationOutput(text: outputs.map(\.text).joined(separator: "\n\n"), warning: Self.mergedWarning(outputs))
+            }
+            var blocks: [ReadingBlock] = []
+            for output in outputs { blocks.append(contentsOf: output.blocks ?? []) }
+            for index in blocks.indices { blocks[index].id = index + 1 }
+            return TranslationOutput(text: blocks.map(\.text).joined(separator: "\n\n"),
+                                     warning: Self.mergedWarning(outputs), blocks: blocks)
+        }
         if layoutMode {
             let groups = TranslationChunking.blockGroups(readingBlocks ?? ReadingBlock.plainText(clean))
             guard groups.count > 1 else { return nil }
@@ -141,7 +174,7 @@ struct APIClient {
     }
 
     /// One HTTP request. Language validation happens once, on the merged text.
-    private func translateOnce(_ clean: String, layout: ProfessionalLayout?, request options: Request,
+    private func translateOnce(_ clean: String, layout: ProfessionalLayout?, lines: NumberedLines? = nil, request options: Request,
                                imageJPEG: Data?, imageDetails: [Data], onPartial: PartialHandler?) async throws -> TranslationOutput {
         try Task.checkCancellation()
         let settings = options.settings
@@ -154,6 +187,9 @@ struct APIClient {
         if let layout {
             input = try layout.requestText()
             instructions += "\n" + ProfessionalLayout.instructions
+        } else if let lines {
+            input = lines.requestText()
+            instructions += "\n" + NumberedLines.instructions
         }
         let config = settings.configuration
         guard !config.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
@@ -212,7 +248,8 @@ struct APIClient {
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
         var output: TranslationOutput
         if let onPartial {
-            output = try await performStreaming(request, style: config.style, layoutPreview: layout != nil, onPartial: onPartial)
+            output = try await performStreaming(request, style: config.style,
+                preview: layout != nil ? .blocks : (lines != nil ? .lines : .plain), onPartial: onPartial)
         } else {
             output = try Self.parseTranslation(try await perform(request), style: config.style)
         }
@@ -220,6 +257,14 @@ struct APIClient {
             let blocks = try layout.restoreBlocks(output.text)
             output.blocks = blocks
             output.text = blocks.map(\.text).joined(separator: "\n\n")
+        } else if let lines {
+            // Unfolded: pieces left empty are resolved once all requests are in.
+            if let blocks = lines.restoreBlocks(output.text) {
+                output.blocks = blocks
+            } else {
+                output.text = NumberedLines.plainText(output.text)
+                guard !output.text.isEmpty else { throw TranslationError.emptyResponse }
+            }
         }
         return output
     }
@@ -508,7 +553,9 @@ struct APIClient {
         return values
     }
 
-    private func performStreaming(_ request: URLRequest, style: APIStyle, layoutPreview: Bool,
+    enum PreviewStyle { case plain, blocks, lines }
+
+    private func performStreaming(_ request: URLRequest, style: APIStyle, preview previewStyle: PreviewStyle,
                                   onPartial: PartialHandler) async throws -> TranslationOutput {
         #if canImport(FoundationNetworking)
         return try Self.parseTranslation(try await perform(request), style: style)
@@ -544,8 +591,12 @@ struct APIClient {
                 guard try accumulator.consume(line: line, secrets: secrets) else { continue }
                 let now = ProcessInfo.processInfo.systemUptime
                 guard now - lastEmit >= 0.08 else { continue }
-                let preview = layoutPreview ? StreamingPreview.blocksText(accumulator.text)
-                    : accumulator.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                let preview: String
+                switch previewStyle {
+                case .blocks: preview = StreamingPreview.blocksText(accumulator.text)
+                case .lines: preview = NumberedLines.plainText(accumulator.text)
+                case .plain: preview = accumulator.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                }
                 guard !preview.isEmpty else { continue }
                 lastEmit = now
                 onPartial(preview)

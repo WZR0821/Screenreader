@@ -124,7 +124,41 @@ enum DebugFixtures {
                 text("カートに追加する", 50, 1510, 34)
             }
         }
-        if ProcessInfo.processInfo.arguments.contains("--fixture-layout") {
+        if ProcessInfo.processInfo.arguments.contains("--fixture-chat") {
+            // A chat screen: centred title and times, bubbles on both sides,
+            // wrapped lines inside the bubbles, a small 已读 on the right.
+            let format = UIGraphicsImageRendererFormat(); format.scale = 1
+            return UIGraphicsImageRenderer(size: CGSize(width: 804, height: 1748), format: format).pngData { context in
+                UIColor(white: 0.93, alpha: 1).setFill(); context.fill(CGRect(x: 0, y: 0, width: 804, height: 1748))
+                func text(_ value: String, _ x: Double, _ y: Double, _ size: Double, gray: Bool = false, bold: Bool = false, right: Bool = false, center: Bool = false) {
+                    let font = bold ? UIFont.boldSystemFont(ofSize: size) : UIFont.systemFont(ofSize: size)
+                    let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: gray ? UIColor.gray : UIColor.black]
+                    let width = (value as NSString).size(withAttributes: attributes).width
+                    (value as NSString).draw(at: CGPoint(x: center ? 402 - width / 2 : (right ? x - width : x), y: y), withAttributes: attributes)
+                }
+                func bubble(_ lines: [String], y: Double, right: Bool) {
+                    let size = 30.0
+                    let widths = lines.map { ($0 as NSString).size(withAttributes: [.font: UIFont.systemFont(ofSize: size)]).width }
+                    let width = (widths.max() ?? 0) + 40, height = Double(lines.count) * 44 + 28
+                    let x = right ? 690 - width : 114
+                    (right ? UIColor(red: 0.58, green: 0.92, blue: 0.42, alpha: 1) : UIColor.white).setFill()
+                    UIBezierPath(roundedRect: CGRect(x: x, y: y, width: width, height: height), cornerRadius: 12).fill()
+                    UIColor(red: right ? 0.53 : 0.88, green: right ? 0.66 : 0.6, blue: right ? 0.8 : 0.65, alpha: 1).setFill()
+                    context.fill(CGRect(x: right ? 710 : 24, y: y, width: 72, height: 72))
+                    for (index, line) in lines.enumerated() { text(line, x + 20, y + 14 + Double(index) * 44, size) }
+                }
+                text("山田 由美", 0, 90, 34, bold: true, center: true)
+                text("昨天 下午 3:20", 0, 190, 22, gray: true, center: true)
+                bubble(["お疲れさまです！明日の打ち合", "わせ、10時からで大丈夫ですか？"], y: 250, right: false)
+                bubble(["はい、大丈夫です。", "資料は今夜中に送りますね。"], y: 420, right: true)
+                bubble(["ありがとうございます。会議室は", "3階の第2会議室を予約しました。"], y: 590, right: false)
+                bubble(["了解です！"], y: 760, right: true)
+                text("已读", 690, 860, 20, gray: true, right: true)
+                text("下午 6:02", 0, 930, 22, gray: true, center: true)
+                bubble(["あと、駅前のカフェで少し早めに", "集まりませんか？"], y: 990, right: false)
+            }
+        }
+        if ProcessInfo.processInfo.arguments.contains("--fixture-layout") || ProcessInfo.processInfo.arguments.contains("--fixture-lines") {
             let format = UIGraphicsImageRendererFormat(); format.scale = 1
             return UIGraphicsImageRenderer(size: CGSize(width: 900, height: 1800), format: format).pngData { context in
                 UIColor.white.setFill(); context.fill(CGRect(x: 0, y: 0, width: 900, height: 1800))
@@ -190,49 +224,30 @@ private final class DebugFixtureURLProtocol: URLProtocol, @unchecked Sendable {
                 if let data = input.data(using: .utf8),
                    let document = try? JSONDecoder().decode(ProfessionalLayout.Document.self, from: data) {
                     let blocks = document.blocks.map { block -> ProfessionalLayout.Block in
-                        var text = "\(translated)（第\(block.id)块）\n\(block.text)"
-                        if ProcessInfo.processInfo.arguments.contains("--fixture-long") {
-                            // Give the scrolling fixture one distinct ending and keep each region
-                            // small enough to fit on screen when it reaches the viewport.
-                            if block.id == document.blocks.last?.id {
-                                text = "全文结束：最后一段可以读到。\n\(block.text)"
-                            } else {
-                                text = "第\(block.id)段。\n"
-                                    + String(repeating: "这段译文用于核验系统窗口能否滚动到底。\n", count: 4)
-                                    + block.text
-                            }
-                        }
-                        if ProcessInfo.processInfo.arguments.contains("--fixture-layout") {
-                            text = block.text
-                            for (source, target) in [("Breakfast menu", "早餐菜单"), ("Freshly made every morning.", "每天早上新鲜制作。"),
-                                ("Served until noon.", "供应至中午。"), ("Drinks", "饮料"), ("Coffee", "咖啡"), ("450 yen", "450 日元"),
-                                ("Tea", "茶"), ("Orange juice", "橙汁"), ("Soda", "苏打水"), ("Quantity", "数量"),
-                                ("Information", "说明"), ("Order before 11:30.", "请在11:30前下单。"),
-                                ("Offer ends on 2026/10/06.", "优惠截至2026/10/06。"), ("Add to cart", "加入购物车")] {
-                                text = text.replacingOccurrences(of: source, with: target)
-                            }
-                            text = text.replacingOccurrences(of: " yen", with: " 日元")
-                            text = text.replacingOccurrences(of: "Order number", with: "订单号")
-                        }
-                        if ProcessInfo.processInfo.arguments.contains("--fixture-japanese") {
-                            text = block.text
-                            for (source, target) in [("ランチメニュー", "午餐菜单"), ("いずれかを抜く場合、ソースなしになります。", "如需去除其中任一种配料，将不加酱汁。"),
-                                ("あらかじめご了承ください。", "敬请理解。"), ("税込価格", "含税价格"), ("ドリンク", "饮料"),
-                                ("必須選択", "必选"), ("コーヒー", "咖啡"), ("紅茶", "红茶"), ("税込", "含税"), ("円", "日元"),
-                                ("/ Coffee", ""), ("/Coffee", ""), ("/ Tea", ""), ("/Tea", ""),
-                                ("ご利用条件", "使用条件"), ("会員のみ利用可能。", "仅限会员使用。"),
-                                ("クーポンは併用できません。", "优惠券不可叠加。"), ("カートに追加する", "加入购物车")] {
-                                text = text.replacingOccurrences(of: source, with: target)
-                            }
-                        }
-                        if ProcessInfo.processInfo.arguments.contains("--fixture-vertical") {
-                            text = block.text.replacingOccurrences(of: "日本語の縦書きです", with: "这是日语的竖排文字")
-                                .replacingOccurrences(of: "文字を確認します", with: "请核对文字内容")
-                        }
-                        return ProfessionalLayout.Block(id: block.id, text: text)
+                        ProfessionalLayout.Block(id: block.id, text: fixtureText(id: block.id, source: block.text,
+                            isLast: block.id == document.blocks.last?.id, translated: translated))
                     }
                     translated = String(decoding: try! JSONEncoder().encode(ProfessionalLayout.Document(blocks: blocks)), as: UTF8.self)
                 }
+            }
+            // Quick mode's numbered lines. Without one of these fixtures, or
+            // with --fixture-plain-reply, the reply ignores the tags, as a
+            // careless model might, and the app falls back to plain text.
+            let answersLines = ["--fixture-lines", "--fixture-layout", "--fixture-chat", "--fixture-long", "--fixture-japanese"]
+                .contains(where: ProcessInfo.processInfo.arguments.contains)
+                && !ProcessInfo.processInfo.arguments.contains("--fixture-plain-reply")
+            if prompt.contains("NUMBERED LINE PROTOCOL"), answersLines {
+                let input = (body?["input"] as? String)
+                    ?? ((body?["messages"] as? [[String: Any]])?.last?["content"] as? String ?? "")
+                var pieces: [(Int, String)] = []
+                for line in input.components(separatedBy: "\n") {
+                    if line.hasPrefix("["), let close = line.firstIndex(of: "]"), let id = Int(line[line.index(after: line.startIndex)..<close]) {
+                        pieces.append((id, String(line[line.index(after: close)...]).trimmingCharacters(in: .whitespaces)))
+                    } else if !pieces.isEmpty { pieces[pieces.count - 1].1 += "\n" + line }
+                }
+                translated = pieces.map { id, source in
+                    "[\(id)] " + fixtureText(id: id, source: source, isLast: id == pieces.last?.0, translated: translated)
+                }.joined(separator: "\n")
             }
             let data = try! JSONSerialization.data(withJSONObject: ["choices": [["message": ["content": translated], "finish_reason": "stop"]]])
             text = String(decoding: data, as: UTF8.self)
@@ -251,6 +266,61 @@ private final class DebugFixtureURLProtocol: URLProtocol, @unchecked Sendable {
         } else { send() }
     }
     override func stopLoading() { delivery?.cancel(); delivery = nil }
+
+    /// The fixture's answer for one numbered piece (professional JSON block or
+    /// quick numbered line).
+    private func fixtureText(id: Int, source: String, isLast: Bool, translated: String) -> String {
+        var text = "\(translated)（第\(id)块）\n\(source)"
+        if ProcessInfo.processInfo.arguments.contains("--fixture-long") {
+            // Give the scrolling fixture one distinct ending and keep each region
+            // small enough to fit on screen when it reaches the viewport.
+            if isLast {
+                text = "全文结束：最后一段可以读到。\n\(source)"
+            } else {
+                text = "第\(id)段。\n"
+                    + String(repeating: "这段译文用于核验系统窗口能否滚动到底。\n", count: 4)
+                    + source
+            }
+        }
+        if ProcessInfo.processInfo.arguments.contains("--fixture-layout") || ProcessInfo.processInfo.arguments.contains("--fixture-lines") {
+            text = source
+            for (source, target) in [("Breakfast menu", "早餐菜单"), ("Freshly made every morning.", "每天早上新鲜制作。"),
+                ("Served until noon.", "供应至中午。"), ("Drinks", "饮料"), ("Coffee", "咖啡"), ("450 yen", "450 日元"),
+                ("Tea", "茶"), ("Orange juice", "橙汁"), ("Soda", "苏打水"), ("Quantity", "数量"),
+                ("Information", "说明"), ("Order before 11:30.", "请在11:30前下单。"),
+                ("Offer ends on 2026/10/06.", "优惠截至2026/10/06。"), ("Add to cart", "加入购物车")] {
+                text = text.replacingOccurrences(of: source, with: target)
+            }
+            text = text.replacingOccurrences(of: " yen", with: " 日元")
+            text = text.replacingOccurrences(of: "Order number", with: "订单号")
+        }
+        if ProcessInfo.processInfo.arguments.contains("--fixture-japanese") {
+            text = source
+            for (source, target) in [("ランチメニュー", "午餐菜单"), ("いずれかを抜く場合、ソースなしになります。", "如需去除其中任一种配料，将不加酱汁。"),
+                ("あらかじめご了承ください。", "敬请理解。"), ("税込価格", "含税价格"), ("ドリンク", "饮料"),
+                ("必須選択", "必选"), ("コーヒー", "咖啡"), ("紅茶", "红茶"), ("税込", "含税"), ("円", "日元"),
+                ("/ Coffee", ""), ("/Coffee", ""), ("/ Tea", ""), ("/Tea", ""),
+                ("ご利用条件", "使用条件"), ("会員のみ利用可能。", "仅限会员使用。"),
+                ("クーポンは併用できません。", "优惠券不可叠加。"), ("カートに追加する", "加入购物车")] {
+                text = text.replacingOccurrences(of: source, with: target)
+            }
+        }
+        if ProcessInfo.processInfo.arguments.contains("--fixture-chat") {
+            text = source
+            for (source, target) in [("お疲れさまです！", "辛苦了！"), ("明日の打ち合わせ、", "明天的会，"), ("明日の打ち合", "明天的会"),
+                ("わせ、", ""), ("10時からで大丈夫ですか？", "从10点开始可以吗？"), ("はい、大丈夫です。", "好的，没问题。"),
+                ("資料は今夜中に送りますね。", "资料我今晚发给你。"), ("ありがとうございます。", "谢谢。"), ("会議室は", "会议室"),
+                ("3階の第2会議室を予約しました。", "订了3楼的第2会议室。"), ("了解です！", "明白！"), ("あと、", "另外，"),
+                ("駅前のカフェで少し早めに", "要不要早点在车站前的咖啡馆"), ("集まりませんか？", "碰头？")] {
+                text = text.replacingOccurrences(of: source, with: target)
+            }
+        }
+        if ProcessInfo.processInfo.arguments.contains("--fixture-vertical") {
+            text = source.replacingOccurrences(of: "日本語の縦書きです", with: "这是日语的竖排文字")
+                .replacingOccurrences(of: "文字を確認します", with: "请核对文字内容")
+        }
+        return text
+    }
 
     private func requestBodyForFixture() -> [String: Any]? {
         var data = request.httpBody ?? Data()

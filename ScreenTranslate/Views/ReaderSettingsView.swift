@@ -22,7 +22,7 @@ struct ReaderSettingsView: View {
                     VStack(alignment: .leading, spacing: reader.paragraphSpacing) {
                         Text("让译文读起来更舒服").font(reader.displayFont(scale: textScale, heading: true))
                         Text("保留原文的段落与重点。字号、行距和段距，可以按你的阅读习惯分别调整。")
-                        Text("• 标题清晰，列表有序\n• 随时展开原文，逐段核对")
+                        Text("• 标题清晰，列表有序\n• 原文逐行对照，方便核对")
                     }
                     .font(reader.displayFont(scale: textScale)).lineSpacing(reader.lineSpacing * textScale)
                     .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
@@ -70,11 +70,13 @@ struct ReaderSettingsView: View {
                 Text("行间距是在字体默认行高之外增加的留白；段落间距控制相邻段落之间的距离。字体会按语言自动回退到支持的字形。")
             }
             Section {
-                Toggle("默认展开原文", isOn: Binding(get: { reader.showOriginal }, set: { value in update { $0.showOriginal = value } }))
+                Toggle("逐行对照原文", isOn: Binding(get: { reader.showOriginal }, set: { value in update { $0.showOriginal = value } }))
                     .accessibilityIdentifier("readerOriginalToggle")
                 Button("恢复默认排版") { update { $0 = ReaderPreferences() } }
                     .accessibilityIdentifier("resetReaderPreferences")
-            } header: { Text("原文与恢复").sectionTitle() }
+            } header: { Text("原文与恢复").sectionTitle() } footer: {
+                Text("打开后，App 里的译文和操作按钮弹出的全文窗口都会在每一行译文上方显示对应的原文。译文卡片右上角的“原文”也能随时切换。")
+            }
             if let error { Section { ErrorBanner(message: error) } }
         }
         .settingsList()

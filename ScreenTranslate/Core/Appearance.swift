@@ -82,6 +82,10 @@ enum ReaderFont: String, Codable, CaseIterable, Identifiable {
 struct ReaderPreferences: Codable, Equatable {
     var textSize: ReaderTextSize = .regular
     var spacing: ReaderSpacing = .standard
+    /// Whether the source starts out shown above each translation (默认对照原文).
+    /// The full-text page and the result card each have a 对照原文 button that
+    /// shows or hides it for that result only. Off by default: they open with
+    /// the translation alone.
     var showOriginal = false
     var showJapaneseFurigana = false
     var font: ReaderFont = .system
@@ -123,7 +127,11 @@ struct ReaderPreferences: Codable, Equatable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case textSize, spacing, showOriginal, font, emphasized, customFontSize, customLineSpacing, customParagraphSpacing, showJapaneseFurigana
+        // 1.5.2: a new key. Until 1.5.1 the setting (逐行对照原文) was the only way
+        // to see the source; now there is a button, so pages open with the
+        // translation alone and an older choice does not carry over.
+        case showOriginal = "showOriginalByDefault"
+        case textSize, spacing, font, emphasized, customFontSize, customLineSpacing, customParagraphSpacing, showJapaneseFurigana
     }
 
     init(from decoder: Decoder) throws {

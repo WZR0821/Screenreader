@@ -1,6 +1,7 @@
 import XCTest
 
-/// 1.5.0: 逐行对照原文 puts each source line right above its translation.
+/// 1.5.0: 对照原文 puts each source line right above its translation (1.5.2:
+/// for the result on screen only).
 /// 1.5.1: a screenshot reads in the compact layout, every piece from the same
 /// left edge (no centred titles, no replies on the right).
 final class Release150UITests: XCTestCase {
@@ -34,14 +35,14 @@ final class Release150UITests: XCTestCase {
         XCTAssertLessThan(source.frame.maxY, reply.frame.maxY, "The source sits above its translation")
         attach(app, "1.5.1-聊天截图-逐行对照")
 
-        // The switch is the same setting as 显示 › 译文阅读 › 逐行对照原文.
+        // 1.5.2: the button is for this result only; 默认对照原文 stays off.
         app.tabBars.buttons["设置"].tap(); app.buttons["displaySettingsLink"].tap(); app.buttons["readerSettingsLink"].tap()
         let setting = app.switches["readerOriginalToggle"]
         for _ in 0..<5 where !setting.isHittable { app.swipeUp() }
         XCTAssertTrue(setting.isHittable)
-        XCTAssertEqual(setting.label, "逐行对照原文")
-        XCTAssertEqual(setting.value as? String, "1")
-        attach(app, "1.5.0-逐行对照原文设置")
+        XCTAssertEqual(setting.label, "默认对照原文")
+        XCTAssertEqual(setting.value as? String, "0")
+        attach(app, "1.5.2-默认对照原文设置")
     }
 
     @MainActor private func attach(_ app: XCUIApplication, _ name: String) {

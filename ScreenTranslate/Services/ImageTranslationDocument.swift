@@ -78,7 +78,7 @@ enum ImageTranslationDocument {
     .presentation-control label { flex:1; text-align:center; padding:12px 6px; cursor:pointer; border-radius:8px; }
     #presentation-image:checked ~ .presentation-control label[for="presentation-image"], #presentation-reading:checked ~ .presentation-control label[for="presentation-reading"] { background:var(--paper); box-shadow:0 1px 3px #0002; }
     .presentation-input:focus-visible ~ .presentation-control { outline:2px solid var(--accent); }
-    #presentation-image:checked ~ main, #presentation-image:checked ~ .original { display:none; }
+    #presentation-image:checked ~ main, #presentation-image:checked ~ .original, #presentation-image:checked ~ .original-toggle { display:none; }
     #presentation-reading:checked ~ .image-pane { display:none; }
     .image-actions { display:flex; justify-content:space-between; gap:8px; align-items:center; font:12px/1.5 -apple-system,sans-serif; color:var(--muted); }
     .image-actions label { display:inline-flex; min-height:44px; align-items:center; padding:0 8px; cursor:pointer; }

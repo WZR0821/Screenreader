@@ -109,7 +109,8 @@ final class JapaneseIntegrationTests: XCTestCase {
         var shown = settings; shown.reader.showOriginal = true
         let html = String(decoding: TranslationDocument.html(result, settings: shown), as: UTF8.self)
         XCTAssertTrue(html.contains("<h2>原文</h2>")); XCTAssertTrue(html.contains("特製ソース")); XCTAssertTrue(html.contains("<h1>画面大意</h1>"))
-        XCTAssertFalse(String(decoding: TranslationDocument.html(result, settings: settings), as: UTF8.self).contains("特製ソース"))
+        // 1.5.2: without 默认对照原文 the source waits behind the 对照原文 button.
+        XCTAssertTrue(String(decoding: TranslationDocument.html(result, settings: settings), as: UTF8.self).contains("id=\"show-original\"><label"))
         XCTAssertTrue(html.contains("不加酱汁")); XCTAssertFalse(html.contains("未生成本地 OCR"))
     }
 

@@ -9,7 +9,7 @@ struct TranslationTableView: View {
     var onReviewBlock: ((Int) -> Void)? = nil
     var isWorking = false
     var reviewableIDs = Set<Int>()
-    /// 逐行对照原文: the source row above each translated row.
+    /// 对照原文: the source row above each translated row.
     var sources = false
     private var columns: Int { blocks.map { $0.tableCells?.count ?? 0 }.max() ?? 0 }
     private var points: Double { reader.fontSize * textScale }

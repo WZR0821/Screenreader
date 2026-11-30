@@ -129,6 +129,8 @@ struct ResultContent: View {
     @State private var copied = false
     @State private var copyCount = 0
     @State private var showsImageTranslation = true
+    /// 对照原文 for this result only; nil follows 默认对照原文 (off by default).
+    @State private var showsOriginal: Bool?
     var result: TranslationResult
     var store: SettingsStore? = nil
     var compactHeading = false
@@ -146,8 +148,8 @@ struct ResultContent: View {
                 Text(compactHeading ? result.target : "译文").font(.subheadline.weight(.semibold))
                 if !compactHeading { Text(result.target).font(.caption).foregroundStyle(.secondary).padding(.leading, 6) }
                 Spacer(minLength: 4)
-                if hasOriginal, let store {
-                    OriginalPairsToggleButton(store: store)
+                if hasOriginal, store != nil {
+                    OriginalPairsToggleButton(isOn: Binding(get: { pairsOn }, set: { showsOriginal = $0 }))
                 }
                 if JapaneseFurigana.isJapanese(target: result.target), let store {
                     FuriganaToggleButton(store: store)
@@ -280,7 +282,7 @@ struct ResultContent: View {
                     .font(.caption).foregroundStyle(.secondary).accessibilityIdentifier("translationReviewSummary")
             }
         }
-        .onChange(of: result.id) { _, _ in copied = false; showsImageTranslation = true }
+        .onChange(of: result.id) { _, _ in copied = false; showsImageTranslation = true; showsOriginal = nil }
         .task(id: copyCount) {
             guard copyCount > 0 else { return }
             try? await Task.sleep(for: .seconds(2))
@@ -300,8 +302,10 @@ struct ResultContent: View {
     }
     private var hasReviews: Bool { result.blocks?.contains { $0.reviewEngine != nil } == true }
     private var isVisual: Bool { result.mode == .visual || result.imageMode == .visual }
-    /// 逐行对照原文 (the setting also shapes the action button's page).
-    private var pairs: Bool { theme.settings.reader.showOriginal && hasOriginal }
+    /// 对照原文: the header button shows the source for this result only;
+    /// 默认对照原文 in the settings decides how a result opens.
+    private var pairsOn: Bool { showsOriginal ?? theme.settings.reader.showOriginal }
+    private var pairs: Bool { pairsOn && hasOriginal }
     private var hasOriginal: Bool { !result.original.isEmpty && (!isVisual || result.visualOCR == true) }
     /// The screenshot's own arrangement, when the result carries its geometry.
     private var screenLayout: ScreenLayout? {

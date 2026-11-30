@@ -70,7 +70,7 @@ final class FuriganaIntegrationTests: XCTestCase {
     }
 
     func testFullReaderRubyToggleEscapesContentAndDoesNotAnnotateOriginalOrChinese() {
-        // 1.5.0: the source is on the page only with 逐行对照原文.
+        // The source starts shown with 默认对照原文.
         var settings = AppSettings(); settings.reader.showJapaneseFurigana = true; settings.reader.showOriginal = true
         var value = TranslationResult(original: "日本語 <script>source</script>", translated: "日本語 <script>translation</script>",
             sourceLanguages: "中文", target: "日语", engine: "fixture", elapsed: 0.1)
@@ -88,7 +88,7 @@ final class FuriganaIntegrationTests: XCTestCase {
         XCTAssertTrue(hidden.contains("id=\"show-furigana\"><label")); XCTAssertFalse(hidden.contains("id=\"show-furigana\" checked"))
         value.target = "中文"
         let chinese = String(decoding: TranslationDocument.html(value, settings: settings), as: UTF8.self)
-        XCTAssertFalse(chinese.contains("<ruby>")); XCTAssertFalse(chinese.contains("<input"))
+        XCTAssertFalse(chinese.contains("<ruby>")); XCTAssertFalse(chinese.contains("id=\"show-furigana\""))
     }
 }
 

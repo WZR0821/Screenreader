@@ -70,12 +70,12 @@ struct ReaderSettingsView: View {
                 Text("行间距是在字体默认行高之外增加的留白；段落间距控制相邻段落之间的距离。字体会按语言自动回退到支持的字形。")
             }
             Section {
-                Toggle("逐行对照原文", isOn: Binding(get: { reader.showOriginal }, set: { value in update { $0.showOriginal = value } }))
+                Toggle("默认对照原文", isOn: Binding(get: { reader.showOriginal }, set: { value in update { $0.showOriginal = value } }))
                     .accessibilityIdentifier("readerOriginalToggle")
                 Button("恢复默认排版") { update { $0 = ReaderPreferences() } }
                     .accessibilityIdentifier("resetReaderPreferences")
             } header: { Text("原文与恢复").sectionTitle() } footer: {
-                Text("打开后，App 里的译文和操作按钮弹出的全文窗口都会在每一行译文上方显示对应的原文。译文卡片右上角的“原文”也能随时切换。")
+                Text("全文窗口里的“对照原文”和译文卡片右上角的“原文”，按一下就在每一行译文上方显示对应的原文，再按一下收起，只对当前这次结果有效。打开这个开关后，每次一打开就对照显示；关着时只显示译文。")
             }
             if let error { Section { ErrorBanner(message: error) } }
         }

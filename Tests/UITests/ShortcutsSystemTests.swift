@@ -90,11 +90,28 @@ final class ShortcutsSystemTests: XCTestCase {
         reading.tap()
         XCTAssertFalse(screenshotImage.exists)
         // 1.5.0: no fold inside the page (a tap there can hide the system
-        // toolbar); 逐行对照原文 is a setting, off in this fixture.
+        // toolbar). 1.5.2: a 对照原文 button shows each piece's source above
+        // its translation; it starts off (默认对照原文 is off in this fixture).
         let original = reader.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "查看原文")).firstMatch
         XCTAssertFalse(original.exists)
         XCTAssertTrue(reader.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "关闭键在窗口顶部")).firstMatch.exists)
         XCTAssertTrue(close.exists)
+        let pairs = reader.staticTexts["对照原文"]
+        XCTAssertTrue(pairs.waitForExistence(timeout: 5), "The reading page offers 对照原文")
+        let before = reader.staticTexts.count
+        pairs.tap()
+        let shown = NSPredicate { _, _ in reader.staticTexts.count > before }
+        XCTAssertEqual(XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: shown, object: nil)], timeout: 5), .completed,
+                       "Pressing 对照原文 adds the sources (\(before) texts before)")
+        let paired = XCTAttachment(screenshot: system.screenshot()); paired.name = "系统快速查看-对照原文-1.5.2"; paired.lifetime = .keepAlways; add(paired)
+        if !close.exists { reader.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.25)).tap() }
+        XCTAssertTrue(close.waitForExistence(timeout: 5), "The close button is still reachable after pressing 对照原文")
+        pairs.tap()
+        let hidden = NSPredicate { _, _ in reader.staticTexts.count == before }
+        XCTAssertEqual(XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: hidden, object: nil)], timeout: 5), .completed,
+                       "Pressing 对照原文 again hides the sources")
+        if !close.exists { reader.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.25)).tap() }
+        XCTAssertTrue(close.waitForExistence(timeout: 5))
         let clean = XCTAttachment(screenshot: system.screenshot()); clean.name = "精简全文首屏-1.5.0"; clean.lifetime = .keepAlways; add(clean)
         // Check that tapping a non-interactive area does not make closing
         // unavailable in this runtime; do not change the system presentation.

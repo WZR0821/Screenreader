@@ -85,7 +85,7 @@ final class ScreenTranslateUITests: XCTestCase {
         let heading = app.staticTexts["画面大意"]
         for _ in 0..<8 where !heading.isHittable { app.swipeUp() }
         XCTAssertTrue(heading.isHittable)
-        // 1.5.0: the header's 原文 switch (逐行对照原文) shows the source.
+        // The header's 原文 button (对照原文) shows the source.
         let original = app.buttons["originalPairsToggle"]
         for _ in 0..<5 where !original.isHittable { app.swipeDown() }
         XCTAssertTrue(original.isHittable); original.tap()

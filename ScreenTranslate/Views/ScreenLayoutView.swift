@@ -3,7 +3,7 @@ import SwiftUI
 /// The in-app counterpart of the full-text page's compact layout
 /// (`ScreenLayout`, 1.5.1): one size from one left edge, pieces on one row of
 /// the screen side by side, aligned rows as an even grid, and each piece's
-/// source right above it when 逐行对照原文 is on.
+/// source right above it when 对照原文 is on.
 struct ScreenLayoutReading: View {
     let layout: ScreenLayout
     let result: TranslationResult
@@ -175,29 +175,22 @@ struct EvenColumnsLayout: Layout {
     }
 }
 
-/// Header switch for 逐行对照原文; the setting also shapes the action
-/// button's full-text page.
+/// Header button for 对照原文: shows each piece's source above its
+/// translation for the result on screen. It does not change the settings;
+/// the next result opens as 默认对照原文 says (off by default).
 struct OriginalPairsToggleButton: View {
     @Environment(\.appTheme) private var theme
-    @ObservedObject var store: SettingsStore
-    @State private var error: String?
+    @Binding var isOn: Bool
     var body: some View {
-        let on = store.settings.reader.showOriginal
-        Button {
-            var settings = store.settings; settings.reader.showOriginal.toggle()
-            do { try store.save(settings, keys: [:]) } catch { self.error = error.localizedDescription }
-        } label: {
+        Button { isOn.toggle() } label: {
             Text("原文").font(.caption.weight(.medium))
                 .padding(.horizontal, 11).padding(.vertical, 6)
-                .background(on ? theme.accent.opacity(0.10) : Theme.background, in: Capsule())
+                .background(isOn ? theme.accent.opacity(0.10) : Theme.background, in: Capsule())
                 .frame(minWidth: 44, minHeight: 44)
         }.buttonStyle(.plain)
-            .foregroundStyle(on ? theme.accent : .secondary)
-            .accessibilityLabel("逐行对照原文").accessibilityValue(on ? "开启" : "关闭")
-            .accessibilityHint("在每段译文上方显示对应的原文，不需要重新翻译")
+            .foregroundStyle(isOn ? theme.accent : .secondary)
+            .accessibilityLabel("对照原文").accessibilityValue(isOn ? "开启" : "关闭")
+            .accessibilityHint("在每段译文上方显示对应的原文，只对这次结果有效，不需要重新翻译")
             .accessibilityIdentifier("originalPairsToggle")
-            .alert("未能保存设置", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
-                Button("好") { error = nil }
-            } message: { Text(error ?? "") }
     }
 }

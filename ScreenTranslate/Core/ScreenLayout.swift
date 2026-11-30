@@ -144,7 +144,7 @@ struct ScreenLayout: Equatable {
     }
 }
 
-/// Pairs each piece of a translation with its source, for 逐行对照原文.
+/// Pairs each piece of a translation with its source, for 对照原文.
 enum OriginalPairing {
     struct Pair: Equatable {
         var original: String?

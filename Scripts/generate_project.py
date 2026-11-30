@@ -65,7 +65,7 @@ for name, sources, product_type in [
             'SWIFT_STRICT_CONCURRENCY': 'complete',
             # Single source of the version. Test bundles carry it too, so UI tests
             # and the packaging script read it instead of hard-coding it.
-            'MARKETING_VERSION': '1.5.1', 'CURRENT_PROJECT_VERSION': '35',
+            'MARKETING_VERSION': '1.5.2', 'CURRENT_PROJECT_VERSION': '36',
         }
         if name == 'ScreenTranslate':
             settings.update({'INFOPLIST_FILE': 'ScreenTranslate/Info.plist', 'GENERATE_INFOPLIST_FILE': 'NO',

@@ -119,8 +119,10 @@ final class PreferencesIntegrationTests: XCTestCase {
         XCTAssertTrue(html.contains("&lt;script&gt;not executable&lt;/script&gt;")); XCTAssertFalse(html.contains("<script>"))
         settings.reader.showOriginal = false
         let collapsed = String(decoding: TranslationDocument.html(value, settings: settings), as: UTF8.self)
-        // 1.5.0: no fold inside the page; 逐行对照原文 decides.
-        XCTAssertFalse(collapsed.contains("<details")); XCTAssertFalse(collapsed.contains("not executable"))
+        // 1.5.2: no fold inside the page; the source waits behind 对照原文,
+        // which 默认对照原文 presses in advance.
+        XCTAssertFalse(collapsed.contains("<details")); XCTAssertTrue(collapsed.contains("id=\"show-original\"><label"))
+        XCTAssertTrue(html.contains("id=\"show-original\" checked"))
         XCTAssertTrue(html.contains("<h2>原文</h2>"), "Blocks saved without their source: the source follows as a section")
     }
 }

@@ -61,18 +61,22 @@ final class Release150IntegrationTests: XCTestCase {
     }
 
     /// Loads the page at the user's phone width and reports its geometry.
-    private func measure(_ html: Data, name: String) async throws -> [String: Any] {
+    private func measure(_ html: Data, name: String, pressOriginal: Bool = false) async throws -> [String: Any] {
         let view = WKWebView(frame: CGRect(x: 0, y: 0, width: 430, height: 932))
         let ready = expectation(description: "page loaded")
         let delegate = Loaded { ready.fulfill() }; view.navigationDelegate = delegate
         view.loadHTMLString(String(decoding: html, as: UTF8.self), baseURL: nil)
         await fulfillment(of: [ready], timeout: 15)
+        // 1.5.2: the page's own 对照原文 button (a CSS checkbox behind a label).
+        if pressOriginal { _ = try await view.evaluateJavaScript("document.querySelector('label[for=show-original]').click(); true") }
         let stats = try await view.evaluateJavaScript("""
         (() => ({height: Math.ceil(Math.max(...[...document.body.children].map(e => e.getBoundingClientRect().bottom))
             + parseFloat(getComputedStyle(document.body).paddingBottom)),
           width: document.documentElement.scrollWidth,
           rows: document.querySelectorAll('main .row').length,
-          sources: document.querySelectorAll('main .src').length,
+          sources: [...document.querySelectorAll('main .src')].filter(e => e.getClientRects().length > 0).length,
+          toggle: document.querySelectorAll('#show-original').length,
+          pressed: !!document.querySelector('#show-original:checked'),
           details: document.querySelectorAll('details').length,
           counts: [...document.querySelectorAll('main .row')].filter(r => r.children.length >= 4)
             .map(r => [...r.children].map(c => Math.round(c.getBoundingClientRect().top))),
@@ -107,6 +111,13 @@ final class Release150IntegrationTests: XCTestCase {
         // 1.5.1: one left edge and one size for the whole page.
         XCTAssertEqual((plain["lefts"] as! [Double]).count, 1, "\(plain["lefts"]!)")
         XCTAssertEqual(plain["styled"] as? Int, 0)
+        // 1.5.2: the sources are on the page behind 对照原文, which starts off.
+        XCTAssertEqual(plain["toggle"] as? Int, 1)
+        XCTAssertEqual(plain["pressed"] as? Bool, false)
+        let pressed = try await measure(TranslationDocument.html(result, settings: settings), name: "1.5.2-时间线-按下对照原文", pressOriginal: true)
+        XCTAssertEqual(pressed["pressed"] as? Bool, true)
+        XCTAssertGreaterThan(pressed["sources"] as! Int, 3, "Pressing 对照原文 shows the sources")
+        XCTAssertGreaterThan(pressed["height"] as! Double, plain["height"] as! Double)
 
         settings.reader.showOriginal = true
         let paired = try await measure(TranslationDocument.html(result, settings: settings), name: "1.5.0-时间线-逐行对照")

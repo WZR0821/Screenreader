@@ -19,16 +19,19 @@ enum TranslationDocument {
             }
             return output + escaped(source.substring(from: cursor))
         }
-        // 逐行对照原文: each piece's source sits right above its translation.
-        // There is no switch inside the page: in the system reader a tap can
-        // hide the toolbar that holds the close button.
-        let pairs = reader.showOriginal
+        // 对照原文 (1.5.2): each piece's source is on the page right above its
+        // translation, hidden until the page's 对照原文 button is pressed (a CSS
+        // checkbox: Quick Look runs no scripts). 默认对照原文 in the settings
+        // only decides whether the button starts pressed; it is off by default.
+        let startsPaired = reader.showOriginal
         let visual = result.imageMode == .visual || result.mode == .visual
         let blocks = result.blocks ?? ReadingBlock.plainText(result.translated)
         var content = ""
         var originalSection = ""
+        var hasSource = false
         func source(_ text: String?) -> String {
-            guard pairs, let text else { return "" }
+            guard let text else { return "" }
+            hasSource = true
             return "<div class=\"src\">\(escaped(text))</div>"
         }
         func translation(_ block: ReadingBlock) -> String {
@@ -43,7 +46,8 @@ enum TranslationDocument {
             var html = "<div class=\"table-scroll\" role=\"region\" aria-label=\"表格，可左右滑动\" tabindex=\"0\"><table\(minimum)><tbody>"
             for block in rows {
                 let tag = block.kind == .tableHeader ? "th" : "td"
-                if pairs, OriginalPairing.original(of: block) != nil, let original = block.original {
+                if OriginalPairing.original(of: block) != nil, let original = block.original {
+                    hasSource = true
                     html += "<tr class=\"src\">" + original.components(separatedBy: "\t").map { "<td>\(escaped($0.trimmingCharacters(in: .whitespaces)))</td>" }.joined() + "</tr>"
                 }
                 html += "<tr>" + (block.tableCells ?? [block.text]).map {
@@ -72,7 +76,7 @@ enum TranslationDocument {
                     content += "<div class=\"row\(space)\">" + row.blocks.map { cell($0, wide: wide) }.joined() + "</div>"
                 }
             }
-        } else if result.blocks == nil, !visual, pairs, let paired = OriginalPairing.paragraphs(original: result.original, translated: result.translated) {
+        } else if result.blocks == nil, !visual, let paired = OriginalPairing.paragraphs(original: result.original, translated: result.translated) {
             for pair in paired {
                 content += "<div class=\"flow\">\(source(pair.original))<div class=\"tr\">\(rendered(pair.translation))</div></div>"
             }
@@ -102,8 +106,9 @@ enum TranslationDocument {
             // up): the source follows the text as one section.
             let hasOriginal = !result.original.isEmpty && (!visual || result.visualOCR == true)
             let blocksCarrySource = result.blocks?.contains { $0.original != nil } == true
-            if pairs, hasOriginal, visual || !blocksCarrySource {
+            if hasOriginal, visual || !blocksCarrySource {
                 originalSection = "<section class=\"original\"><h2>原文</h2><p>\(escaped(result.original))</p></section>"
+                hasSource = true
             }
         }
         let colorScheme: String
@@ -120,6 +125,10 @@ enum TranslationDocument {
         switch result.target { case "Japanese", "日语", "日本語": language = "ja"; case "英语", "English": language = "en"; default: language = "zh-Hans" }
         let rubyControl = japanese
             ? "<input type=\"checkbox\" id=\"show-furigana\"\(reader.showJapaneseFurigana ? " checked" : "")><label for=\"show-furigana\">日语注音</label>" : ""
+        // Sits right before <main> (after 原图直译's controls) so the CSS can
+        // reach the sources and hide the button while the image is shown.
+        let originalControl = hasSource
+            ? "<input type=\"checkbox\" id=\"show-original\"\(startsPaired ? " checked" : "")><label for=\"show-original\" class=\"original-toggle\">对照原文</label>" : ""
         let screenClass = !visual && ScreenLayout.make(blocks) != nil ? " class=\"screen\"" : ""
         // The reader's spacing preset still widens or tightens the gaps.
         let spacingScale = min(1.8, max(0.5, reader.paragraphSpacing / 14))
@@ -172,13 +181,16 @@ enum TranslationDocument {
         rt { display:none; font-size:0.5em; font-weight:400; -webkit-user-select:none; user-select:none; }
         #show-furigana:checked ~ main ruby { display:revert; }
         #show-furigana:checked ~ main rt { display:revert; }
-        #show-furigana { position:absolute; width:1px; height:1px; opacity:0; }
-        #show-furigana:checked + label { color:var(--accent); border-color:var(--accent); }
-        #show-furigana:focus-visible + label { outline:2px solid var(--accent); outline-offset:3px; }
-        label[for="show-furigana"] { display:inline-flex; align-items:center; min-height:44px; box-sizing:border-box; margin:0 0 18px; padding:0 16px; border:1px solid var(--line); border-radius:22px; background:var(--tint); color:var(--muted); font:500 14px/1.5 -apple-system, BlinkMacSystemFont, sans-serif; cursor:pointer; }
+        #show-furigana, #show-original { position:absolute; width:1px; height:1px; opacity:0; }
+        #show-furigana:checked + label, #show-original:checked + label { color:var(--accent); border-color:var(--accent); }
+        #show-furigana:focus-visible + label, #show-original:focus-visible + label { outline:2px solid var(--accent); outline-offset:3px; }
+        label[for="show-furigana"], label[for="show-original"] { display:inline-flex; align-items:center; min-height:44px; box-sizing:border-box; margin:0 8px 18px 0; padding:0 16px; border:1px solid var(--line); border-radius:22px; background:var(--tint); color:var(--muted); font:500 14px/1.5 -apple-system, BlinkMacSystemFont, sans-serif; cursor:pointer; }
+        main .src, main tr.src, .original { display:none; }
+        #show-original:checked ~ main .src, #show-original:checked ~ .original { display:block; }
+        #show-original:checked ~ main tr.src { display:table-row; }
         \(appearance)
         \(imageContent.isEmpty ? "" : ImageTranslationDocument.css)
-        </style></head><body><div class="reader"><header class="reader-header"><strong>读屏 · 译文</strong><span>\(escaped(result.sourceLanguages)) → \(escaped(result.target))</span><span class="close-hint">关闭键在窗口顶部；看不到时，轻点一下页面空白处。</span></header>\(targetNote)\(rubyControl)\(imageContent)<main\(screenClass)>\(content)</main>\(originalSection)</div></body></html>
+        </style></head><body><div class="reader"><header class="reader-header"><strong>读屏 · 译文</strong><span>\(escaped(result.sourceLanguages)) → \(escaped(result.target))</span><span class="close-hint">关闭键在窗口顶部；看不到时，轻点一下页面空白处。</span></header>\(targetNote)\(rubyControl)\(imageContent)\(originalControl)<main\(screenClass)>\(content)</main>\(originalSection)</div></body></html>
         """
         return Data(document.utf8)
     }

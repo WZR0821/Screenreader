@@ -5,18 +5,20 @@ import ImageIO
 
 final class ReadabilityIntegrationTests: XCTestCase {
     /// 1.5.0: no switch inside the page (a tap there can hide the system
-    /// toolbar with the close button); 逐行对照原文 decides what is shown.
+    /// toolbar with the close button); 对照原文 (1.5.2) shows the source.
     func testFullReaderHasOnlyReadingContentAndTheSourceFollowsTheSetting() {
         let result = TranslationResult(original: "Original: 450 yen < 500", translated: "咖啡 450 日元\n\n全文结束", sourceLanguages: "英语", target: "中文", engine: "ENGINE_SHOULD_NOT_APPEAR", elapsed: 42,
             warning: "WARNING_SHOULD_NOT_APPEAR")
         let html = String(decoding: TranslationDocument.html(result), as: UTF8.self)
         XCTAssertTrue(html.contains("咖啡 450 日元")); XCTAssertTrue(html.contains("全文结束"))
-        XCTAssertFalse(html.contains("<details")); XCTAssertFalse(html.contains("Original: 450"))
+        // 1.5.2: the source is on the page behind 对照原文, which starts off.
+        XCTAssertFalse(html.contains("<details")); XCTAssertTrue(html.contains("id=\"show-original\"><label"))
         XCTAssertTrue(html.contains("关闭键在窗口顶部"))
         var settings = AppSettings(); settings.reader.showOriginal = true
         let paired = String(decoding: TranslationDocument.html(result, settings: settings), as: UTF8.self)
         // One source paragraph, two translated ones: no pairing, the source follows the text.
         XCTAssertTrue(paired.contains("<section class=\"original\"><h2>原文</h2><p>Original: 450 yen &lt; 500</p></section>"))
+        XCTAssertTrue(paired.contains("id=\"show-original\" checked"))
         XCTAssertFalse(paired.contains("<details"))
         for unrelated in ["ENGINE_SHOULD_NOT_APPEAR", "WARNING_SHOULD_NOT_APPEAR", "WPS Office", "<aside>", "onclick=", "<script>"] {
             XCTAssertFalse(html.contains(unrelated), unrelated)

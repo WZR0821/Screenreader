@@ -130,7 +130,7 @@ final class TranslationInteractionTests: XCTestCase {
             .init(id: 5, text: "紅茶\t三百円\t二\t温かい飲み物\t無料", kind: .tableRow)]
         let value = TranslationResult(original: "Original text <script>source</script>", translated: blocks.map(\.text).joined(separator: "\n\n"),
             sourceLanguages: "英语", target: "日语", engine: "fixture", elapsed: 0.1, blocks: blocks)
-        // 1.5.0: the source is on the page only with 逐行对照原文; these blocks
+        // 默认对照原文 shows the source from the start; these blocks
         // carry none of their own, so it follows the translation as a section.
         var settings = AppSettings(); settings.reader.showJapaneseFurigana = true; settings.reader.showOriginal = true
         let html = String(decoding: TranslationDocument.html(value, settings: settings), as: UTF8.self)

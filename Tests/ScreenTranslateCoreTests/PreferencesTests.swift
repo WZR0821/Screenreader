@@ -28,7 +28,9 @@ final class PreferencesTests: XCTestCase {
         XCTAssertEqual(value.reader.paragraphSpacing, 24)
         XCTAssertEqual(value.reader.font, .system)
         XCTAssertFalse(value.reader.emphasized)
-        XCTAssertTrue(value.reader.showOriginal)
+        // 1.5.2: the old 逐行对照原文 choice does not carry over; pages open
+        // with the translation alone and a button shows the source.
+        XCTAssertFalse(value.reader.showOriginal)
         let missing = try JSONDecoder().decode(AppSettings.self, from: Data(#"{"reader":{}}"#.utf8))
         XCTAssertEqual(missing.target, .simplifiedChinese)
         XCTAssertEqual(missing.reader, ReaderPreferences())

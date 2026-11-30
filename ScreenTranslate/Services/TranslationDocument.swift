@@ -53,31 +53,24 @@ enum TranslationDocument {
             return html + "</tbody></table></div>"
         }
         if !visual, let layout = ScreenLayout.make(blocks) {
-            // The screenshot's own arrangement: side-by-side pieces share a row
-            // at their own positions; spacing follows the screen.
-            let spacingScale = min(1.8, max(0.5, reader.paragraphSpacing / 14))
+            // Compact reading layout: one size from one left edge; pieces on
+            // one row of the screen share a line, aligned rows form a grid.
             for (index, row) in layout.rows.enumerated() {
-                let top = index == 0 ? "" : "margin-top:\(Self.number(row.spaceBefore * spacingScale))em"
-                if row.isTable {
-                    content += "<div class=\"row-table\" style=\"\(top)\">\(table(row.items.map(\.block)))</div>"
-                    continue
+                let space = index == 0 ? "" : Self.spaceClass(row.spaceBefore)
+                func cell(_ block: ReadingBlock, wide: Bool = false) -> String {
+                    "<div class=\"cell\(wide ? " wide" : "")\">\(source(OriginalPairing.original(of: block)))\(translation(block))</div>"
                 }
-                var columns: [String] = []
-                for (gapIndex, gap) in row.gaps.enumerated() {
-                    columns.append(row.isFixedIndent(gapIndex) ? "\(Self.number(gap * 100))%"
-                        : "minmax(0,\(Self.number(max(0.001, gap * 100)))fr)")
-                    if gapIndex < row.items.count { columns.append("auto") }
+                switch row.kind {
+                case .table:
+                    content += "<div class=\"row-table\(space)\">\(table(row.blocks))</div>"
+                case .grid(let columns):
+                    content += "<div class=\"grid\(space)\" style=\"grid-template-columns:repeat(\(columns),minmax(0,1fr))\">"
+                        + row.blocks.map { cell($0) }.joined() + "</div>"
+                case .line:
+                    // A lone label and value keep the value at the right edge.
+                    let wide = row.blocks.count == 1 && row.blocks[0].fieldParts != nil
+                    content += "<div class=\"row\(space)\">" + row.blocks.map { cell($0, wide: wide) }.joined() + "</div>"
                 }
-                content += "<div class=\"row\" style=\"grid-template-columns:\(columns.joined(separator: " "));\(top)\">"
-                for (itemIndex, item) in row.items.enumerated() {
-                    var style = "grid-column:\(itemIndex * 2 + 2)"
-                    if item.scale != 1 { style += ";font-size:\(Self.number(item.scale))em" }
-                    if item.align == .center { style += ";text-align:center" }
-                    if item.align == .trailing { style += ";text-align:right" }
-                    let heading = item.block.kind == .heading ? " heading" : ""
-                    content += "<div class=\"cell\(heading)\" style=\"\(style)\">\(source(OriginalPairing.original(of: item.block)))\(translation(item.block))</div>"
-                }
-                content += "</div>"
             }
         } else if result.blocks == nil, !visual, pairs, let paired = OriginalPairing.paragraphs(original: result.original, translated: result.translated) {
             for pair in paired {
@@ -128,6 +121,8 @@ enum TranslationDocument {
         let rubyControl = japanese
             ? "<input type=\"checkbox\" id=\"show-furigana\"\(reader.showJapaneseFurigana ? " checked" : "")><label for=\"show-furigana\">日语注音</label>" : ""
         let screenClass = !visual && ScreenLayout.make(blocks) != nil ? " class=\"screen\"" : ""
+        // The reader's spacing preset still widens or tightens the gaps.
+        let spacingScale = min(1.8, max(0.5, reader.paragraphSpacing / 14))
         let imageContent = image.map { ImageTranslationDocument.fragment(result, image: $0, rendered: rendered) } ?? ""
         let document = """
         <!doctype html><html lang="\(language)"><head><meta charset="utf-8">
@@ -158,10 +153,14 @@ enum TranslationDocument {
         td:first-child,th:first-child { padding-left:0; } td:last-child,th:last-child { padding-right:0; text-align:right; }
         th { font-weight:600; font-size:0.9em; }
         .screen { line-height:\(Self.number(max(1.25, reader.htmlLineHeight - 0.15))); }
-        .row { display:grid; column-gap:0.5em; align-items:start; }
+        .row { display:flex; flex-wrap:wrap; column-gap:1.15em; align-items:flex-start; }
+        .row > .cell { flex:0 0 auto; max-width:100%; }
+        .row > .cell.wide { flex:1 1 100%; }
+        .grid { display:grid; column-gap:0.9em; align-items:start; }
         .cell { min-width:0; white-space:pre-wrap; overflow-wrap:anywhere; }
-        .cell.heading { font-weight:600; }
         .cell .field-row { margin:0; column-gap:0.6em; }
+        main.screen > .s1 { margin-top:\(Self.number(0.5 * spacingScale))em; }
+        main.screen > .s2 { margin-top:\(Self.number(0.95 * spacingScale))em; }
         .src { color:var(--muted); font-size:0.82em; line-height:1.35; white-space:pre-wrap; overflow-wrap:anywhere; margin-bottom:1px; }
         .flow { margin:0 0 \(reader.paragraphSpacing)px; white-space:pre-wrap; overflow-wrap:anywhere; }
         .src + h1, .src + p, .src + .field-row { margin-top:0; }
@@ -182,6 +181,11 @@ enum TranslationDocument {
         </style></head><body><div class="reader"><header class="reader-header"><strong>读屏 · 译文</strong><span>\(escaped(result.sourceLanguages)) → \(escaped(result.target))</span><span class="close-hint">关闭键在窗口顶部；看不到时，轻点一下页面空白处。</span></header>\(targetNote)\(rubyControl)\(imageContent)<main\(screenClass)>\(content)</main>\(originalSection)</div></body></html>
         """
         return Data(document.utf8)
+    }
+
+    /// The class for the space above a row of the compact layout.
+    static func spaceClass(_ spacing: ScreenLayout.Spacing) -> String {
+        switch spacing { case .tight: return ""; case .small: return " s1"; case .section: return " s2" }
     }
 
     /// CSS number without float noise ("0.3", not "0.30000000000000004").

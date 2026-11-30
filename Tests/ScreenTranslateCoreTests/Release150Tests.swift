@@ -118,80 +118,8 @@ final class Release150Tests: XCTestCase {
 
     // MARK: Screen layout
 
-    func testPiecesSideBySideShareARowAtTheirPositions() throws {
-        let blocks = [
-            block(1, "今日は久しぶりに鎌倉まで足を延ばしました。紅葉はまだ少し早かったけど。", x: 0.15, y: 0.76, width: 0.8, height: 0.069, lines: 3),
-            block(2, "12", x: 0.15, y: 0.728, width: 0.046, height: 0.015),
-            block(3, "48", x: 0.354, y: 0.728, width: 0.05, height: 0.015),
-            block(4, "1,203", x: 0.563, y: 0.726, width: 0.087, height: 0.017),
-            block(5, "3.1万", x: 0.813, y: 0.726, width: 0.079, height: 0.017)
-        ]
-        let layout = try XCTUnwrap(ScreenLayout.make(blocks))
-        XCTAssertEqual(layout.rows.map { $0.items.map(\.block.id) }, [[1], [2, 3, 4, 5]])
-        let counts = layout.rows[1]
-        XCTAssertEqual(counts.gaps.count, 5)
-        XCTAssertTrue(counts.isFixedIndent(0), "The row starts at the same indent as the post")
-        XCTAssertFalse(counts.isFixedIndent(2))
-        XCTAssertTrue(Set(counts.items.map(\.scale)).count == 1, "A row of counts is one size")
-        XCTAssertLessThan(counts.items[0].scale, 1, "Counts are smaller than the post")
-        XCTAssertEqual(layout.rows[0].items[0].scale, 1)
-        XCTAssertLessThanOrEqual(counts.spaceBefore, 0.35, "The counts sit right under the post")
-    }
-
-    func testCentredTitlesAndRightAlignedReplies() throws {
-        let blocks = [
-            block(1, "山田 由美", x: 0.408, y: 0.90, width: 0.183, height: 0.021),
-            block(2, "お疲れさまです！明日の打ち合わせ、10時からで大丈夫ですか？", x: 0.183, y: 0.753, width: 0.558, height: 0.073, lines: 3),
-            block(3, "ありがとうございます。会議室は3階の第2会議室を予約しました。", x: 0.183, y: 0.544, width: 0.567, height: 0.077, lines: 3),
-            block(4, "了解です！", x: 0.616, y: 0.484, width: 0.184, height: 0.022),
-            block(5, "已读", x: 0.779, y: 0.448, width: 0.062, height: 0.015)
-        ]
-        let layout = try XCTUnwrap(ScreenLayout.make(blocks))
-        XCTAssertEqual(layout.rows[0].items[0].align, .center)
-        XCTAssertFalse(layout.rows[0].isFixedIndent(0), "A centred title shares the space on both sides")
-        XCTAssertEqual(layout.rows[1].items[0].align, .leading)
-        XCTAssertTrue(layout.rows[1].isFixedIndent(0))
-        let reply = layout.rows[3]
-        XCTAssertFalse(reply.isFixedIndent(0), "A reply on the right has a wide, flexible left space")
-        XCTAssertGreaterThan(reply.gaps[0], 0.6)
-        XCTAssertTrue(layout.rows[4].isFixedIndent(1), "已读 is pinned to the right edge")
-        XCTAssertGreaterThan(layout.rows[2].spaceBefore, layout.rows[4].spaceBefore - 0.0001)
-    }
-
-    func testALeftAlignedLineIsNotCentredByAccident() throws {
-        // A header that happens to end near the mirror of its indent, with
-        // body text at the same indent below it.
-        let blocks = [
-            block(0, "为你推荐", x: 0.03, y: 0.80, width: 0.15, height: 0.021),
-            block(1, "東京グルメ速報 @tokyo_gourmet・5小时", x: 0.154, y: 0.70, width: 0.73, height: 0.023),
-            block(2, "【新店情報】渋谷駅から徒歩3分の場所に、行列のできるラーメン店が2号店をオープン。", x: 0.154, y: 0.62, width: 0.81, height: 0.07, lines: 3),
-            block(3, "iPhoneのショートカットでスクリーンショットを翻訳できるのが便利すぎる。", x: 0.154, y: 0.50, width: 0.80, height: 0.07, lines: 3)
-        ]
-        let layout = try XCTUnwrap(ScreenLayout.make(blocks))
-        let header = layout.rows[1]
-        XCTAssertEqual(header.items[0].block.id, 1)
-        XCTAssertLessThan(abs(header.gaps[0] - header.gaps[1]), 0.06, "On both sides about the same space")
-        XCTAssertEqual(header.items[0].align, .leading)
-        XCTAssertTrue(header.isFixedIndent(0))
-    }
-
-    func testTablesStayTogetherAndVerticalTextHasNoLayout() throws {
-        let table = [
-            block(1, "Menu", x: 0.1, y: 0.9, width: 0.3, height: 0.03),
-            block(2, "Item\tPrice", x: 0.1, y: 0.8, width: 0.8, kind: .tableHeader),
-            block(3, "Coffee\t450", x: 0.1, y: 0.75, width: 0.8, kind: .tableRow),
-            block(4, "Tea\t400", x: 0.1, y: 0.70, width: 0.8, kind: .tableRow)
-        ]
-        let layout = try XCTUnwrap(ScreenLayout.make(table))
-        XCTAssertEqual(layout.rows.count, 2)
-        XCTAssertTrue(layout.rows[1].isTable)
-        XCTAssertEqual(layout.rows[1].items.count, 3)
-        XCTAssertEqual(layout.rows[0].items[0].scale, 1.35, "A larger title stays larger, up to 1.35")
-
-        var vertical = table; vertical[0].sourceVertical = true
-        XCTAssertNil(ScreenLayout.make(vertical))
-        XCTAssertNil(ScreenLayout.make([ReadingBlock(id: 1, text: "typed"), ReadingBlock(id: 2, text: "text")]))
-    }
+    // The screen layout tests moved to Release151Tests: 1.5.1 replaced the
+    // positional layout with the compact one.
 
     // MARK: Line-by-line source
 

@@ -273,16 +273,11 @@ enum OCRLayout {
             var line = line; line.glyphEm = estimatedEm(line); return line
         }
         let lines = groupStackedPrices(groupAdjacentPrices(groupFormValues(measured)))
-        // Group rows using geometry rather than a non-transitive fuzzy sort comparator.
-        let topDown = lines.sorted { ($0.y + $0.height) > ($1.y + $1.height) }
-        var rows: [[RecognizedLine]] = []
-        for line in topDown {
-            if let last = rows.last, let anchor = last.first,
-               abs((line.y + line.height / 2) - (anchor.y + anchor.height / 2))
-                < min(line.height, anchor.height) * 0.45 {
-                rows[rows.count - 1].append(line)
-            } else { rows.append([line]) }
-        }
+        // 1.5.1: the screen is read band by band and, inside a band, cell by
+        // cell. A two-line label in a grid cell or a sentence wrapped beside an
+        // icon is read whole before the cell next to it, so it reaches the
+        // model as one piece instead of being interleaved with its neighbour.
+        let rows = bands(lines).flatMap { cellRows($0) }
         let structured = OCRTableLayout.group(rows)
         return structured.flatMap { row -> [RecognizedLine] in
             // Vision sometimes splits one visual line into adjacent text boxes.
@@ -305,6 +300,54 @@ enum OCRLayout {
             }
             return joined
         }
+    }
+
+    /// Lines grouped into visual rows by their vertical centres, top down.
+    /// Grouping uses geometry rather than a non-transitive fuzzy sort comparator.
+    private static func simpleRows(_ lines: [RecognizedLine]) -> [[RecognizedLine]] {
+        let topDown = lines.sorted { ($0.y + $0.height) > ($1.y + $1.height) }
+        var rows: [[RecognizedLine]] = []
+        for line in topDown {
+            if let last = rows.last, let anchor = last.first,
+               abs((line.y + line.height / 2) - (anchor.y + anchor.height / 2))
+                < min(line.height, anchor.height) * 0.45 {
+                rows[rows.count - 1].append(line)
+            } else { rows.append([line]) }
+        }
+        return rows
+    }
+
+    /// Horizontal bands of the screen: a line joins the band above when it
+    /// overlaps the band's vertical extent (directly, or through a taller
+    /// neighbour) by at least three tenths of its own height.
+    static func bands(_ lines: [RecognizedLine]) -> [[RecognizedLine]] {
+        let topDown = lines.sorted { ($0.y + $0.height) > ($1.y + $1.height) }
+        var bands: [[RecognizedLine]] = []
+        var bottom = 0.0
+        for line in topDown {
+            let inside = (line.y + line.height) - max(bottom, line.y)
+            if !bands.isEmpty, inside > line.height * 0.3 {
+                bands[bands.count - 1].append(line); bottom = min(bottom, line.y)
+            } else { bands.append([line]); bottom = line.y }
+        }
+        return bands
+    }
+
+    /// The rows of one band. A band of a single row stays as it is. A band
+    /// with stacked lines is split at vertical gutters into cells, read left
+    /// to right, each cell top down (recursively, for cells within cells).
+    static func cellRows(_ band: [RecognizedLine]) -> [[RecognizedLine]] {
+        let simple = simpleRows(band)
+        guard simple.count > 1 else { return simple }
+        var cells: [[RecognizedLine]] = []
+        var edge = -1.0
+        for line in band.sorted(by: { $0.x < $1.x }) {
+            if cells.isEmpty || line.x - edge > 0.025 { cells.append([line]) }
+            else { cells[cells.count - 1].append(line) }
+            edge = max(edge, line.x + line.width)
+        }
+        guard cells.count > 1 else { return simple }
+        return cells.flatMap { cell in bands(cell).flatMap { cellRows($0) } }
     }
 
     private static func startsParagraph(after last: RecognizedLine, line: RecognizedLine, typicalHeight: Double) -> Bool {

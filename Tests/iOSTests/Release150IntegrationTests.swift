@@ -2,9 +2,9 @@ import XCTest
 import WebKit
 @testable import ScreenTranslate
 
-/// 1.5.0: the action button's full-text page follows the screenshot's own
-/// layout and can pair every line with its source; stopping a run returns at
-/// once. Uses the phone screenshots in Tests/Fixtures/screen-priority-v1.
+/// 1.5.0: the action button's full-text page can pair every line with its
+/// source and stopping a run returns at once. 1.5.1: the page uses the compact
+/// layout (one size, one left edge). Uses the phone screenshots in Tests/Fixtures/screen-priority-v1.
 @MainActor
 final class Release150IntegrationTests: XCTestCase {
     private final class Counter: @unchecked Sendable {
@@ -75,7 +75,10 @@ final class Release150IntegrationTests: XCTestCase {
           sources: document.querySelectorAll('main .src').length,
           details: document.querySelectorAll('details').length,
           counts: [...document.querySelectorAll('main .row')].filter(r => r.children.length >= 4)
-            .map(r => [...r.children].map(c => Math.round(c.getBoundingClientRect().top)))}))()
+            .map(r => [...r.children].map(c => Math.round(c.getBoundingClientRect().top))),
+          lefts: [...new Set([...document.querySelectorAll('main > .row, main > .grid')]
+            .map(r => Math.round(r.firstElementChild.getBoundingClientRect().left)))],
+          styled: document.querySelectorAll('main [style*="text-align"], main [style*="font-size"]').length}))()
         """) as! [String: Any]
         let image = try await view.takeSnapshot(configuration: nil)
         let attachment = XCTAttachment(image: image); attachment.name = name; attachment.lifetime = .keepAlways; add(attachment)
@@ -101,6 +104,9 @@ final class Release150IntegrationTests: XCTestCase {
         let counts = plain["counts"] as! [[Double]]
         XCTAssertGreaterThanOrEqual(counts.count, 3)
         for row in counts { XCTAssertEqual(Set(row).count, 1, "\(row)") }
+        // 1.5.1: one left edge and one size for the whole page.
+        XCTAssertEqual((plain["lefts"] as! [Double]).count, 1, "\(plain["lefts"]!)")
+        XCTAssertEqual(plain["styled"] as? Int, 0)
 
         settings.reader.showOriginal = true
         let paired = try await measure(TranslationDocument.html(result, settings: settings), name: "1.5.0-时间线-逐行对照")
@@ -109,11 +115,15 @@ final class Release150IntegrationTests: XCTestCase {
         XCTAssertLessThan(paired["height"] as! Double, 932 * 1.6)
     }
 
-    func testTheChatPageCentresTitlesAndPairsEachMessage() async throws {
+    func testTheChatPageIsOneColumnAndPairsEachMessage() async throws {
         let (store, pipeline, _) = try context()
         let (result, _) = try await IntentTranslationWork.image(try screenshot("ja-chat-zh-ui"), store: store, pipeline: pipeline)
         let layout = try XCTUnwrap(ScreenLayout.make(try XCTUnwrap(result.blocks)))
-        XCTAssertEqual(layout.rows.first?.items.first?.align, .center, "The chat title is centred")
+        // 1.5.1: no centring or right alignment; every message starts at the left edge.
+        XCTAssertTrue(layout.rows.allSatisfy { $0.kind == .line })
+        let plain = try await measure(TranslationDocument.html(result, settings: store.settings), name: "1.5.1-聊天-仅译文")
+        XCTAssertEqual((plain["lefts"] as! [Double]).count, 1, "\(plain["lefts"]!)")
+        XCTAssertEqual(plain["styled"] as? Int, 0)
         var settings = store.settings; settings.reader.showOriginal = true
         let paired = try await measure(TranslationDocument.html(result, settings: settings), name: "1.5.0-聊天-逐行对照")
         XCTAssertGreaterThanOrEqual(paired["sources"] as! Int, 4)

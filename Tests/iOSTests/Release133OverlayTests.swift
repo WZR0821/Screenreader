@@ -207,10 +207,7 @@ import CoreText
         attachment.lifetime = .keepAlways; add(attachment)
     }
 
-    /// A translation too long for its tile ends in a "…" at the text's own
-    /// size. Once the size moved onto the inner text, the mark fell back to
-    /// the page's reading size and stood out above small labels.
-    func testQuickLookOverflowMarkKeepsTheTextSize() async throws {
+    func testQuickLookOverflowHasFullSizeTargetAndOpensTheWholeTranslationFirst() async throws {
         let (data, _) = Self.fixture()
         // 120 characters; at the smallest size, 8 points, fewer than 60 fit here.
         var title = ReadingBlock(id: 1, text: String(repeating: "早餐菜单每天早上七点开始供应。", count: 8), kind: .heading,
@@ -227,11 +224,23 @@ import CoreText
         let observer = OverlayPageObserver { loaded.fulfill() }
         web.navigationDelegate = observer; web.loadHTMLString(html, baseURL: nil)
         await fulfillment(of: [loaded], timeout: 15)
-        let sizes = try await web.evaluateJavaScript("""
-        [...document.querySelectorAll('.overlay-text, .overflow-mark')].map(e => parseFloat(getComputedStyle(e).fontSize))
-        """) as! [Double]
-        XCTAssertEqual(sizes.count, 2)
-        XCTAssertEqual(sizes.last ?? 0, sizes.first ?? -1, accuracy: 0.01, "The mark matches the translation, not the page")
+        let metrics = try await web.evaluateJavaScript("""
+        (() => {
+          const link = document.querySelector('.image-overflow-list label');
+          const height = link.getBoundingClientRect().height;
+          link.click();
+          const detail = document.querySelector('.image-review-choice:checked + .image-detail');
+          const first = detail.querySelector('p').textContent;
+          detail.querySelector('header label').click();
+          document.querySelector('#image-original').click();
+          return {height, first, hidden: link.getClientRects().length === 0,
+                  marks: document.querySelectorAll('.overlay-word .overflow-mark').length};
+        })()
+        """) as! [String: Any]
+        XCTAssertEqual(metrics["marks"] as? Int, 1)
+        XCTAssertGreaterThanOrEqual(try XCTUnwrap(metrics["height"] as? Double), 44)
+        XCTAssertEqual(metrics["first"] as? String, title.text)
+        XCTAssertEqual(metrics["hidden"] as? Bool, true)
     }
 }
 

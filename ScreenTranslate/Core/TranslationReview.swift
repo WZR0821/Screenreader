@@ -4,6 +4,7 @@ struct TranslationReviewSelection: Identifiable {
     let id = UUID()
     let result: TranslationResult
     let blockID: Int
+    var imageItem: ImageTranslationLayout.Item? = nil
     var block: ReadingBlock? { result.blocks?.first { $0.id == blockID } }
 }
 

@@ -82,6 +82,12 @@ struct TranslationBlockReviewView: View {
     var body: some View {
         NavigationStack {
             List {
+                if let item = model.selection.imageItem {
+                    Section {
+                        translatedText(item.text).textSelection(.enabled)
+                            .accessibilityIdentifier("expandedImageTranslation")
+                    } header: { Text("完整译文").sectionTitle() }
+                }
                 Section {
                     Text(!allowsRetranslation ? "对照原图和原文查看完整译文。需要修改时，可返回编辑原文后重新翻译。" : (model.isTable ? "逐列核对原文与译文。修改后只重译这一行，其他译文保留。"
                                        : "对照原图和原文核对译文。修改后只重译这一段，其他译文保留。"))
@@ -111,10 +117,12 @@ struct TranslationBlockReviewView: View {
                     Section { sourceEditor(0) } header: {
                         Text(allowsRetranslation ? "原文（可修正）" : "原文").sectionTitle()
                     }
-                    Section {
-                        translatedText(model.selection.block?.text ?? "")
-                            .accessibilityIdentifier("reviewCurrentTranslation")
-                    } header: { Text("当前译文 · \(model.selection.result.target)").sectionTitle() }
+                    if model.selection.imageItem?.text != model.selection.block?.text {
+                        Section {
+                            translatedText(model.selection.block?.text ?? "")
+                                .accessibilityIdentifier("reviewCurrentTranslation")
+                        } header: { Text("当前译文 · \(model.selection.result.target)").sectionTitle() }
+                    }
                 }
                 if let engine = model.selection.block?.reviewEngine {
                     Section {

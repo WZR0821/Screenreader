@@ -5,7 +5,7 @@ final class ImageTranslationUITests: XCTestCase {
         continueAfterFailure = false
         let app = XCUIApplication()
         // 原图直译 is off by default since 1.3.3; these tests cover the module itself.
-        app.launchArguments = ["--ui-test", "--fixture-image", "--fixture-layout", "--fixture-reader-collapsed", "--fixture-image-overlay"] + extra
+        app.launchArguments = ["--ui-test", "--fixture-image", "--fixture-reader-collapsed", "--fixture-image-overlay"] + (extra.contains("--fixture-long") ? [] : ["--fixture-layout"]) + extra
         app.launch()
         if quick { app.segmentedControls["translationModePicker"].buttons["快速"].tap() }
         if extra.contains("--fixture-vertical") {
@@ -51,6 +51,29 @@ final class ImageTranslationUITests: XCTestCase {
         XCTAssertFalse(app.segmentedControls["translationPresentationPicker"].exists)
     }
 
+    @MainActor func testLongImageTranslationOpensInOneTapFromTheImageAndTheList() {
+        let app = launch(["--fixture-long"])
+        let tile = app.buttons["imageTranslationBlock-1-0"]
+        let expected = tile.label
+        let row = app.buttons["expandImageText-1-0"]
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        app.revealForNavigation(tile)
+        capture(app, "1.5.4-原图长译文")
+        tile.tap()
+        let full = app.staticTexts["expandedImageTranslation"]
+        XCTAssertTrue(full.waitForExistence(timeout: 5))
+        XCTAssertTrue(full.isHittable)
+        XCTAssertEqual(full.label, expected)
+        capture(app, "1.5.4-App展开译文")
+        app.buttons["closeTranslationReview"].tap()
+        app.revealForNavigation(row)
+        XCTAssertGreaterThanOrEqual(row.frame.height, 44)
+        capture(app, "1.5.4-图下展开入口")
+        row.tap()
+        XCTAssertTrue(full.waitForExistence(timeout: 5))
+        XCTAssertEqual(full.label, expected)
+    }
+
     @MainActor func testTableCellsRemainSeparateAndZoomCanOpenReview() {
         let app = launch(["--fixture-review-table"])
         XCTAssertTrue(app.buttons["imageTranslationBlock-2-0"].exists)
@@ -66,9 +89,11 @@ final class ImageTranslationUITests: XCTestCase {
         XCTAssertFalse(app.buttons["imageTranslationBlock-1-0"].exists)
         app.buttons["zoomOriginalToggle"].tap()
         capture(app, "1.3.0-放大查看")
-        zoom.buttons["imageTranslationBlock-2-2"].tap()
+        let cell = zoom.buttons["imageTranslationBlock-2-2"]
+        let cellText = cell.label
+        cell.tap()
         XCTAssertTrue(app.navigationBars["核对译文"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.descendants(matching: .any)["translationReviewSource-2"].exists)
+        XCTAssertEqual(app.staticTexts["expandedImageTranslation"].label, cellText)
         app.buttons["closeTranslationReview"].tap()
         XCTAssertTrue(app.navigationBars["译文"].exists)
     }

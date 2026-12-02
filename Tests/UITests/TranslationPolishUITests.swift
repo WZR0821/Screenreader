@@ -39,8 +39,34 @@ final class TranslationPolishUITests: XCTestCase {
         app.buttons["displaySettingsLink"].tap(); app.buttons["readerSettingsLink"].tap()
         XCTAssertTrue(app.navigationBars["译文显示"].waitForExistence(timeout: 5))
         let fontSize = app.sliders["readerFontSizeSlider"]
-        for _ in 0..<7 where !fontSize.isHittable { app.swipeUp() }
         XCTAssertTrue(fontSize.isHittable)
+        fontSize.adjust(toNormalizedSliderPosition: 0.8)
+        XCTAssertNotEqual(app.staticTexts["readerFontSizeValue"].label, "17 pt")
+        capture(app, "1.5.4-字号与预览")
+    }
+
+    @MainActor func testFontSliderIsOnTheFirstScreenAtLargestAccessibilitySize() {
+        let app = launch(["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
+        app.tabBars.buttons["设置"].tap()
+        for id in ["displaySettingsLink", "readerSettingsLink"] {
+            let link = app.buttons[id]
+            for _ in 0..<8 where !link.isHittable { app.swipeUp() }
+            XCTAssertTrue(link.isHittable)
+            link.tap()
+        }
+        let slider = app.sliders["readerFontSizeSlider"]
+        XCTAssertTrue(slider.isHittable)
+        XCTAssertLessThan(slider.frame.maxY, app.tabBars.firstMatch.frame.minY)
+        app.buttons["readerTextSizePicker"].tap()
+        app.buttons["较大"].tap()
+        XCTAssertEqual(app.staticTexts["readerFontSizeValue"].label, "20 pt")
+        slider.adjust(toNormalizedSliderPosition: 0.85)
+        let chosen = app.staticTexts["readerFontSizeValue"].label
+        XCTAssertNotEqual(chosen, "20 pt")
+        capture(app, "1.5.4-最大字号设置")
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        app.buttons["readerSettingsLink"].tap()
+        XCTAssertEqual(app.staticTexts["readerFontSizeValue"].label, chosen)
     }
 
     @MainActor func testChineseResultIsCompactAndDetailsRemainAvailable() {
@@ -102,7 +128,11 @@ final class TranslationPolishUITests: XCTestCase {
 
     @MainActor func testDarkLargeTextKeepsInputAndTranslationReachable() {
         let app = launch(["--fixture-dark", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
-        capture(app, "1.2.1-深色大字输入")
+        let editor = app.textViews["sourceEditor"]
+        XCTAssertTrue(editor.isHittable)
+        XCTAssertGreaterThanOrEqual(editor.frame.minY, app.navigationBars.firstMatch.frame.maxY)
+        XCTAssertLessThan(editor.frame.maxY, app.tabBars.firstMatch.frame.minY)
+        capture(app, "1.5.4-深色大字输入")
         translate(app)
         XCTAssertTrue(app.staticTexts["translationResult"].isHittable)
         capture(app, "界面优化-深色大字")

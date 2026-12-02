@@ -78,7 +78,7 @@ struct TranslationView: View {
                     if error != nil { DispatchQueue.main.async { dashboard.scrollTo("translation-error", anchor: .center) } }
                 }
             }
-            .navigationTitle("翻译").navigationBarTitleDisplayMode(.large)
+            .navigationTitle("翻译").navigationBarTitleDisplayMode(typeSize.isAccessibilitySize ? .inline : .large)
             .toolbar {
                 if blockReview == nil && !showRecent && !model.showReview {
                     ToolbarItemGroup(placement: .keyboard) { Spacer(); Button("完成") { editing = false } }
@@ -145,11 +145,16 @@ struct TranslationView: View {
     /// editor gives up some of its height, before the page would scroll.
     private var dashboardContent: some View {
         FillStack {
-            modeControls
+            if !typeSize.isAccessibilitySize { modeControls }
             VStack(spacing: 0) {
+                if typeSize.isAccessibilitySize { expandedInput }
                 languageControls
                 Divider().padding(.horizontal, 20)
-                expandedInput
+                if typeSize.isAccessibilitySize {
+                    modeControls.padding(.horizontal, 16).padding(.vertical, 12)
+                } else {
+                    expandedInput
+                }
                 composerActions
             }.background(Theme.card, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).strokeBorder(.primary.opacity(0.04)))
@@ -185,7 +190,7 @@ struct TranslationView: View {
                 if model.busy { model.cancel() }
                 editing = false; showTranslationReader = false
             },
-            review: { blockReview = .init(result: $0, blockID: $1) },
+            review: { blockReview = $0 },
             retryVisual: { retryVisualRequested = true; translationMode.wrappedValue = .visual })
     }
 
@@ -574,7 +579,7 @@ private struct LiveTranslationReader: View {
     @ObservedObject var model: TranslationViewModel
     @ObservedObject var store: SettingsStore
     let editSource: () -> Void
-    let review: (TranslationResult, Int) -> Void
+    let review: (TranslationReviewSelection) -> Void
     let retryVisual: () -> Void
 
     var body: some View {
@@ -610,7 +615,7 @@ private struct LiveTranslationReader: View {
                     if let result = model.result, !(model.busy && !model.streamingText.isEmpty) {
                         ResultContent(result: result, store: store, compactHeading: true,
                             isWorking: model.busy,
-                            onRetranslate: { model.translate(forceRefresh: true) }, onReviewBlock: { review(result, $0) },
+                            onRetranslate: { model.translate(forceRefresh: true) }, onReview: review,
                             sourceImageData: model.imageData)
                             .id("reader-start")
                     }

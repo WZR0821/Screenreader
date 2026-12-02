@@ -80,6 +80,7 @@ final class ShortcutsSystemTests: XCTestCase {
         overlay.tap()
         let dismissReview = reader.staticTexts["关闭核对"]
         XCTAssertTrue(dismissReview.waitForExistence(timeout: 5), "Tapping an overlay should show its review in Quick Look")
+        XCTAssertTrue(reader.staticTexts["完整译文"].isHittable)
         XCTAssertTrue(reader.staticTexts["原文"].exists)
         let review = XCTAttachment(screenshot: system.screenshot())
         review.name = "系统快速查看-点按核对"; review.lifetime = .keepAlways; add(review)

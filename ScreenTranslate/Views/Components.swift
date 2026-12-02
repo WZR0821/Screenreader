@@ -136,7 +136,11 @@ struct ResultContent: View {
     var compactHeading = false
     var isWorking = false
     var onRetranslate: (() -> Void)? = nil
-    var onReviewBlock: ((Int) -> Void)? = nil
+    var onReview: ((TranslationReviewSelection) -> Void)? = nil
+    private var onReviewBlock: ((Int) -> Void)? {
+        guard let onReview else { return nil }
+        return { onReview(.init(result: result, blockID: $0)) }
+    }
     var sourceImageData: Data? = nil
     /// 原图直译 is an optional module: without it the result is text only.
     private var hasImageTranslation: Bool {
@@ -199,7 +203,9 @@ struct ResultContent: View {
                 }.pickerStyle(.segmented).accessibilityIdentifier("translationPresentationPicker")
             }
             if viewingOverlay, let sourceImageData {
-                ImageTranslationView(data: sourceImageData, result: result, isWorking: isWorking) { onReviewBlock?($0) }
+                ImageTranslationView(data: sourceImageData, result: result, isWorking: isWorking) { item in
+                    onReview?(.init(result: result, blockID: item.blockID, imageItem: item))
+                }
             } else if let layout = screenLayout {
                 ScreenLayoutReading(layout: layout, result: result, reader: theme.settings.reader, textScale: textScale,
                     pairs: pairs, onReviewBlock: onReviewBlock, isWorking: isWorking)
@@ -477,7 +483,7 @@ struct RecentResultDetailView: View {
         ScrollView {
             if let result {
                 ResultContent(result: result, store: store, compactHeading: true,
-                    onReviewBlock: { review = .init(result: result, blockID: $0) })
+                    onReview: { review = $0 })
                     .padding(.horizontal, 20).padding(.vertical, 16)
             } else {
                 ContentUnavailableView("这条记录已删除", systemImage: "clock")

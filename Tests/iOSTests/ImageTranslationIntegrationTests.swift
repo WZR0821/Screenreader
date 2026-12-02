@@ -75,7 +75,7 @@ func imageLayoutResponse(_ request: URLRequest, transform: (String) -> String) t
         let canvas = ImageTranslationCanvasView(frame: CGRect(x: 0, y: 0, width: 360, height: 600))
         let image = try XCTUnwrap(UIImage(data: data)), items = ImageTranslationLayout.items(in: result)
         var selected: Int?
-        canvas.configure(image: image, items: items, original: false, reader: .init(), target: "中文", enabled: true) { selected = $0 }
+        canvas.configure(image: image, items: items, original: false, reader: .init(), target: "中文", enabled: true) { selected = $0.blockID }
         canvas.layoutIfNeeded()
         let tiles = canvas.subviews.compactMap { $0 as? ImageTranslationTile }
         // The source text is 25.2, 36, 252 × 30; the margin is 12% of that line.
@@ -87,7 +87,7 @@ func imageLayoutResponse(_ request: URLRequest, transform: (String) -> String) t
         let light = UITraitCollection(userInterfaceStyle: .light)
         XCTAssertEqual(tiles[0].backgroundColor?.resolvedColor(with: light), UIColor.systemBackground.resolvedColor(with: light))
         tiles[0].sendActions(for: .touchUpInside); XCTAssertEqual(selected, 1)
-        canvas.configure(image: image, items: items, original: true, reader: .init(), target: "中文", enabled: true) { selected = $0 }
+        canvas.configure(image: image, items: items, original: true, reader: .init(), target: "中文", enabled: true) { selected = $0.blockID }
         XCTAssertTrue(tiles.allSatisfy(\.isHidden)); XCTAssertEqual(canvas.accessibilityLabel, "原始图片")
     }
 

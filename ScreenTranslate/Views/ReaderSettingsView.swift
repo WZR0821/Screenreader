@@ -10,6 +10,7 @@ extension ReaderPreferences {
 }
 
 struct ReaderSettingsView: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     @ObservedObject var store: SettingsStore
     @State private var error: String?
     @ScaledMetric(relativeTo: .body) private var textScale = 1.0
@@ -17,6 +18,15 @@ struct ReaderSettingsView: View {
 
     var body: some View {
         Form {
+            Section {
+                adjustment("字号", value: reader.fontSize, range: ReaderPreferences.fontSizeRange,
+                           id: "readerFontSize") { value in update { $0.customFontSize = value } }
+                if typeSize.isAccessibilitySize {
+                    sizePicker.pickerStyle(.menu)
+                } else {
+                    sizePicker.pickerStyle(.segmented)
+                }
+            } header: { Text("阅读字号").sectionTitle() }
             Section {
                 ScrollView {
                     VStack(alignment: .leading, spacing: reader.paragraphSpacing) {
@@ -45,18 +55,12 @@ struct ReaderSettingsView: View {
             } header: { Text("日语注音").sectionTitle() }
               footer: { Text("在日语译文的汉字上方显示小号平假名，可在翻译页随时切换。读音由本机生成，多音字和姓名请结合语境核对。") }
             Section {
-                Picker("字号预设", selection: sizePreset) {
-                    ForEach(ReaderTextSize.allCases) { Text($0.title).tag(Optional($0)) }
-                    Text("自定义").tag(nil as ReaderTextSize?)
-                }.pickerStyle(.segmented).accessibilityIdentifier("readerTextSizePicker")
-                adjustment("字号", value: reader.fontSize, range: ReaderPreferences.fontSizeRange,
-                           id: "readerFontSize") { value in update { $0.customFontSize = value } }
                 Picker("字体", selection: Binding(get: { reader.font }, set: { value in update { $0.font = value } })) {
                     ForEach(ReaderFont.allCases) { Text($0.title).tag($0) }
                 }.accessibilityIdentifier("readerFontPicker")
                 Toggle("加重正文", isOn: Binding(get: { reader.emphasized }, set: { value in update { $0.emphasized = value } }))
                     .accessibilityIdentifier("readerEmphasisToggle")
-            } header: { Text("字号与字体").sectionTitle() }
+            } header: { Text("字体").sectionTitle() }
             Section {
                 Picker("间距预设", selection: spacingPreset) {
                     ForEach(ReaderSpacing.allCases) { Text($0.title).tag(Optional($0)) }
@@ -81,6 +85,13 @@ struct ReaderSettingsView: View {
         }
         .settingsList()
         .navigationTitle("译文显示").navigationBarTitleDisplayMode(.inline)
+    }
+
+    private var sizePicker: some View {
+        Picker("字号预设", selection: sizePreset) {
+            ForEach(ReaderTextSize.allCases) { Text($0.title).tag(Optional($0)) }
+            Text("自定义").tag(nil as ReaderTextSize?)
+        }.accessibilityIdentifier("readerTextSizePicker")
     }
 
     private var sizePreset: Binding<ReaderTextSize?> {

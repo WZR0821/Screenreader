@@ -12,7 +12,7 @@ final class Release120UITests: XCTestCase {
         launch()
         openReaderSettings()
         let size = app.sliders["readerFontSizeSlider"]
-        reveal(size)
+        reveal(size, towardTop: true)
         let sliderY = size.frame.minY
         size.adjust(toNormalizedSliderPosition: 1)
         XCTAssertEqual(size.frame.minY, sliderY, accuracy: 1, "Preview changes must not move the active slider")
@@ -34,15 +34,15 @@ final class Release120UITests: XCTestCase {
         attach("1.2.0-custom-spacing")
         app.tabBars.buttons["翻译"].tap()
         app.tabBars.buttons["设置"].tap()
-        reveal(size)
+        reveal(size, towardTop: true)
         XCTAssertEqual(app.staticTexts["readerFontSizeValue"].label, chosenSize)
         reveal(font); XCTAssertTrue(font.label.contains("衬线字体"))
         reveal(line); XCTAssertEqual(app.staticTexts["readerLineSpacingValue"].label, chosenLine)
         reveal(paragraph); XCTAssertEqual(app.staticTexts["readerParagraphSpacingValue"].label, chosenParagraph)
         let reset = app.buttons["resetReaderPreferences"]
         reveal(reset); reset.tap()
-        reveal(line); XCTAssertEqual(app.staticTexts["readerLineSpacingValue"].label, "5 pt")
-        reveal(size); XCTAssertEqual(app.staticTexts["readerFontSizeValue"].label, "17 pt")
+        reveal(line, towardTop: true); XCTAssertEqual(app.staticTexts["readerLineSpacingValue"].label, "5 pt")
+        reveal(size, towardTop: true); XCTAssertEqual(app.staticTexts["readerFontSizeValue"].label, "17 pt")
         for _ in 0..<4 { app.swipeDown() }
         attach("1.2.0-reader-preview")
     }
@@ -50,7 +50,7 @@ final class Release120UITests: XCTestCase {
     @MainActor func testSpacingAndSizePresetsReplaceCustomValues() {
         launch(); openReaderSettings()
         let size = app.sliders["readerFontSizeSlider"]
-        reveal(size); size.adjust(toNormalizedSliderPosition: 0.8)
+        reveal(size, towardTop: true); size.adjust(toNormalizedSliderPosition: 0.8)
         let sizes = app.segmentedControls["readerTextSizePicker"]
         reveal(sizes); sizes.buttons["较大"].tap()
         XCTAssertEqual(app.staticTexts["readerFontSizeValue"].label, "20 pt")
@@ -59,7 +59,7 @@ final class Release120UITests: XCTestCase {
         let paragraph = app.sliders["readerParagraphSpacingSlider"]
         reveal(paragraph); paragraph.adjust(toNormalizedSliderPosition: 1)
         let spacing = app.segmentedControls["readerSpacingPicker"]
-        reveal(spacing); spacing.buttons["紧凑"].tap()
+        reveal(spacing, towardTop: true); spacing.buttons["紧凑"].tap()
         reveal(line); XCTAssertEqual(app.staticTexts["readerLineSpacingValue"].label, "2 pt")
         reveal(paragraph); XCTAssertEqual(app.staticTexts["readerParagraphSpacingValue"].label, "8 pt")
     }
@@ -85,10 +85,10 @@ final class Release120UITests: XCTestCase {
     @MainActor private func openReaderSettings() {
         app.tabBars.buttons["设置"].tap(); app.buttons["displaySettingsLink"].tap(); app.buttons["readerSettingsLink"].tap()
     }
-    @MainActor private func reveal(_ element: XCUIElement) {
+    @MainActor private func reveal(_ element: XCUIElement, towardTop: Bool = false) {
         for _ in 0..<12 {
             if element.exists && element.isHittable && element.frame.minY > 110 && element.frame.maxY < app.frame.maxY - 100 { return }
-            if element.exists && element.frame.minY < 110 { app.swipeDown() }
+            if element.exists ? element.frame.minY < 110 : towardTop { app.swipeDown() }
             else { app.swipeUp() }
         }
         XCTAssertTrue(element.isHittable)

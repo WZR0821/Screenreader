@@ -20,6 +20,7 @@ enum ImageTranslationDocument {
             let value = color.normalized
             return "rgb(\(Int((value.red * 255).rounded())),\(Int((value.green * 255).rounded())),\(Int((value.blue * 255).rounded())))"
         }
+        var overflowLinks: [String] = []
         let overlays = items.map { item in
             let placement = ImageTranslationLayout.placement(of: item, in: CGSize(width: width, height: height))
             let fit = ImageOverlayTypography.fitted(item: item, placement: placement.local, color: .black,
@@ -44,18 +45,24 @@ enum ImageTranslationDocument {
             } else {
                 words = rendered(item.text)
             }
-            // The tile carries the text size as well, so the "…" that marks a
-            // hidden tail is drawn at it rather than at the page's own size.
+            if fit.truncated {
+                overflowLinks.append("""
+                <label for="image-review-\(item.id)"><span>\(TranslationDocument.escaped(item.original))</span><span aria-hidden="true">›</span></label>
+                """)
+            }
             return """
-            <label class="overlay-word" for="image-review-\(item.id)" style="left:\(cqw(tile.minX));top:\(cqw(tile.minY));width:\(cqw(tile.width));height:\(cqw(tile.height));font-size:\(cqw(fit.fontSize))\(colors)"><span class="overlay-text\(item.vertical ? " vertical-word" : "")" style="left:\(cqw(text.minX));top:\(cqw(text.minY));width:\(cqw(text.width));height:\(cqw(text.height));font-size:\(cqw(fit.fontSize));line-height:\(fit.lineHeight.map(cqw) ?? "normal");text-align:\(align);font-weight:\(item.heading ? 600 : 400)">\(words)</span>\(fit.truncated ? "<span class=overflow-mark>…</span>" : "")</label>
+            <label class="overlay-word" for="image-review-\(item.id)" style="left:\(cqw(tile.minX));top:\(cqw(tile.minY));width:\(cqw(tile.width));height:\(cqw(tile.height));font-size:\(cqw(fit.fontSize))\(colors)"><span class="overlay-text\(item.vertical ? " vertical-word" : "")" style="left:\(cqw(text.minX));top:\(cqw(text.minY));width:\(cqw(text.width));height:\(cqw(text.height));font-size:\(cqw(fit.fontSize));line-height:\(fit.lineHeight.map(cqw) ?? "normal");text-align:\(align);font-weight:\(item.heading ? 600 : 400)">\(words)</span>\(fit.truncated ? "<span class=overflow-mark aria-hidden=true>•••</span>" : "")</label>
             """
         }.joined()
+        let overflowList = overflowLinks.isEmpty ? "" : """
+        <div class="image-overflow-list"><strong>展开完整译文</strong>\(overflowLinks.joined())</div>
+        """
         let details = items.map { item in
             """
             <input type="radio" class="presentation-input image-review-choice" name="image-review" id="image-review-\(item.id)">
             <section class="image-detail" role="dialog" aria-label="核对译文">
             <div class="image-detail-card"><header><strong>核对译文</strong><label for="image-review-closed">关闭核对</label></header>
-            <h2>原文</h2><p>\(TranslationDocument.escaped(item.original))</p><h2>\(TranslationDocument.escaped(result.target))译文</h2><p>\(rendered(item.text))</p></div></section>
+            <h2>完整译文</h2><p>\(rendered(item.text))</p><h2>原文</h2><p>\(TranslationDocument.escaped(item.original))</p></div></section>
             """
         }.joined()
         return """
@@ -63,10 +70,11 @@ enum ImageTranslationDocument {
         <input class="presentation-input" type="radio" name="presentation" id="presentation-reading">
         <div class="presentation-control" role="group" aria-label="译文显示方式"><label for="presentation-image">原图直译</label><label for="presentation-reading">阅读</label></div>
         <section class="image-pane"><input class="presentation-input" type="checkbox" id="image-original">
-        <div class="image-actions"><span>点按译文核对 · 可双指缩放</span><label for="image-original">原图对照</label></div>
+        <div class="image-actions"><span>\(overflowLinks.isEmpty ? "点按译文核对" : "点按省略号展开译文") · 可双指缩放</span><label for="image-original">原图对照</label></div>
         <div class="image-canvas" style="aspect-ratio:\(image.width)/\(image.height)">
         <img alt="原始截图" width="\(image.width)" height="\(image.height)" src="data:image/jpeg;base64,\(image.data.base64EncodedString())">
         <div class="image-overlay">\(overlays)</div></div>
+        \(overflowList)
         <div class="image-review-controls"><input type="radio" class="presentation-input" name="image-review" id="image-review-closed" checked>\(details)</div>
         </section>
         """
@@ -86,16 +94,19 @@ enum ImageTranslationDocument {
     .image-canvas { container-type:inline-size; position:relative; width:100%; overflow:hidden; border-radius:10px; background:var(--tint); }
     .image-canvas img { display:block; width:100%; height:auto; }
     .image-overlay { position:absolute; inset:0; width:100%; height:100%; }
-    #image-original:checked ~ .image-canvas .image-overlay, #image-original:checked ~ .image-review-controls { display:none; }
+    #image-original:checked ~ .image-canvas .image-overlay, #image-original:checked ~ .image-overflow-list, #image-original:checked ~ .image-review-controls { display:none; }
     .overlay-word { display:block; position:absolute; box-sizing:border-box; overflow:hidden; background:var(--paper); color:var(--ink); border-radius:2px; cursor:pointer; font-family:-apple-system,sans-serif; }
     .overlay-text { display:block; position:absolute; margin:0; padding:0; white-space:pre-wrap; overflow-wrap:anywhere; }
     .overlay-line { display:block; position:absolute; left:0; right:0; white-space:pre; }
     .vertical-word { writing-mode:vertical-rl; text-orientation:mixed; }
-    .overflow-mark { position:absolute; bottom:0; right:0; background:inherit; line-height:1; }
+    .overflow-mark { position:absolute; bottom:0; right:0; display:grid; place-items:center; width:22px; height:14px; max-width:100%; max-height:100%; overflow:hidden; border-radius:4px; background:#244a80; color:white; font:700 9px/1 -apple-system,sans-serif; }
+    .image-overflow-list { margin-top:12px; font:500 16px/1.4 -apple-system,sans-serif; }
+    .image-overflow-list label { display:flex; gap:8px; align-items:center; justify-content:space-between; min-height:44px; cursor:pointer; color:var(--accent); }
+    .image-overflow-list label span:first-child { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
     .image-detail { display:none; position:fixed; inset:0; background:#0005; z-index:10; padding:24px 16px; align-items:center; justify-content:center; }
     .image-review-choice:checked + .image-detail { display:flex; }
     .image-detail-card { box-sizing:border-box; width:100%; max-width:560px; max-height:85vh; overflow:auto; background:var(--paper); border-radius:22px; padding:20px; font-size:18px; }
-    .image-detail header { display:flex; justify-content:space-between; align-items:center; gap:12px; }
+    .image-detail header { position:sticky; top:0; background:var(--paper); display:flex; justify-content:space-between; align-items:center; gap:12px; }
     .image-detail header label { display:inline-flex; align-items:center; min-height:44px; color:var(--accent); cursor:pointer; }
     .image-detail h2 { font-size:13px; color:var(--muted); font-weight:500; margin:16px 0 8px; }
     #show-furigana:checked ~ .image-pane ruby { display:revert; }

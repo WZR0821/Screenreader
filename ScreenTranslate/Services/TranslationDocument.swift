@@ -7,6 +7,7 @@ enum TranslationDocument {
         let japanese = JapaneseFurigana.isJapanese(target: result.target)
         // The action button gives no preview: a target changed by 语言优先级 is explained here.
         let targetNote = result.targetNote.map { "<div class=\"target-note\">\(escaped($0))</div>" } ?? ""
+        let warning = result.warning.map { "<p class=\"reader-warning\"><strong>提示</strong>　\(escaped($0))</p>" } ?? ""
         // Include readings even when initially hidden so the standalone reader can toggle without a network request.
         func rendered(_ text: String) -> String {
             guard japanese else { return escaped(text) }
@@ -146,6 +147,7 @@ enum TranslationDocument {
         .reader-header strong { color:var(--ink); font-weight:600; }
         .reader-header .close-hint { flex-basis:100%; font-weight:400; font-size:12px; }
         .target-note { margin:-4px 0 12px; font:400 13px/1.5 -apple-system, BlinkMacSystemFont, sans-serif; color:var(--muted); }
+        .reader-warning { padding:8px 12px; margin:0 0 12px; border-inline-start:3px solid var(--accent); background:var(--tint); color:var(--ink); font:400 14px/1.5 -apple-system,sans-serif; white-space:pre-wrap; }
         main { margin:0; }
         h1,p,li { white-space:pre-wrap; overflow-wrap:anywhere; margin:0 0 \(reader.paragraphSpacing)px; }
         h1 { font-size:\(reader.fontSize + 3)px; font-weight:600; }
@@ -190,7 +192,7 @@ enum TranslationDocument {
         #show-original:checked ~ main tr.src { display:table-row; }
         \(appearance)
         \(imageContent.isEmpty ? "" : ImageTranslationDocument.css)
-        </style></head><body><div class="reader"><header class="reader-header"><strong>读屏 · 译文</strong><span>\(escaped(result.sourceLanguages)) → \(escaped(result.target))</span><span class="close-hint">关闭键在窗口顶部；看不到时，轻点一下页面空白处。</span></header>\(targetNote)\(rubyControl)\(imageContent)\(originalControl)<main\(screenClass)>\(content)</main>\(originalSection)</div></body></html>
+        </style></head><body><div class="reader"><header class="reader-header"><strong>读屏 · 译文</strong><span>\(escaped(result.sourceLanguages)) → \(escaped(result.target))</span><span class="close-hint">关闭键在窗口顶部；看不到时，轻点一下页面空白处。</span></header>\(targetNote)\(warning)\(rubyControl)\(imageContent)\(originalControl)<main\(screenClass)>\(content)</main>\(originalSection)</div></body></html>
         """
         return Data(document.utf8)
     }

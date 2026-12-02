@@ -143,12 +143,14 @@ struct ResultContent: View {
         theme.settings.imageOverlay && sourceImageData != nil && !ImageTranslationLayout.items(in: result).isEmpty
     }
     var body: some View {
+        let overlayAvailable = hasImageTranslation
+        let viewingOverlay = overlayAvailable && showsImageTranslation
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 2) {
                 Text(compactHeading ? result.target : "译文").font(.subheadline.weight(.semibold))
                 if !compactHeading { Text(result.target).font(.caption).foregroundStyle(.secondary).padding(.leading, 6) }
                 Spacer(minLength: 4)
-                if hasOriginal, store != nil {
+                if hasOriginal, !viewingOverlay, store != nil {
                     OriginalPairsToggleButton(isOn: Binding(get: { pairsOn }, set: { showsOriginal = $0 }))
                 }
                 if JapaneseFurigana.isJapanese(target: result.target), let store {
@@ -190,13 +192,13 @@ struct ResultContent: View {
                     .font(.caption).foregroundStyle(.orange)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            if hasImageTranslation {
+            if overlayAvailable {
                 Picker("译文显示方式", selection: $showsImageTranslation) {
                     Text("原图直译").tag(true)
                     Text("阅读").tag(false)
                 }.pickerStyle(.segmented).accessibilityIdentifier("translationPresentationPicker")
             }
-            if hasImageTranslation, showsImageTranslation, let sourceImageData {
+            if viewingOverlay, let sourceImageData {
                 ImageTranslationView(data: sourceImageData, result: result, isWorking: isWorking) { onReviewBlock?($0) }
             } else if let layout = screenLayout {
                 ScreenLayoutReading(layout: layout, result: result, reader: theme.settings.reader, textScale: textScale,
@@ -260,7 +262,7 @@ struct ResultContent: View {
                 }
             }
             }
-            if showsOriginalSection {
+            if !viewingOverlay, showsOriginalSection {
                 // No line-by-line pairing is known (vision mode, or paragraphs
                 // that do not line up): the source follows as one section.
                 VStack(alignment: .leading, spacing: 6) {
@@ -271,7 +273,7 @@ struct ResultContent: View {
                         .accessibilityIdentifier("originalSection")
                 }.padding(.top, 4)
             }
-            if pairs, let raw = result.rawOCR {
+            if !viewingOverlay, pairs, let raw = result.rawOCR {
                 DisclosureGroup("完整识别文字（含已过滤项）") {
                     Text(raw).font(.subheadline).foregroundStyle(.secondary).textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true).padding(.top, 8)
@@ -440,7 +442,10 @@ struct RecentResultView: View {
             }
             .groupedListSpacing()
             .overlay {
-                if filtered.isEmpty {
+                if !store.settings.saveRecentResult {
+                    ContentUnavailableView("翻译记录已关闭", systemImage: "clock",
+                        description: Text("可在设置的“缓存与记录”中开启。"))
+                } else if filtered.isEmpty {
                     ContentUnavailableView(query.isEmpty ? "还没有翻译记录" : "没有匹配的记录", systemImage: query.isEmpty ? "clock" : "magnifyingglass",
                         description: Text(query.isEmpty ? "完成翻译后自动保存，最多保留 \(store.settings.historyLimit) 条。" : "试试其他原文或译文关键词。"))
                 }

@@ -26,6 +26,7 @@ final class ImageTranslationUITests: XCTestCase {
         let app = launch(quick: true)
         let picker = app.segmentedControls["translationPresentationPicker"]
         XCTAssertTrue(picker.buttons["原图直译"].isSelected)
+        XCTAssertFalse(app.buttons["originalPairsToggle"].exists)
         XCTAssertEqual(app.buttons["imageTranslationBlock-1-0"].label, "早餐菜单")
         capture(app, "1.3.0-原图直译")
         app.buttons["imageOriginalToggle"].tap()
@@ -35,6 +36,7 @@ final class ImageTranslationUITests: XCTestCase {
         app.buttons["imageOriginalToggle"].tap()
         picker.buttons["阅读"].tap()
         XCTAssertEqual(app.staticTexts["translationResult"].label, "早餐菜单")
+        XCTAssertTrue(app.buttons["originalPairsToggle"].exists)
         XCTAssertTrue(app.buttons["copyTranslation"].exists)
         capture(app, "1.3.0-阅读模式")
         picker.buttons["原图直译"].tap()

@@ -107,4 +107,18 @@ final class Release131UITests: XCTestCase {
         }
         attach("1.3.1-reading-review-icons")
     }
+
+    @MainActor func testDisabledHistoryCopyMatchesSetting() {
+        launch()
+        app.tabBars.buttons["设置"].tap(); app.buttons["dataSettingsLink"].tap()
+        let toggle = app.switches["saveRecentToggle"]
+        app.revealForNavigation(toggle)
+        toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
+        XCTAssertEqual(toggle.value as? String, "0")
+        app.tabBars.buttons["翻译"].tap(); app.openTranslationHistory()
+        XCTAssertTrue(app.staticTexts["翻译记录已关闭"].exists)
+        attach("关闭保存后的翻译记录")
+        let legacyCopy = app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "完成翻译后自动保存")).firstMatch
+        XCTAssertFalse(legacyCopy.exists, "History is disabled, displayed text = \(legacyCopy.exists ? legacyCopy.label : "")")
+    }
 }

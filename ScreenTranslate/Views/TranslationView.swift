@@ -101,6 +101,8 @@ struct TranslationView: View {
             .onChange(of: store.settings.glossary) { _, _ in model.resetRecognition() }
             .onChange(of: store.settings.cleanScreenText) { _, _ in model.resetRecognition() }
             .onChange(of: store.settings.target) { _, _ in model.invalidateTranslation() }
+            .onChange(of: store.settings.smartTarget) { _, _ in model.invalidateTranslation() }
+            .onChange(of: store.settings.languagePriority) { _, _ in model.invalidateTranslation() }
             .onChange(of: store.settings.mode) { _, _ in
                 model.modeChanged()
                 if retryVisualRequested { retryVisualRequested = false; startTranslation() }
@@ -207,8 +209,8 @@ struct TranslationView: View {
     private var recentEmpty: some View {
         VStack(spacing: 4) {
             Image(systemName: "clock").font(.title2).foregroundStyle(.tertiary).padding(.bottom, 4).accessibilityHidden(true)
-            Text("还没有翻译记录").font(.subheadline)
-            Text("翻译完成后，可在这里继续阅读。").font(.footnote)
+            Text(store.settings.saveRecentResult ? "还没有翻译记录" : "翻译记录已关闭").font(.subheadline)
+            Text(store.settings.saveRecentResult ? "翻译完成后，可在这里继续阅读。" : "可在设置的“缓存与记录”中开启。").font(.footnote)
         }
         .foregroundStyle(.secondary).multilineTextAlignment(.center)
         .padding(.horizontal, 16).padding(.vertical, 16)

@@ -37,7 +37,10 @@ final class TranslationPolishUITests: XCTestCase {
         app.tabBars.buttons["设置"].tap()
         capture(app, "1.2.1-原生设置首页")
         app.buttons["displaySettingsLink"].tap(); app.buttons["readerSettingsLink"].tap()
-        XCTAssertTrue(app.sliders["readerFontSizeSlider"].exists)
+        XCTAssertTrue(app.navigationBars["译文显示"].waitForExistence(timeout: 5))
+        let fontSize = app.sliders["readerFontSizeSlider"]
+        for _ in 0..<7 where !fontSize.isHittable { app.swipeUp() }
+        XCTAssertTrue(fontSize.isHittable)
     }
 
     @MainActor func testChineseResultIsCompactAndDetailsRemainAvailable() {

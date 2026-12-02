@@ -167,3 +167,87 @@ final class TranslationInteractionTests: XCTestCase {
     init(loaded: @escaping () -> Void) { self.loaded = loaded }
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { loaded() }
 }
+
+extension TranslationInteractionTests {
+    private func seedReviewableOCR(_ model: TranslationViewModel, _ store: SettingsStore,
+                                   _ pipeline: TranslationPipeline, clean: Bool) async throws {
+        let data = DebugFixtures.image()
+        let lines = [
+            RecognizedLine(text: "Coffee 450", x: 0.1, y: 0.7, width: 0.6, height: 0.04, confidence: 0.4),
+            RecognizedLine(text: "Breakfast today", x: 0.1, y: 0.4, width: 0.6, height: 0.04, confidence: 0.9)
+        ]
+        let items = OCRReview.items(lines, imageWidth: 900, imageHeight: 1000, japanese: false)
+        XCTAssertTrue(items.contains(where: { $0.id == 0 }))
+        let ocr = OCRResult(text: OCRLayout.assemble(lines), languages: "英语", lowConfidence: true,
+                            rawText: OCRLayout.assemble(lines), blocks: OCRLayout.readingBlocks(lines),
+                            lines: lines, reviewItems: items)
+        let settings = store.settings
+        let cacheKey = try OCRCache.key(data: data, source: settings.source,
+            customWords: TextPreparation.recognitionWords(glossary: settings.glossary), cleanScreenText: clean,
+            mode: settings.mode, direction: .automatic)
+        await pipeline.ocrCache.insert(ocr, for: cacheKey, generation: await pipeline.ocrCache.generationToken())
+        try model.acceptImage(data)
+    }
+
+    func testReviewedOCRSurvivesQuickToProfessional() async throws {
+        let (store, pipeline) = try context()
+        let model = TranslationViewModel(store: store, pipeline: pipeline)
+        try await seedReviewableOCR(model, store, pipeline, clean: false)
+        model.recognize(); try await waitForIdle(model)
+        model.applyReview([0: "Coffee 460"])
+        XCTAssertTrue(model.text.contains("460"))
+        try store.updateMode(.professional)
+        model.modeChanged()
+        XCTAssertTrue(model.text.contains("460"), "After switching to professional, source = <\(model.text)>")
+    }
+
+    func testOverlayRetryActuallyRequestsGeometry() async throws {
+        let (store, pipeline) = try context()
+        let model = TranslationViewModel(store: store, pipeline: pipeline)
+        try await seedReviewableOCR(model, store, pipeline, clean: store.settings.cleanScreenText)
+        let counter = RequestCounter()
+        StubURLProtocol.registry.set { request in
+            counter.increment()
+            if counter.value == 1 { return try Self.response("咖啡 450，今日早餐。") }
+            return try imageLayoutResponse(request) { $0 }
+        }
+        model.translate(); try await waitForIdle(model)
+        XCTAssertNil(model.error); XCTAssertNil(model.result?.blocks)
+        try store.change { $0.imageOverlay = true }
+        XCTAssertTrue(model.needsImageTranslation(store.settings))
+        model.translate(); try await waitForIdle(model)
+        XCTAssertEqual(counter.value, 2, "cacheHit=\(String(describing: model.result?.usedCache)), needsGeometry=\(model.needsImageTranslation(store.settings)), history=\(store.history.count)")
+        XCTAssertFalse(model.needsImageTranslation(store.settings))
+        XCTAssertFalse(ImageTranslationLayout.items(in: try XCTUnwrap(model.result)).isEmpty)
+
+        // A provider may ignore the numbering again. Keep its readable answer
+        // and leave further network retries to the explicit retry action.
+        StubURLProtocol.registry.set { _ in try Self.response("再次返回的纯文字。") }
+        model.translate(forceRefresh: true); try await waitForIdle(model)
+        XCTAssertNil(model.result?.blocks)
+        XCTAssertTrue(model.result?.warning?.contains("已显示文字译文") == true)
+        XCTAssertFalse(model.needsImageTranslation(store.settings))
+
+    }
+
+    func testQuickLookIncludesEscapedOCRWarning() {
+        let warning = "部分文字不清晰，请核对 <Coffee> & 价格。"
+        let result = TranslationResult(original: "Coffee 450", translated: "咖啡 450", sourceLanguages: "英语", target: "中文", engine: "fixture", elapsed: 0.1, warning: warning)
+        let page = String(decoding: TranslationDocument.html(result), as: UTF8.self)
+        XCTAssertTrue(page.contains("请核对 &lt;Coffee&gt; &amp; 价格。"))
+        XCTAssertFalse(page.contains("<Coffee>"))
+    }
+
+    func testHistoryConflictDoesNotPublishStaleDraft() async throws {
+        let (store, pipeline) = try context()
+        StubURLProtocol.registry.set { _ in try Self.response("原译文") }
+        let model = TranslationViewModel(store: store, pipeline: pipeline)
+        model.text = "Coffee"; model.translate(); try await waitForIdle(model)
+        let first = try XCTUnwrap(model.result)
+        var newer = first; newer.translated = "已保存的修订"
+        XCTAssertTrue(try store.replaceRecordedResult(first, with: newer))
+        var stale = first; stale.translated = "基于旧版本的修订"
+        XCTAssertThrowsError(try model.applyBlockReview(stale, expected: first))
+        XCTAssertEqual(model.result?.translated, newer.translated, "On-screen=\(model.result?.translated ?? ""), stored=\(store.history.first?.translated ?? "")")
+    }
+}

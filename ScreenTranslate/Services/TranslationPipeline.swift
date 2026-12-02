@@ -60,7 +60,10 @@ struct TranslationPipeline {
         let identity = try TranslationCache.key(text: clean, settings: settings, apiKey: key,
             readingBlocks: readingBlocks, fromImageText: fromImageText)
         let generation = await cache.generationToken()
-        let cached = settings.cacheTranslations && !forceRefresh ? await cache.value(for: identity) : nil
+        let candidate = settings.cacheTranslations && !forceRefresh ? await cache.value(for: identity) : nil
+        // A plain fallback can be read, but it cannot supply the requested overlay.
+        let needsPositions = settings.imageOverlay && readingBlocks?.contains { $0.sourceBox?.isValid == true } == true
+        let cached = needsPositions && candidate?.blocks == nil ? nil : candidate
         let output: TranslationOutput
         if let cached { output = cached }
         else { output = try await client.translate(clean, settings: settings, apiKey: key,
@@ -188,6 +191,9 @@ struct TranslationPipeline {
             onPartial: onPartial)
         result.imageMode = .text
         result.uncertainOCR = uncertain
+        if settings.imageOverlay, result.blocks == nil, recognized.blocks.contains(where: { $0.sourceBox?.isValid == true }) {
+            result.warning = [result.warning, "本次回复无法逐行对应原图，已显示文字译文。"].compactMap { $0 }.joined(separator: "\n")
+        }
         result.recognitionSeconds = recognized.recognitionSeconds + recognized.refinementSeconds
         result.refinementSeconds = recognized.refinementSeconds
         if recognized.rawText != recognized.text { result.rawOCR = recognized.rawText }

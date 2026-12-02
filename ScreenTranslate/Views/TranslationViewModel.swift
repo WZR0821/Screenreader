@@ -46,6 +46,7 @@ final class TranslationViewModel: ObservableObject {
     private var textCameFromOCR = false
     private var applyingBlockReview = false
     private var reviewedSourceBlocks: [ReadingBlock]?
+    private var lastOverlayAttempt: UUID?
     @Published private(set) var recognizedOCR: OCRResult?
     @Published var showReview = false
     @Published var textDirection: OCRTextDirection = .automatic {
@@ -212,6 +213,7 @@ final class TranslationViewModel: ObservableObject {
                 translated.elapsed = Date().timeIntervalSince(started)
                 do { try store.record(translated) }
                 catch { translated.warning = [translated.warning, "译文已生成，但翻译记录保存失败。"].compactMap { $0 }.joined(separator: "\n") }
+                if snapshot.0.imageOverlay { lastOverlayAttempt = translated.id }
                 result = translated
             } catch is CancellationError {} catch { if id == jobID { self.error = error.localizedDescription } }
             if id == jobID { phase = .idle }
@@ -365,7 +367,7 @@ final class TranslationViewModel: ObservableObject {
     /// the main button translates again instead of reopening the result.
     func needsImageTranslation(_ settings: AppSettings) -> Bool {
         guard settings.imageOverlay, settings.imageMode != .visual, !busy, imageData != nil,
-              let result, result.mode == .quick, result.imageMode == .text, result.blocks == nil,
+              let result, result.id != lastOverlayAttempt, result.mode == .quick, result.imageMode == .text, result.blocks == nil,
               let recognizedOCR, !recognizedOCR.blocks.isEmpty, recognizedOCR.text == text else { return false }
         return true
     }
@@ -380,7 +382,7 @@ final class TranslationViewModel: ObservableObject {
         let reviewed = recognizedOCR.reviewing(corrections)
         text = reviewed.text
         self.recognizedOCR = reviewed; textCameFromOCR = true
-        reviewedSourceBlocks = nil
+        reviewedSourceBlocks = reviewed.blocks
         result = nil
         ocrWarning = reviewed.lowConfidence ? "仍有不确定文字，请继续核对。" : nil
     }
@@ -403,6 +405,11 @@ final class TranslationViewModel: ObservableObject {
         guard !busy, result == expected, updated.id == expected.id else { throw TranslationError.reviewConflict }
         var updated = updated
         do { try store.replaceRecordedResult(expected, with: updated) }
+        catch TranslationError.reviewConflict {
+            store.refreshRecent()
+            if let saved = store.history.first(where: { $0.id == expected.id }) { installReviewedResult(saved) }
+            throw TranslationError.reviewConflict
+        }
         catch { updated.warning = [updated.warning, "本段已重译，但翻译记录更新失败。"].compactMap { $0 }.joined(separator: "\n") }
         installReviewedResult(updated)
     }

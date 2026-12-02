@@ -138,3 +138,29 @@ final class Release134UITests: XCTestCase {
         XCTAssertFalse(app.staticTexts["按优先级译为"].exists)
     }
 }
+
+extension Release134UITests {
+    @MainActor func testChangingSmartTargetInvalidatesWrongLanguageResult() {
+        launch()
+        type("这个东西多少钱？")
+        app.revealForNavigation(app.buttons["translateButton"])
+        app.buttons["translateButton"].tap()
+        XCTAssertTrue(app.staticTexts["targetNote"].waitForExistence(timeout: 15))
+        openPriority()
+        app.buttons["languagePriorityLink"].tap()
+        let toggle = app.switches["smartTargetToggle"]
+        XCTAssertTrue(toggle.waitForExistence(timeout: 5))
+        toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
+        XCTAssertEqual(toggle.value as? String, "0")
+        app.tabBars.buttons["翻译"].tap()
+        if app.navigationBars["译文"].exists { app.navigationBars["译文"].buttons.element(boundBy: 0).tap() }
+        let target = app.buttons["targetLanguagePicker"]
+        let button = app.buttons["translateButton"]
+        app.revealForNavigation(button)
+        XCTAssertEqual(target.value as? String, "中文")
+        XCTAssertFalse(button.label.contains("查看译文"))
+        button.tap()
+        XCTAssertTrue(app.staticTexts["translationResult"].waitForExistence(timeout: 15))
+        XCTAssertFalse(app.staticTexts["targetNote"].exists)
+    }
+}

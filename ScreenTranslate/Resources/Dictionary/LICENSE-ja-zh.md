@@ -14,9 +14,9 @@
 JMdict 以 **Creative Commons Attribution-ShareAlike 4.0 International（CC BY-SA 4.0）** 发布：
 https://creativecommons.org/licenses/by-sa/4.0/
 
-**中文释义由 Claude Sonnet 依据 JMdict 英文释义生成。** 它是 JMdict 的衍生内容，同样按 CC BY-SA 4.0 发布。
+**中文释义署名：Jerry Wong & Claude。** 释义依据 JMdict 英文释义生成，是 JMdict 的衍生内容，同样按 CC BY-SA 4.0 发布。
 
-复查阶段另用 Claude Haiku 子代理查找问题；认可的修订由 Claude Sonnet 逐条决定，少部分直接沿用了子代理建议的措辞。
+制作过程：释义由 Claude Sonnet 撰写；复查阶段另用 Claude Haiku 子代理查找问题，认可的修订由 Claude Sonnet 逐条决定，少部分直接沿用了子代理建议的措辞。
 
 ## 相对源数据的改动
 
@@ -30,4 +30,4 @@ https://creativecommons.org/licenses/by-sa/4.0/
 
 分发本词库（包括打包进 App）时需要：给出上述来源和许可链接，说明做过改动，衍生内容继续按 CC BY-SA 4.0 提供。可放在 App 的“关于”或“开源许可”页的文字：
 
-> 日汉词典数据基于 JMdict（© Electronic Dictionary Research and Development Group），经 jmdict-simplified 转换（版本 3.6.2，2026-11-30）。中文释义由 Claude Sonnet 依据 JMdict 英文释义生成。本词典数据按 CC BY-SA 4.0 提供：https://creativecommons.org/licenses/by-sa/4.0/
+> 日汉词典数据基于 JMdict（© Electronic Dictionary Research and Development Group），经 jmdict-simplified 转换（版本 3.6.2，2026-11-30）。中文释义：Jerry Wong & Claude（依据 JMdict 英文释义生成）。本词典数据按 CC BY-SA 4.0 提供：https://creativecommons.org/licenses/by-sa/4.0/

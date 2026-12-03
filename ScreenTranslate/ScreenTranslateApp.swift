@@ -15,7 +15,7 @@ struct ScreenTranslateApp: App {
     }
 }
 
-/// The three tabs, with the user's theme applied.
+/// The three tabs (词典 first since 2.1), with the user's theme applied.
 struct RootView: View {
     @ObservedObject var store: SettingsStore
     @ObservedObject private var router = AppRouter.shared
@@ -30,10 +30,10 @@ struct RootView: View {
 
     var body: some View {
         TabView(selection: $router.tab) {
-            TranslationView(store: store)
-                .tabItem { Label("翻译", systemImage: "character.bubble.fill") }.tag(AppRouter.Tab.translate)
             DictionaryTabView(store: store)
                 .tabItem { Label("词典", systemImage: "character.book.closed.fill") }.tag(AppRouter.Tab.dictionary)
+            TranslationView(store: store)
+                .tabItem { Label("翻译", systemImage: "character.bubble.fill") }.tag(AppRouter.Tab.translate)
             SettingsView(store: store)
                 .tabItem { Label("设置", systemImage: "gearshape.fill") }.tag(AppRouter.Tab.settings)
         }

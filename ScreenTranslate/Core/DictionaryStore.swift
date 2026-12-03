@@ -33,6 +33,11 @@ struct DictionaryEntry: Codable, Equatable, Identifiable, Sendable {
     var note: String? = nil
     /// The Chinese glosses were written by an AI model from the English ones.
     var generatedGlosses = false
+    /// For an entry the AI model wrote because the bundled dictionaries have
+    /// no such word (AI 查词): the word's language, in English ("Japanese").
+    var aiLanguage: String? = nil
+
+    var isAIEntry: Bool { aiLanguage != nil }
 
     /// The first meaning on one line, for lists and the word book.
     var summary: String {

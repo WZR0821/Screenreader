@@ -11,8 +11,9 @@ struct WordbookEntry: Codable, Identifiable, Equatable, Sendable {
     var added: Date
 }
 
-/// The bundled dictionaries, what was looked up recently, 生词本, and the
-/// AI notes already fetched (each is requested only once).
+/// The bundled dictionaries, what was looked up recently, 生词本, and what
+/// the AI model already wrote (notes and AI 查词 entries are each requested
+/// only once).
 @MainActor
 final class DictionaryService: ObservableObject {
     static let shared: DictionaryService = {
@@ -23,12 +24,23 @@ final class DictionaryService: ObservableObject {
         return DictionaryService()
     }()
     let store: DictionaryStore
-    @Published private(set) var recents: [String] = []
+    /// 最近查过, newest first, each with its reading and meaning.
+    @Published private(set) var history: [DictionaryHistoryItem] = []
     @Published private(set) var wordbook: [WordbookEntry] = []
     private var notes: [String: String] = [:]
+    /// AI 查词 replies by the word asked and by the headword, newest last.
+    private var aiEntries: [AIEntryRecord] = []
     private let directory: URL
     private let defaults: UserDefaults
-    private let recentsKey = "screenTranslate.dictionary.recents"
+    private let historyKey = "screenTranslate.dictionary.history"
+    /// 2.0.0 kept the words alone.
+    private let legacyRecentsKey = "screenTranslate.dictionary.recents"
+
+    private struct AIEntryRecord: Codable {
+        var keys: [String]
+        var reply: String
+        var query: String
+    }
 
     init(bundle: Bundle = .main, directory: URL? = nil, defaults: UserDefaults = .standard) {
         func resource(_ name: String) -> URL? {
@@ -39,13 +51,22 @@ final class DictionaryService: ObservableObject {
         self.defaults = defaults
         self.directory = directory ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("ScreenTranslate/Dictionary", isDirectory: true)
-        recents = defaults.stringArray(forKey: recentsKey) ?? []
         wordbook = (try? JSONDecoder().decode([WordbookEntry].self, from: Data(contentsOf: wordbookURL))) ?? []
         notes = (try? JSONDecoder().decode([String: String].self, from: Data(contentsOf: notesURL))) ?? [:]
+        aiEntries = (try? JSONDecoder().decode([AIEntryRecord].self, from: Data(contentsOf: aiEntriesURL))) ?? []
+        if let data = defaults.data(forKey: historyKey), let saved = try? JSONDecoder().decode([DictionaryHistoryItem].self, from: data) {
+            history = saved
+        } else if let words = defaults.stringArray(forKey: legacyRecentsKey) {
+            // Fill in what 2.0.0 did not keep; a word the dictionary no longer finds is dropped.
+            history = words.prefix(30).compactMap { word in store.lookup(word).first.map { DictionaryHistoryItem($0) } }
+            saveHistory()
+            defaults.removeObject(forKey: legacyRecentsKey)
+        }
     }
 
     private var wordbookURL: URL { directory.appendingPathComponent("wordbook.json") }
     private var notesURL: URL { directory.appendingPathComponent("ai-notes.json") }
+    private var aiEntriesURL: URL { directory.appendingPathComponent("ai-entries.json") }
 
     // MARK: Lookup, off the main thread
 
@@ -69,16 +90,22 @@ final class DictionaryService: ObservableObject {
         }.value
     }
 
-    // MARK: Recents
+    // MARK: 最近查过
 
     func noteLookup(_ entry: DictionaryEntry) {
-        recents.removeAll { $0 == entry.headword }
-        recents.insert(entry.headword, at: 0)
-        recents = Array(recents.prefix(30))
-        defaults.set(recents, forKey: recentsKey)
+        history.removeAll { $0.id == entry.id || $0.headword == entry.headword }
+        history.insert(DictionaryHistoryItem(entry), at: 0)
+        history = Array(history.prefix(50))
+        saveHistory()
     }
 
-    func clearRecents() { recents = []; defaults.removeObject(forKey: recentsKey) }
+    func removeHistory(_ id: String) { history.removeAll { $0.id == id }; saveHistory() }
+
+    func clearHistory() { history = []; defaults.removeObject(forKey: historyKey) }
+
+    private func saveHistory() {
+        if let data = try? JSONEncoder().encode(history) { defaults.set(data, forKey: historyKey) }
+    }
 
     // MARK: 生词本
 
@@ -143,7 +170,30 @@ final class DictionaryService: ObservableObject {
     }
 
     func clearNotes() {
-        notes = [:]
+        notes = [:]; aiEntries = []
         try? FileManager.default.removeItem(at: notesURL)
+        try? FileManager.default.removeItem(at: aiEntriesURL)
+    }
+
+    // MARK: AI 查词
+
+    static func aiKey(_ word: String) -> String { DictionaryAILookup.clean(word).lowercased() }
+
+    /// The entry the model wrote for this word before, if any: asked as this
+    /// word, or reached by its headword (from 最近查过 or 生词本).
+    func aiEntry(for word: String) -> DictionaryEntry? {
+        let key = Self.aiKey(word)
+        guard let record = aiEntries.last(where: { $0.keys.contains(key) }),
+              case .entry(let entry)? = DictionaryAILookup.parse(record.reply, query: record.query) else { return nil }
+        return entry
+    }
+
+    func saveAIEntry(_ reply: String, query: String, entry: DictionaryEntry) {
+        let keys = Array(Set([Self.aiKey(query), Self.aiKey(entry.headword)]))
+        aiEntries.removeAll { !Set($0.keys).isDisjoint(with: keys) }
+        aiEntries.append(AIEntryRecord(keys: keys, reply: reply, query: query))
+        if aiEntries.count > 500 { aiEntries.removeFirst(aiEntries.count - 500) }
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try? JSONEncoder().encode(aiEntries).write(to: aiEntriesURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
     }
 }

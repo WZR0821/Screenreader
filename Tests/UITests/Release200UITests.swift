@@ -85,7 +85,7 @@ final class Release200UITests: XCTestCase {
     @MainActor func testDictionaryTabFindsTheBaseFormAndAsksTheModelOnRequest() {
         launch()
         app.tabBars.buttons["词典"].tap()
-        let search = app.searchFields.firstMatch
+        let search = app.textFields["dictionarySearchField"]
         XCTAssertTrue(search.waitForExistence(timeout: 5))
         search.tap(); search.typeText("went")
         let result = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'dictionaryResult-'")).firstMatch
@@ -93,11 +93,10 @@ final class Release200UITests: XCTestCase {
         result.tap()
         XCTAssertEqual(app.staticTexts["dictionaryHeadword"].firstMatch.label, "go")
         attach("2.0-词典卡")
-        app.buttons["dictionaryAI-usage"].firstMatch.tap()
+        app.buttons["dictionaryAI-examples"].firstMatch.tap()
         XCTAssertTrue(app.staticTexts["dictionaryAIText"].firstMatch.waitForExistence(timeout: 15))
         app.buttons["dictionarySaveWord"].firstMatch.tap()
         app.navigationBars.buttons.firstMatch.tap()
-        app.buttons["取消"].firstMatch.tap()
         app.buttons["openWordbook"].tap()
         XCTAssertTrue(app.staticTexts["go"].waitForExistence(timeout: 5))
         attach("2.0-生词本")

@@ -234,6 +234,15 @@ private final class DebugFixtureURLProtocol: URLProtocol, @unchecked Sendable {
             if prompt.contains("VISION MODE:"), ProcessInfo.processInfo.arguments.contains("--fixture-japanese") {
                 translated = "文字大意\n午餐菜单，套餐含税价1,100日元。\n• 咖啡：450日元（含税）\n• 红茶：400日元（含税）\n\n数量1。仅限会员使用，优惠券不可叠加。如需去除其中任一种配料，将不加酱汁。\n\n画面大意\n餐饮下单页面，可选择饮料和数量，然后加入购物车。"
             }
+            if prompt.contains(DictionaryAILookup.marker) {
+                let input = (body?["input"] as? String)
+                    ?? ((body?["messages"] as? [[String: Any]])?.last?["content"] as? String ?? "")
+                let word = input.replacingOccurrences(of: "Word: ", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
+                translated = word.contains("zzz") ? "NONE: 这不像是一个词。"
+                    : DictionaryStore.isJapaneseOrKanji(word)
+                    ? "WORD: \(word)\nLANGUAGE: Japanese\nREADING: ぐぐる\nNOTE:\nSENSE: 五段动词 | 用谷歌搜索；上网查\nSENSE: 名词 | 测试用的第二个释义"
+                    : "WORD: \(word)\nLANGUAGE: English\nREADING: rɪz\nNOTE:\nSENSE: n. | 魅力；撩人的本事（俚语）"
+            }
             if ProcessInfo.processInfo.arguments.contains("--fixture-long") {
                 translated = (1...24).map { "第\($0)段。这是一段完整保留的译文，商品重量 16g，价格 ¥3,980，数字与标点需要保留。" }.joined(separator: "\n\n\n\n") + "\n\n全文结束：最后一段可以读到。"
             }

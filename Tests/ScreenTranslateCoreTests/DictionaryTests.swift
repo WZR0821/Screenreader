@@ -103,6 +103,6 @@ final class DictionaryTests: XCTestCase {
         let input = DictionaryPrompts.input(.inContext, entry: entry, context: "朝ごはんを食べた。")
         XCTAssertTrue(input.contains("Reading: たべる"))
         XCTAssertTrue(input.contains("Sentence: 朝ごはんを食べた。"))
-        XCTAssertFalse(DictionaryPrompts.input(.usage, entry: entry, context: "x").contains("Sentence"))
+        XCTAssertFalse(DictionaryPrompts.input(.examples, entry: entry, context: "x").contains("Sentence"))
     }
 }

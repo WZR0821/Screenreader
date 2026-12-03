@@ -109,6 +109,38 @@ final class LiveModelTests: XCTestCase {
         save("dictionary", report)
     }
 
+    /// AI 查词 for words the bundled dictionaries lack, then 变形 and 例句 on
+    /// the entry it wrote.
+    func testAILookup() async throws {
+        var report = ""
+        // SCREENREADER_LIVE_WORDS="ghosting" asks for fewer words.
+        let chosen = ProcessInfo.processInfo.environment["SCREENREADER_LIVE_WORDS"]?.split(separator: ",").map(String.init)
+        for word in chosen ?? ["ググる", "エモい", "ghosting", "doomscrolling", "qwzxkv"] {
+            let reply = try await APIClient().ask(DictionaryAILookup.input(word),
+                instructions: DictionaryAILookup.instructions(language: DictionaryAILookup.readerLanguage(for: word, target: .simplifiedChinese)),
+                settings: settings(target: .simplifiedChinese), apiKey: key, timeout: 60)
+            report += "## \(word)\n\(reply)\n"
+            let parsed = DictionaryAILookup.parse(reply, query: word)
+            if word == "qwzxkv" {
+                if case .notAWord? = parsed {} else { XCTFail("not a word: \(reply)") }
+                continue
+            }
+            guard case .entry(let entry)? = parsed else { XCTFail("no entry for \(word): \(reply)"); continue }
+            report += "→ \(entry.headword) \(entry.reading ?? "-") [\(entry.aiLanguage ?? "")] \(entry.senses.map { $0.pos + " " + $0.text }.joined(separator: " / "))\n"
+            if word == "ググる" || word == "ghosting" {
+                for kind in [DictionaryAIKind.forms, .explain, .examples, .synonyms] {
+                    let note = try await APIClient().ask(DictionaryPrompts.input(kind, entry: entry, context: nil),
+                        instructions: DictionaryPrompts.instructions(kind, entry: entry, language: .simplifiedChinese),
+                        settings: settings(target: .simplifiedChinese), apiKey: key, timeout: 60)
+                    report += "### \(kind.title)\n\(note)\n"
+                    XCTAssertFalse(note.contains("**"), "plain text only")
+                }
+            }
+            report += "\n"
+        }
+        save("ai-lookup", report)
+    }
+
     private func render(_ lines: [String]) throws -> Data {
         let width = 900, height = 120 + lines.count * 90
         let space = CGColorSpaceCreateDeviceRGB()

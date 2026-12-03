@@ -19,7 +19,7 @@ def obj(key, value):
 def arr(items):
     return '(' + ', '.join(items) + ')'
 
-resources = ['ScreenTranslate/Assets.xcassets', 'ScreenTranslate/PrivacyInfo.xcprivacy', 'ScreenTranslate/Resources/屏译全文.shortcut', 'ScreenTranslate/Resources/读屏全文.shortcut', 'ScreenTranslate/Resources/读屏快速.shortcut', 'ScreenTranslate/Resources/读屏识图.shortcut', 'ScreenTranslate/Resources/Dictionary/en-zh.sqlite', 'ScreenTranslate/Resources/Dictionary/ja-zh.sqlite', 'ScreenTranslate/Resources/en.lproj', 'ScreenTranslate/Resources/zh-Hans.lproj']
+resources = ['ScreenTranslate/Assets.xcassets', 'ScreenTranslate/PrivacyInfo.xcprivacy', 'ScreenTranslate/Resources/屏译全文.shortcut', 'ScreenTranslate/Resources/读屏全文.shortcut', 'ScreenTranslate/Resources/读屏快速.shortcut', 'ScreenTranslate/Resources/读屏识图.shortcut', 'ScreenTranslate/Resources/读屏.shortcut', 'ScreenTranslate/Resources/Dictionary/en-zh.sqlite', 'ScreenTranslate/Resources/Dictionary/ja-zh.sqlite', 'ScreenTranslate/Resources/en.lproj', 'ScreenTranslate/Resources/zh-Hans.lproj']
 test_resources = ['Tests/Fixtures/menu-screenshot.jpg', 'Tests/Fixtures/dictionary/ja-zh-sample.sqlite']
 test_resources += sorted(str(p.relative_to(root)) for p in (root / 'Tests/Fixtures/generated-ja-en-v1').glob('*.png'))
 test_resources += sorted(str(p.relative_to(root)) for p in (root / 'Tests/Fixtures/screen-priority-v1').glob('*.png'))
@@ -65,7 +65,7 @@ for name, sources, product_type in [
             'SWIFT_STRICT_CONCURRENCY': 'complete',
             # Single source of the version. Test bundles carry it too, so UI tests
             # and the packaging script read it instead of hard-coding it.
-            'MARKETING_VERSION': '2.1.0', 'CURRENT_PROJECT_VERSION': '40',
+            'MARKETING_VERSION': '2.2.0', 'CURRENT_PROJECT_VERSION': '41',
         }
         if name == 'ScreenTranslate':
             settings.update({'INFOPLIST_FILE': 'ScreenTranslate/Info.plist', 'GENERATE_INFOPLIST_FILE': 'NO',

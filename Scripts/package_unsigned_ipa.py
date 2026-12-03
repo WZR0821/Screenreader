@@ -40,6 +40,7 @@ for locale, expected in [('en', 'Screenreader'), ('zh-Hans', '读屏')]:
 assert (app / '读屏全文.shortcut').exists()
 assert (app / '屏译全文.shortcut').exists(), 'Keep the signed legacy workflow for existing users'
 assert (app / '读屏快速.shortcut').exists() and (app / '读屏识图.shortcut').exists(), 'The 2.0 shortcuts must ship'
+assert (app / '读屏.shortcut').exists(), 'The 2.2 shortcut that follows the chosen module must ship'
 # The offline dictionaries. Their sources and licences are credited in 设置 › 词典.
 dictionaries = {}
 for name in ['en-zh.sqlite', 'ja-zh.sqlite']:
@@ -69,11 +70,12 @@ for binary in unsigned_objects:
     assert result.returncode != 0 and 'not signed at all' in result.stderr, result.stderr
 binary = executable.read_bytes()
 assert '预览模型指令'.encode('utf-8') not in binary, 'Internal prompt preview must not be exposed'
-for marker in [b'fixture.invalid', b'ui-test-key', b'--ui-test', b'--fixture-image', b'--fixture-vertical', b'--fixture-long', b'--fixture-askmode', b'--fixture-reader', b'--fixture-layout', b'--fixture-uncertain', b'--fixture-history', b'--fixture-japanese', b'--fixture-furigana', b'--fixture-dark', b'--fixture-delayed', b'--fixture-retry-error', b'--fixture-review-table', b'--fixture-review-error', b'--fixture-detailed', b'--fixture-proofread', b'--fixture-chat', b'--fixture-defaults', b'--fixture-lines', b'--fixture-plain-reply', b'--fixture-image-overlay', b'--fixture-reader-collapsed', b'--fixture-error', b'--fixture-dictionary-home', b'ScreenTranslate.UITest', b'REVIEW_FAIL', b'DebugFixtures', b'SimulateActionButtonIntent', b'SimulatorActionButtonView', b'SimulatorScreenshot', b'demo-key', b'DATE_REVIEW']:
+for marker in [b'fixture.invalid', b'ui-test-key', b'--ui-test', b'--fixture-image', b'--fixture-vertical', b'--fixture-long', b'--fixture-askmode', b'--fixture-reader', b'--fixture-layout', b'--fixture-uncertain', b'--fixture-history', b'--fixture-japanese', b'--fixture-furigana', b'--fixture-dark', b'--fixture-delayed', b'--fixture-retry-error', b'--fixture-review-table', b'--fixture-review-error', b'--fixture-detailed', b'--fixture-proofread', b'--fixture-chat', b'--fixture-defaults', b'--fixture-lines', b'--fixture-plain-reply', b'--fixture-image-overlay', b'--fixture-reader-collapsed', b'--fixture-error', b'--fixture-dictionary-home', b'--fixture-speedlog', b'--fixture-provisional', b'--fixture-dictionary-dot', b'--fixture-dictionary-fail', b'--fixture-module=', b'ScreenTranslate.UITest', b'REVIEW_FAIL', b'DebugFixtures', b'SimulateActionButtonIntent', b'SimulatorActionButtonView', b'SimulatorScreenshot', b'demo-key', b'DATE_REVIEW']:
     assert marker not in binary, marker
 metadata = json.loads((app / 'Metadata.appintents/extract.actionsdata').read_text())
 assert set(metadata['actions']) == {'TranslateScreenshotIntent', 'TranslateTextIntent', 'TranslateScreenshotDocumentIntent',
-                                    'RecognizeScreenshotTextIntent', 'QuickDocumentIntent', 'ImageScreenshotIntent'}
+                                    'RecognizeScreenshotTextIntent', 'QuickDocumentIntent', 'ImageScreenshotIntent',
+                                    'CurrentModuleIntent'}
 assert len(metadata['autoShortcuts']) == 1
 assert metadata['actions']['TranslateScreenshotIntent']['isDiscoverable'] is False
 # The model-backed actions keep the mode parameter older shortcuts pass.

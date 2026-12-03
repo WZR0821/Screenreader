@@ -93,6 +93,7 @@ struct TranslateScreenshotDocumentIntent: AppIntent {
 
     func perform() async throws -> some IntentResult & ReturnsValue<IntentFile> {
         do {
+            let run = SpeedLog.currentRun()
             let store = await SettingsStore.shared
             let chosen = try await ShortcutTranslationMode.resolve(mode, parameter: $mode, store: store)
             let (result, _) = try await IntentTranslationWork.image(image.data, store: store, mode: chosen)
@@ -101,7 +102,12 @@ struct TranslateScreenshotDocumentIntent: AppIntent {
             let prepared = !settings.imageOverlay || ImageTranslationLayout.items(in: result).isEmpty ? nil
                 : try await PromptCancellation.value(of: Task.detached(priority: .userInitiated) { SourceImagePresentation.prepare(image.data) })
             try Task.checkCancellation()
-            let data = TranslationDocument.html(result, settings: settings, image: prepared)
+            let record = SpeedRecord(route: "操作按钮 · AI", stages: [
+                ("识字", result.recognitionSeconds),
+                (result.proofreadText == nil ? "看图校对（同时进行）" : "看图校对", result.proofreadSeconds),
+                (result.usedCache == true ? "读取缓存" : "AI 翻译", result.requestSeconds)], total: Date().timeIntervalSince(run.start))
+            SpeedLog.add(record); SpeedLog.endRun()
+            let data = TranslationDocument.html(result, settings: settings, image: prepared, footer: record.summary)
             return .result(value: IntentFile(data: data, filename: "Screenreader.html", type: .html))
         } catch is CancellationError { throw CancellationError() }
         catch let error as TranslationError where error.isLanguageNotice {
@@ -128,11 +134,15 @@ struct RecognizeScreenshotTextIntent: AppIntent {
 
     func perform() async throws -> some IntentResult & ReturnsValue<String> {
         do {
+            let started = Date()
             let settings = await SettingsStore.shared.settings
             var snapshot = settings; snapshot.mode = .quick
             let pipeline = TranslationPipeline()
             let recognized = try await pipeline.recognize(image.data, settings: snapshot)
-            try await pipeline.probeLanguage(image.data, recognized: recognized, settings: snapshot)
+            // 2.2: 快速 reads the picture once; a second reading with every
+            // language only when almost nothing was read.
+            try await pipeline.probeLanguage(image.data, recognized: recognized, settings: snapshot, light: true)
+            SpeedLog.mark("识字", seconds: Date().timeIntervalSince(started))
             let text = recognized.text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty else { throw TranslationError.noText }
             if settings.source == .automatic {
@@ -156,19 +166,47 @@ struct QuickDocumentIntent: AppIntent {
     static var parameterSummary: some ParameterSummary { Summary("排版\(\.$translated)（原文\(\.$original)）") }
 
     func perform() async throws -> some IntentResult & ReturnsValue<IntentFile> {
+        let now = Date()
+        let run = SpeedLog.currentRun(now: now)
         let store = await SettingsStore.shared
         let settings = await store.settings
         let source = original.trimmingCharacters(in: .whitespacesAndNewlines)
         let output = translated.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !output.isEmpty else { throw IntentTranslationWork.displayError(TranslationError.emptyResponse) }
         let target = LanguageIdentification.quickSource(output, enabled: TargetLanguage.allCases)
+        // 操作按钮 set to AI without a model comes here instead (2.2).
+        let note = await MainActor.run { settings.actionModule(hasAIKey: !store.apiKey(for: settings.activeID).isEmpty).note }
         var result = TranslationResult(original: source, translated: output,
             sourceLanguages: LanguageIdentification.quickSource(source, enabled: TargetLanguage.allCases)?.title ?? LanguageDetector.describe(source),
-            target: target?.title ?? "译文", engine: "系统翻译", elapsed: 0, warning: nil)
+            target: target?.title ?? "译文", engine: "系统翻译", elapsed: now.timeIntervalSince(run.start), warning: note)
         result.mode = .quick; result.module = .quick
+        let recognized = run.marks["识字"]
+        let record = SpeedRecord(route: "操作按钮 · 快速", stages: [("识字", recognized),
+            ("系统翻译", recognized == nil ? nil : now.timeIntervalSince(run.lastStep))], total: Date().timeIntervalSince(run.start))
+        result.recognitionSeconds = recognized
         let final = result
+        let page = TranslationDocument.html(final, settings: settings, footer: record.summary)
+        SpeedLog.add(record); SpeedLog.endRun()
         await MainActor.run { _ = try? store.record(final) }
-        return .result(value: IntentFile(data: TranslationDocument.html(final, settings: settings), filename: "Screenreader.html", type: .html))
+        return .result(value: IntentFile(data: page, filename: "Screenreader.html", type: .html))
+    }
+}
+
+/// 读屏 (2.2), the first step of the one shortcut for 操作按钮: which part
+/// is chosen on the translation page, so the shortcut takes the same path
+/// (快速 → 系统翻译 in a window, AI → AI in a window, 识图 → the app).
+struct CurrentModuleIntent: AppIntent {
+    static let title: LocalizedStringResource = "读屏当前模式"
+    static let description = IntentDescription("返回读屏翻译页上选中的模式：快速、AI 或识图。“读屏”快捷指令按它走对应的路。")
+    static let openAppWhenRun = false
+
+    func perform() async throws -> some IntentResult & ReturnsValue<String> {
+        SpeedLog.beginRun()
+        let module = await MainActor.run { () -> AppModule in
+            let store = SettingsStore.shared
+            return store.settings.actionModule(hasAIKey: !store.apiKey(for: store.settings.activeID).isEmpty).module
+        }
+        return .result(value: module.title)
     }
 }
 

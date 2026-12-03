@@ -55,6 +55,9 @@ final class StreamingTests: XCTestCase {
         XCTAssertTrue(try stream.consume(line: #"data: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"你好"}}"#))
         XCTAssertTrue(try stream.consume(line: #"data: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"，世界"}}\#r"#))
         XCTAssertEqual(stream.text, "你好，世界")
+        // 2.2: without a stop event the reply was cut off.
+        XCTAssertThrowsError(try stream.finish()) { XCTAssertEqual($0 as? TranslationError, .incompleteTranslation) }
+        _ = try stream.consume(line: #"data: {"type":"message_stop"}"#)
         XCTAssertEqual(try stream.finish().text, "你好，世界")
         _ = try stream.consume(line: #"data: {"type":"message_delta","delta":{"stop_reason":"max_tokens"}}"#)
         XCTAssertThrowsError(try stream.finish()) { XCTAssertEqual($0 as? TranslationError, .incompleteTranslation) }
@@ -72,6 +75,7 @@ final class StreamingTests: XCTestCase {
 
         var responses = TranslationStreamAccumulator(style: .responses)
         _ = try responses.consume(line: #"data: {"type":"response.output_text.delta","delta":"你好"}"#)
+        _ = try responses.consume(line: #"data: {"type":"response.completed","response":{}}"#)
         XCTAssertEqual(try responses.finish().text, "你好")
         XCTAssertThrowsError(try responses.consume(line: #"data: {"type":"response.failed","response":{"error":{"message":"server overloaded"}}}"#)) {
             XCTAssertEqual($0 as? TranslationError, .streamFailure("server overloaded"))
@@ -313,8 +317,12 @@ final class ReasoningTests: XCTestCase {
         let deepSeek = body(.deepSeek, model: "deepseek-flash", style: .chatCompletions, reasoning: nil, mode: .quick)
         XCTAssertEqual(deepSeek["thinking"] as? [String: String], ["type": "disabled"])
         XCTAssertNil(deepSeek["reasoning_effort"])
+        // 2.2: 精细 turns DeepSeek's thinking off too; 看图讲解 keeps it low.
         let professional = body(.deepSeek, model: "deepseek-flash", style: .chatCompletions, reasoning: nil, mode: .professional)
-        XCTAssertEqual(professional["reasoning_effort"] as? String, "low")
+        XCTAssertEqual(professional["thinking"] as? [String: String], ["type": "disabled"])
+        XCTAssertNil(professional["reasoning_effort"])
+        let visual = body(.deepSeek, model: "deepseek-flash", style: .chatCompletions, reasoning: nil, mode: .visual)
+        XCTAssertEqual(visual["reasoning_effort"] as? String, "low")
         XCTAssertEqual(body(.openAI, model: "gpt-6-luna", style: .responses, reasoning: nil)["reasoning"] as? [String: String], ["effort": "none"])
         // Quick mode lowers Claude's effort since 1.3.3 (see Release133Tests).
         let claude = body(.claude, model: "claude-sonnet-5-5", reasoning: nil, mode: .professional)

@@ -43,7 +43,7 @@ struct SettingsView: View {
                     Group {
                         groupTitle("数据与帮助")
                         overviewLink("缓存与记录", value: store.settings.saveRecentResult ? "\(store.history.count) 条" : "已关闭", icon: "clock.fill", color: .orange, id: "dataSettingsLink", position: .first, edge: margin) { dataSettings }
-                        overviewLink("词典", value: "生词 \(DictionaryService.shared.wordbook.count) 个", icon: "character.book.closed.fill", color: .brown, id: "dictionarySettingsLink", position: .middle, edge: margin) { DictionarySettingsView() }
+                        overviewLink("词典", value: "生词 \(DictionaryService.shared.wordbook.count) 个", icon: "character.book.closed.fill", color: .brown, id: "dictionarySettingsLink", position: .middle, edge: margin) { DictionarySettingsView(store: store) }
                         overviewLink("操作按钮", icon: "button.programmable", color: .gray, id: "fullScreenShortcutLink", position: .middle, edge: margin) { ShortcutGuideContent() }
                         overviewLink("使用说明", icon: "questionmark", color: .blue, id: "usageGuideLink", position: .last, edge: margin) { UsageGuideView() }
                     }
@@ -142,6 +142,13 @@ struct SettingsView: View {
                 Text("20 分钟内复用相同条件下的译文与识字结果。识字缓存最多 8 条，切换目标语言可继续复用；更换原文语言、方向或术语后重新识字。缓存仅存于内存，保留文字与位置，不保存图片。关闭后会立即清除缓存。")
             }
             Section {
+                NavigationLink { SpeedLogView() } label: {
+                    LabeledContent("速度记录", value: speedLogSummary)
+                }.accessibilityIdentifier("speedLogLink")
+            } footer: {
+                Text("每次翻译记下识字、翻译各用了多久，方便看出慢在哪一步。")
+            }
+            Section {
                 Toggle("保存翻译记录", isOn: Binding(get: { store.settings.saveRecentResult }, set: { on in
                     if !on && !store.history.isEmpty { historyChange = .disable }
                     else { apply { $0.saveRecentResult = on } }
@@ -221,11 +228,13 @@ struct SettingsView: View {
                 Text("自动识别到原文已经是目标语言时，按语言优先级改译成另一种语言。识别到没开启或暂不支持的语言时，读屏会说明，不会发出请求。")
             }
             Section {
-                Picker("打开时显示", selection: setting(\.defaultModule)) {
-                    ForEach(DefaultModule.allCases) { Text($0.title).tag($0) }
+                Picker("当前模块", selection: currentModule) {
+                    ForEach(AppModule.allCases) { Text($0.title).tag($0) }
                 }.accessibilityIdentifier("defaultModulePicker")
-            } header: { Text("默认模块").sectionTitle() } footer: {
-                Text("“自动”在填好 AI 大模型后打开 AI，没填时打开快速。翻译页上可以随时切换。")
+                LabeledContent("操作按钮", value: actionButtonSummary)
+                    .accessibilityIdentifier("actionButtonFollowsSummary")
+            } header: { Text("模块").sectionTitle() } footer: {
+                Text("翻译页记住上次选的模块，下次打开还是它。装好“读屏”快捷指令后，按操作按钮也用这个模块：快速走系统翻译，AI 走大模型，识图打开读屏看原图。")
             }
             Section {
                 NavigationLink { LanguagePacksView(source: store.settings.source, target: store.settings.target, languages: store.settings.enabledLanguages) } label: {
@@ -256,12 +265,12 @@ struct SettingsView: View {
                 Text("识图把译文盖在原图上。选 AI 大模型时，没填模型或请求失败会改用系统翻译，并在页面上注明。")
             }
             Section {
-                Toggle("每次运行时选择翻译方式", isOn: setting(\.askModeInShortcuts))
+                Toggle("AI 每次运行时选择排版", isOn: setting(\.askModeInShortcuts))
                     .accessibilityIdentifier("askModeInShortcutsToggle")
                 Toggle("全文窗口附带原图直译", isOn: setting(\.imageOverlay))
                     .accessibilityIdentifier("imageOverlayToggle")
             } header: { Text("操作按钮").sectionTitle() } footer: {
-                Text("“读屏全文”用 AI 翻译并在系统窗口里显示。开启附带原图直译后，窗口里也能看译文盖在截图上的样子，打开会慢一点。")
+                Text("按操作按钮走 AI 时，用大模型翻译并在系统窗口里显示。开启附带原图直译后，窗口里也能看译文盖在截图上的样子，打开会慢一点。")
             }
             Section {
                 TextField("例如：checkout → payment", text: $glossary, axis: .vertical)
@@ -284,6 +293,24 @@ struct SettingsView: View {
     }
 
     private var feedback: some View { SettingsFeedback(error: error, notice: notice) }
+
+    private var speedLogSummary: String {
+        guard let latest = SpeedLog.all().first else { return "暂无" }
+        return "上次 \(SpeedRecord.format(latest.total))"
+    }
+
+    private var hasAIKey: Bool { !store.apiKey(for: store.settings.activeID).isEmpty }
+
+    /// 2.2: the module the translation page and the 读屏 shortcut use.
+    private var currentModule: Binding<AppModule> {
+        Binding(get: { store.settings.openingModule(hasAIKey: hasAIKey) },
+                set: { value in apply { $0.lastModule = value } })
+    }
+
+    private var actionButtonSummary: String {
+        let action = store.settings.actionModule(hasAIKey: hasAIKey)
+        return action.note == nil ? action.module.title : "快速（AI 还没设置）"
+    }
 
     /// Binding that saves the setting as soon as it changes.
     private func setting<Value>(_ keyPath: WritableKeyPath<AppSettings, Value>) -> Binding<Value> {

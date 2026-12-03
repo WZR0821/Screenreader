@@ -16,6 +16,9 @@ struct TranslationView: View {
     @StateObject private var quick: QuickTranslator
     @StateObject private var imageModule: ImageModuleModel
     @State private var module: AppModule
+    /// Set before the app itself changes the module (a shortcut opening 识图,
+    /// 用 AI 重新翻译), so that only the user's own choice is remembered.
+    @State private var moduleChangedByApp = false
     @State private var photo: PhotosPickerItem?
     @State private var showCamera = false
     @State private var cameraDenied = false
@@ -54,9 +57,10 @@ struct TranslationView: View {
         _model = StateObject(wrappedValue: model)
         _quick = StateObject(wrappedValue: QuickTranslator(store: store))
         _imageModule = StateObject(wrappedValue: ImageModuleModel(store: store, pipeline: model.pipeline))
-        // 自动 opens on AI once a key is saved, and on 快速 before that.
+        // 2.2: the part last chosen. Before any choice, 自动 opens on AI once a
+        // key is saved, and on 快速 before that.
         let hasKey = !store.apiKey(for: store.settings.activeID).isEmpty
-        var opening = store.settings.defaultModule.resolved(hasAIKey: hasKey)
+        var opening = store.settings.openingModule(hasAIKey: hasKey)
         #if DEBUG
         if let argument = ProcessInfo.processInfo.arguments.first(where: { $0.hasPrefix("--fixture-module=") }),
            let value = AppModule(rawValue: String(argument.dropFirst("--fixture-module=".count))) { opening = value }
@@ -100,6 +104,10 @@ struct TranslationView: View {
             }
             .onChange(of: model.imageData) { _, data in imageArrived(data) }
             .onChange(of: module) { old, new in moduleChanged(from: old, to: new) }
+            // Chosen in 设置 › 翻译偏好: the page follows.
+            .onChange(of: store.settings.lastModule) { _, chosen in
+                if let chosen, chosen != module { module = chosen }
+            }
             .onChange(of: store.settings.source) { _, _ in model.resetRecognition() }
             .onChange(of: store.settings.glossary) { _, _ in model.resetRecognition() }
             .onChange(of: store.settings.cleanScreenText) { _, _ in model.resetRecognition() }
@@ -115,7 +123,8 @@ struct TranslationView: View {
             .onChange(of: router.pendingImage, initial: true) { _, data in
                 guard let data else { return }
                 router.pendingImage = nil
-                module = .image; openImagePage(data)
+                if module != .image { moduleChangedByApp = true; module = .image }
+                openImagePage(data)
             }
     }
 
@@ -163,6 +172,9 @@ struct TranslationView: View {
     }
 
     private func moduleChanged(from old: AppModule, to new: AppModule) {
+        // 2.2: the user's choice is remembered; the app opens on it and 操作按钮 follows it.
+        if moduleChangedByApp { moduleChangedByApp = false }
+        else if store.settings.lastModule != new { try? store.change { $0.lastModule = new } }
         quick.recordIfNeeded()
         if new != .quick { quick.reset() }
         if old == .quick, new == .ai { model.invalidateTranslation() }
@@ -217,21 +229,34 @@ struct TranslationView: View {
                 ForEach(AppModule.allCases) { Text($0.title).tag($0) }
             }.pickerStyle(.segmented).accessibilityIdentifier("translationModePicker")
                 .accessibilityHint(module.detail)
-            Text(module.detail).font(.caption).foregroundStyle(.secondary).padding(.horizontal, 4)
-                .lineLimit(1).minimumScaleFactor(0.8).accessibilityIdentifier("moduleDetail")
+            HStack(spacing: 6) {
+                Text(module.detail).contentTransition(.opacity)
+                Spacer(minLength: 4)
+                // 2.2: the 读屏 shortcut takes the same path.
+                Label("操作按钮同步", systemImage: "button.programmable").labelStyle(.titleAndIcon)
+                    .font(.caption2).foregroundStyle(.tertiary)
+                    .accessibilityLabel("操作按钮也会用这个模式").accessibilityIdentifier("moduleFollowsActionButton")
+            }.font(.caption).foregroundStyle(.secondary).padding(.horizontal, 4)
+                .lineLimit(1).minimumScaleFactor(0.8).accessibilityElement(children: .combine).accessibilityIdentifier("moduleDetail")
+                .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: module)
         }.disabled(model.busy)
+            .sensoryFeedback(.selection, trigger: module)
     }
 
     private var inputCard: some View {
         VStack(spacing: 0) {
             languageControls
             Divider().padding(.horizontal, 16)
-            switch module {
-            case .quick: quickBody
-            case .ai: aiBody
-            case .image: imageBody
-            }
+            // 2.2: the parts cross-fade instead of switching in one frame.
+            Group {
+                switch module {
+                case .quick: quickBody
+                case .ai: aiBody
+                case .image: imageBody
+                }
+            }.id(module).transition(reduceMotion ? .identity : .opacity.combined(with: .scale(scale: 0.985, anchor: .top)))
         }
+        .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: module)
         .background(Theme.card, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).strokeBorder(.primary.opacity(0.04)))
         .accessibilityElement(children: .contain).accessibilityIdentifier("translationInputPanel")
@@ -298,6 +323,8 @@ struct TranslationView: View {
                 ScrollView {
                     Text(quick.output).font(.system(size: inputFontSize)).lineSpacing(5)
                         .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                        .contentTransition(.opacity)
+                        .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: quick.output)
                         .accessibilityIdentifier("quickOutput")
                 }
             }
@@ -651,7 +678,7 @@ struct TranslationView: View {
 
     private func retranslateWithAI() {
         quick.recordIfNeeded()
-        module = .ai
+        if module != .ai { moduleChangedByApp = true; module = .ai }
         model.invalidateTranslation()
         startTranslation(visual: false)
     }
@@ -787,14 +814,12 @@ private struct StreamingTranslationCard: View {
         VStack(alignment: .leading, spacing: 10) {
             Label("正在接收译文，完成校验后替换为正式结果", systemImage: "ellipsis.bubble")
                 .font(.caption).foregroundStyle(.secondary)
-            Text(text)
-                .font(.body).lineSpacing(4)
-                .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            StreamingLinesText(text: text, font: .body, lineSpacing: 6)
                 .accessibilityIdentifier("streamingTranslation")
         }
         .padding(16)
         .background(Theme.background, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .aiWorkingGlow(true, cornerRadius: 18)
     }
 }
 
@@ -850,6 +875,7 @@ private struct LiveTranslationReader: View {
                     }
                 }.padding(.horizontal, 20).padding(.vertical, 16)
             }.accessibilityIdentifier("translationReaderScroll").background(Theme.canvas)
+                .sensoryFeedback(.success, trigger: model.result?.id) { _, id in id != nil }
                 .onChange(of: model.result?.id) { _, id in
                     if id != nil { DispatchQueue.main.async { proxy.scrollTo("reader-start", anchor: .top) } }
                 }
@@ -888,7 +914,11 @@ private struct TranslationProgressContent: View {
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12)) : AnyLayout(HStackLayout(spacing: 12))
         layout {
             HStack(alignment: .top, spacing: 12) {
-                ProgressView().padding(.top, 4)
+                Image(systemName: model.phase == .recognizing ? "text.viewfinder" : "sparkles")
+                    .font(.title3).foregroundStyle(.tint).padding(.top, 2)
+                    .symbolEffect(.pulse, options: .repeating)
+                    .contentTransition(.symbolEffect(.replace))
+                    .accessibilityHidden(true)
                 TimelineView(.periodic(from: model.startedAt, by: 1)) { context in
                     VStack(alignment: .leading, spacing: 5) {
                         Text(model.phase.title).font(.subheadline.weight(.medium))

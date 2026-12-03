@@ -2,7 +2,9 @@ import Foundation
 
 /// Self-contained full reader. Model and OCR output are escaped as text, never executed.
 enum TranslationDocument {
-    static func html(_ result: TranslationResult, settings: AppSettings = AppSettings(), image: SourceImagePresentation? = nil) -> Data {
+    /// - Parameter footer: a quiet last line, such as how long each step took (2.2).
+    static func html(_ result: TranslationResult, settings: AppSettings = AppSettings(), image: SourceImagePresentation? = nil,
+                     footer: String? = nil) -> Data {
         let reader = settings.reader
         let japanese = JapaneseFurigana.isJapanese(target: result.target)
         // The action button gives no preview: a target changed by 语言优先级 is explained here.
@@ -187,12 +189,13 @@ enum TranslationDocument {
         #show-furigana:checked + label, #show-original:checked + label { color:var(--accent); border-color:var(--accent); }
         #show-furigana:focus-visible + label, #show-original:focus-visible + label { outline:2px solid var(--accent); outline-offset:3px; }
         label[for="show-furigana"], label[for="show-original"] { display:inline-flex; align-items:center; min-height:44px; box-sizing:border-box; margin:0 8px 18px 0; padding:0 16px; border:1px solid var(--line); border-radius:22px; background:var(--tint); color:var(--muted); font:500 14px/1.5 -apple-system, BlinkMacSystemFont, sans-serif; cursor:pointer; }
+        .reader-footer { margin:28px 0 0; padding-top:10px; border-top:1px solid var(--line); color:var(--muted); font:400 12px/1.5 -apple-system,sans-serif; font-variant-numeric:tabular-nums; }
         main .src, main tr.src, .original { display:none; }
         #show-original:checked ~ main .src, #show-original:checked ~ .original { display:block; }
         #show-original:checked ~ main tr.src { display:table-row; }
         \(appearance)
         \(imageContent.isEmpty ? "" : ImageTranslationDocument.css)
-        </style></head><body><div class="reader"><header class="reader-header"><strong>读屏 · 译文</strong><span>\(escaped(result.sourceLanguages)) → \(escaped(result.target))</span><span class="close-hint">关闭键在窗口顶部；看不到时，轻点一下页面空白处。</span></header>\(targetNote)\(warning)\(rubyControl)\(imageContent)\(originalControl)<main\(screenClass)>\(content)</main>\(originalSection)</div></body></html>
+        </style></head><body><div class="reader"><header class="reader-header"><strong>读屏 · 译文</strong><span>\(escaped(result.sourceLanguages)) → \(escaped(result.target))</span><span class="close-hint">关闭键在窗口顶部；看不到时，轻点一下页面空白处。</span></header>\(targetNote)\(warning)\(rubyControl)\(imageContent)\(originalControl)<main\(screenClass)>\(content)</main>\(originalSection)\(footer.map { "<p class=\"reader-footer\">\(escaped($0))</p>" } ?? "")</div></body></html>
         """
         return Data(document.utf8)
     }

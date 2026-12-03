@@ -53,7 +53,9 @@ struct LanguagesSettingsView: View {
 /// 设置 › 词典: where the words come from, and what is kept on the phone.
 struct DictionarySettingsView: View {
     @ObservedObject var dictionary = DictionaryService.shared
+    @ObservedObject var store: SettingsStore = .shared
     @State private var notice: String?
+    @State private var error: String?
 
     var body: some View {
         Form {
@@ -62,11 +64,21 @@ struct DictionarySettingsView: View {
                 LabeledContent("日汉", value: dictionary.store.languages.contains(.japanese) ? "已安装" : "未安装")
                 NavigationLink { WordbookView() } label: { LabeledContent("生词本", value: "\(dictionary.wordbook.count) 个词") }
             } header: { Text("本机词库").sectionTitle() } footer: {
-                Text("查词、读音、词性和基本释义都在本机，不联网。变形、详解、例句和近义词点了才请 AI 补充；本机词库里没有的词可以用“AI 查词”。AI 写的内容存在本机，同一个问题不会再问。")
+                Text("查词、读音、词性、基本释义和变形都在本机，不联网；输入中文能查到对应的英语和日语词。详解、例句和近义词点了才请 AI 补充；本机词库里没有的词可以用“AI 查词”。AI 写的内容存在本机，同一个问题不会再问，想换个说法可以点“重新生成”。")
             }
             Section {
-                Button("清除最近查过") { dictionary.clearHistory(); notice = "已清除最近查过。" }
-                Button("清除 AI 写的内容") { dictionary.clearNotes(); notice = "已清除 AI 补充的内容和 AI 查词的结果。" }
+                Picker("查词用的模型", selection: modelChoice) {
+                    Text("跟随翻译").tag("")
+                    ForEach(otherModels, id: \.self) { Text($0).tag($0) }
+                }
+                .accessibilityIdentifier("dictionaryModelPicker")
+                if let error { Text(error).font(.footnote).foregroundStyle(.red) }
+            } header: { Text("AI").sectionTitle() } footer: {
+                Text("AI 查词、详解、例句和近义词用这个模型\(followNote)。选一个更快、更便宜的小模型，查词会快一些。这里列出“设置 › AI 大模型”里正在用的服务商已有的模型；换了服务商会自动跟随翻译。")
+            }
+            Section {
+                Button("清除最近查过", role: .destructive) { dictionary.clearHistory(); notice = "已清除最近查过。" }
+                Button("清除 AI 写的内容", role: .destructive) { dictionary.clearNotes(); notice = "已清除 AI 补充的内容和 AI 查词的结果。" }
                 if let notice { Label(notice, systemImage: "checkmark.circle").foregroundStyle(.green).font(.footnote) }
             }
             Section {
@@ -85,5 +97,27 @@ struct DictionarySettingsView: View {
         }
         .settingsList()
         .navigationTitle("词典").navigationBarTitleDisplayMode(.inline)
+    }
+
+    /// “（跟随翻译，现在是 deepseek-chat）” when no model of its own is chosen.
+    private var followNote: String {
+        let model = store.settings.configuration.model
+        return modelChoice.wrappedValue.isEmpty && !model.isEmpty ? "（跟随翻译，现在是 \(model)）" : ""
+    }
+
+    /// The provider's other models; the one translating stands as 跟随翻译.
+    private var otherModels: [String] {
+        let current = store.settings.configuration.model
+        return store.settings.savedModels(for: store.settings.activeID).map(\.id).filter { $0 != current }
+    }
+
+    private var modelChoice: Binding<String> {
+        Binding(get: { otherModels.contains(store.settings.dictionaryModel) ? store.settings.dictionaryModel : "" },
+                set: { value in
+                    var updated = store.settings
+                    updated.dictionaryModel = value
+                    do { try store.save(updated, keys: [:]); error = nil }
+                    catch { self.error = error.localizedDescription }
+                })
     }
 }

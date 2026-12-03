@@ -106,20 +106,22 @@ final class Release111RequestTests: XCTestCase {
             for mode in [TranslationMode.professional, .visual] {
                 var settings = AppSettings(); settings.provider = .deepSeek; settings.mode = mode
                 settings.configuration.style = style
+                // 2.2: 精细 turns thinking off (faster, same quality); 看图讲解 keeps it low.
+                let think = mode == .visual
                 StubURLProtocol.registry.set { request in
                     let body = try JSONSerialization.jsonObject(with: requestBody(request)) as! [String: Any]
                     if style == .responses {
-                        XCTAssertEqual((body["reasoning"] as? [String: String])?["effort"], "low")
+                        XCTAssertEqual((body["reasoning"] as? [String: String])?["effort"], think ? "low" : "none")
                         XCTAssertNil(body["thinking"])
                         return (200, Data(#"{"output":[{"type":"message","content":[{"type":"output_text","text":"你好"}]}]}"#.utf8))
                     }
-                    XCTAssertEqual((body["thinking"] as? [String: String])?["type"], "enabled")
+                    XCTAssertEqual((body["thinking"] as? [String: String])?["type"], think ? "enabled" : "disabled")
                     if style == .anthropicMessages {
-                        XCTAssertEqual((body["output_config"] as? [String: String])?["effort"], "low")
+                        XCTAssertEqual((body["output_config"] as? [String: String])?["effort"], think ? "low" : nil)
                         XCTAssertNil(body["reasoning_effort"])
                         return (200, Data(#"{"content":[{"type":"text","text":"你好"}]}"#.utf8))
                     }
-                    XCTAssertEqual(body["reasoning_effort"] as? String, "low")
+                    XCTAssertEqual(body["reasoning_effort"] as? String, think ? "low" : nil)
                     return (200, Data(#"{"choices":[{"message":{"content":"你好"}}]}"#.utf8))
                 }
                 _ = try await APIClient(session: session).translate("Hello", settings: settings, apiKey: "fixture-key",

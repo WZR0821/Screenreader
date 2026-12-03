@@ -80,13 +80,18 @@ final class DictionaryService: ObservableObject {
         return await Task.detached(priority: .userInitiated) { store.lookup(in: text, at: offset) }.value
     }
 
-    func search(_ query: String) async -> [DictionaryEntry] {
+    /// The word as typed and its dictionary form first, then words that start
+    /// with it; Chinese also finds English and Japanese words that mean it.
+    func search(_ query: String) async -> DictionarySearchResults {
         let store = store
-        return await Task.detached(priority: .userInitiated) { () -> [DictionaryEntry] in
-            // The word as typed and its dictionary form first, then words that start with it.
-            var found = store.lookup(query)
-            for entry in store.search(query, limit: 40) where !found.contains(where: { $0.id == entry.id }) { found.append(entry) }
-            return found
+        return await Task.detached(priority: .userInitiated) { store.searchAll(query) }.value
+    }
+
+    /// 变形 made on the phone (2.2), or nil when the model has to answer.
+    func localForms(for entry: DictionaryEntry) async -> [DictionaryFormRow]? {
+        let store = store
+        return await Task.detached(priority: .userInitiated) {
+            DictionaryForms.rows(for: entry, englishForms: store.englishForms(of: entry))
         }.value
     }
 
@@ -114,8 +119,13 @@ final class DictionaryService: ObservableObject {
     func toggleSaved(_ entry: DictionaryEntry, sentence: String?) {
         if isSaved(entry) { wordbook.removeAll { $0.id == entry.id } }
         else {
-            let meaning = entry.senses.prefix(2).map { ($0.pos.isEmpty ? "" : $0.pos + " ") + ($0.text.isEmpty ? $0.english.joined(separator: "; ") : $0.text) }
-                .joined(separator: "；")
+            // A part of speech once for the meanings under it: “一段动词 吃；食用；生活”.
+            var previous: String?
+            let meaning = entry.senses.prefix(2).map { sense -> String in
+                let text = sense.text.isEmpty ? sense.english.joined(separator: "; ") : sense.text
+                defer { previous = sense.pos }
+                return (sense.pos.isEmpty || sense.pos == previous ? "" : sense.pos + " ") + text
+            }.joined(separator: "；")
             wordbook.insert(WordbookEntry(id: entry.id, headword: entry.headword, reading: entry.reading, meaning: meaning,
                                           sentence: sentence.map { String($0.prefix(300)) }, added: Date()), at: 0)
         }
@@ -159,9 +169,14 @@ final class DictionaryService: ObservableObject {
         [entry.id, kind.rawValue, kind == .inContext ? (context ?? "") : ""].joined(separator: "|")
     }
 
-    func note(for key: String) -> String? { notes[key] }
+    /// A note kept from before; one too short to be an answer (2.1 could keep
+    /// the "•" of a cut-off reply) counts as none, so it is asked again.
+    func note(for key: String) -> String? {
+        notes[key].flatMap { DictionaryReplyCheck.isUsable($0) ? $0 : nil }
+    }
 
     func saveNote(_ text: String, for key: String) {
+        guard DictionaryReplyCheck.isUsable(text) else { return }
         notes[key] = text
         // Keep the newest few hundred.
         if notes.count > 400 { notes = Dictionary(uniqueKeysWithValues: notes.suffix(300).map { ($0.key, $0.value) }) }

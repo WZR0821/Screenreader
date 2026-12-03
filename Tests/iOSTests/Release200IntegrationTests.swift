@@ -82,12 +82,16 @@ final class Release200IntegrationTests: XCTestCase {
 
     private final class TextBox: @unchecked Sendable {
         private let lock = NSLock(); private var value = ""
-        func set(_ text: String) { lock.lock(); value = text; lock.unlock() }
+        private var all: [String] = []
+        func set(_ text: String) { lock.lock(); value = text; all.append(text); lock.unlock() }
         var text: String { lock.lock(); defer { lock.unlock() }; return value }
+        var texts: [String] { lock.lock(); defer { lock.unlock() }; return all }
     }
 
-    /// 看图校对: an unsure reading goes to the model with the picture first;
-    /// a small fix is taken, the fixed text is translated, and the result says so.
+    /// 看图校对: an unsure reading goes to the model with the picture; a small
+    /// fix is taken, the fixed text is translated, and the result says so.
+    /// 2.2: the translation of the reading as it was starts at the same time
+    /// and is dropped when the check fixes something.
     func testAnUnsureScreenshotIsProofreadAgainstThePictureFirst() async throws {
         let (store, cleanup) = try makeStore { $0.aiLayout = .concise; $0.visualProofread = true; $0.source = .english }
         defer { cleanup() }
@@ -119,9 +123,10 @@ final class Release200IntegrationTests: XCTestCase {
             mode: .professional, direction: .automatic, enabled: settings.enabledLanguages)
         await pipeline.ocrCache.insert(ocr, for: key, generation: await pipeline.ocrCache.generationToken())
         let result = try await pipeline.image(data, settings: settings, key: "fixture-key")
-        XCTAssertEqual(counter.value, 2, "one look at the picture, then the translation")
-        XCTAssertTrue(sent.text.contains("Coffee 450 yen") && !sent.text.contains("45O"), sent.text)
-        XCTAssertTrue(sent.text.contains("Tea 300 yen"), "a rewrite is not taken: \(sent.text)")
+        XCTAssertTrue((2...3).contains(counter.value), "the look at the picture and the translation, maybe one dropped: \(counter.value)")
+        let fixed = sent.texts.filter { $0.contains("Coffee 450 yen") && !$0.contains("45O") }
+        XCTAssertEqual(fixed.count, 1, "the fixed text is translated once: \(sent.texts)")
+        XCTAssertTrue(fixed.first?.contains("Tea 300 yen") == true, "a rewrite is not taken: \(sent.texts)")
         XCTAssertTrue(result.original.contains("Coffee 450 yen"))
         XCTAssertTrue(result.warning?.contains("校正 1 处") == true, result.warning ?? "no warning")
     }
@@ -149,7 +154,9 @@ final class Release200IntegrationTests: XCTestCase {
         let anki = try String(contentsOf: reopened.export(anki: true), encoding: .utf8)
         XCTAssertTrue(anki.hasPrefix("go\t"))
         let key = DictionaryService.noteKey(go, kind: .examples, context: nil)
-        reopened.saveNote("例句", for: key)
-        XCTAssertEqual(DictionaryService(bundle: Bundle(for: SettingsStore.self), directory: directory, defaults: defaults).note(for: key), "例句")
+        // 2.2: a note must be long enough to be an answer (a lone "•" is not kept).
+        reopened.saveNote("She went home.\n她回家了。", for: key)
+        XCTAssertEqual(DictionaryService(bundle: Bundle(for: SettingsStore.self), directory: directory, defaults: defaults).note(for: key),
+                       "She went home.\n她回家了。")
     }
 }

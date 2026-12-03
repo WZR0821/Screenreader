@@ -59,7 +59,9 @@ final class Release210UITests: XCTestCase {
         XCTAssertFalse(app.buttons["dictionaryAI-inContext"].exists, "no sentence, no 在这句话里")
         attach("2.1-词条AI按钮")
         app.buttons["dictionaryAI-forms"].firstMatch.tap()
-        XCTAssertTrue(app.staticTexts["dictionaryAIText"].firstMatch.waitForExistence(timeout: 15))
+        // 2.2: 变形 comes from the dictionary on the phone, without the model.
+        XCTAssertTrue(app.descendants(matching: .any)["dictionaryFormsTable"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'went'")).firstMatch.exists)
         attach("2.1-变形")
         app.buttons["dictionaryAI-explain"].firstMatch.tap()
         XCTAssertTrue(app.staticTexts["dictionaryAIText"].firstMatch.waitForExistence(timeout: 15))

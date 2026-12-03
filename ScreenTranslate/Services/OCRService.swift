@@ -146,7 +146,10 @@ struct OCRService {
             if offset + count == image.height { break }
             offset += tileHeight - overlap
         }
-        if direction != .horizontal && (direction == .vertical || language == .japanese || language == .automatic) {
+        // 快速 (2.2) reads once: vertical columns only when asked for.
+        let lookForColumns = direction == .vertical
+            || (mode != .quick && direction != .horizontal && (language == .japanese || language == .automatic))
+        if lookForColumns {
             let vertical = try VerticalOCR.recognize(image, forced: direction == .vertical,
                 limit: mode == .quick ? 4 : 16)
             if !vertical.isEmpty {
@@ -167,12 +170,14 @@ struct OCRService {
         // dates, scripts or currency glyphs get two pixel readings even when a
         // slow device exhausts that soft budget; each crop is separately capped.
         // Every remaining first-pass line stays available for manual review.
-        let refinementBudget = mode == .quick ? 0.8 : min(4, max(1.5, recognitionSeconds * 0.8))
+        // 2.2: a phone reads in well under a second, and the old floor of 1.5
+        // seconds of retries was most of the wait.
+        let refinementBudget = mode == .quick ? 0.8 : min(2, max(0.6, recognitionSeconds * 0.6))
         let rawText = OCRLayout.assemble(lines)
         var attempts = 0, recovered = 0
         let japaneseContext = language == .japanese || (language == .automatic && lines.filter { JapaneseText.kanaCount($0.text) >= 2 }.count >= 2)
-        // Quick mode skips general retries but permits one missing numeric
-        // field. Professional mode reviews at most eight local regions overall.
+        // 快速 reads once, apart from one small crop when a number is missing
+        // beside its label. Professional mode reviews at most eight local regions overall.
         if mode == .professional || mode == .quick {
             var reviewedFieldIndices = Set<Int>()
             var reviewedLineIndices = Set<Int>()

@@ -29,29 +29,83 @@ struct FlowLayout: Layout {
     }
 }
 
-/// Reads a word aloud with the system voice, offline.
+/// Reads a word aloud with the system voice, offline, and says which entry
+/// is being read so its button can show it (2.2).
 @MainActor
-enum Pronunciation {
-    private static let synthesizer = AVSpeechSynthesizer()
-    static func speak(_ entry: DictionaryEntry) {
+final class Pronunciation: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
+    static let shared = Pronunciation()
+    @Published private(set) var speaking: String?
+    private let synthesizer = AVSpeechSynthesizer()
+
+    private override init() {
+        super.init()
+        synthesizer.delegate = self
+    }
+
+    static func speak(_ entry: DictionaryEntry) { shared.speak(entry) }
+
+    func speak(_ entry: DictionaryEntry) {
         synthesizer.stopSpeaking(at: .immediate)
         let utterance = AVSpeechUtterance(string: entry.language == .japanese ? (entry.reading ?? entry.headword) : entry.headword)
         utterance.voice = AVSpeechSynthesisVoice(language: DictionaryAILookup.voiceLanguage(entry))
         utterance.rate = AVSpeechUtteranceDefaultSpeechRate * 0.9
+        speaking = entry.id
         synthesizer.speak(utterance)
+    }
+
+    nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
+        Task { @MainActor in self.finished() }
+    }
+
+    nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
+        Task { @MainActor in self.finished() }
+    }
+
+    private func finished() {
+        if !synthesizer.isSpeaking { speaking = nil }
     }
 }
 
-/// One request to the AI model for the dictionary, with the user's model
-/// and key, streamed.
+/// One request to the AI model for the dictionary, with the model chosen for
+/// 词典 (or the translation model) and the user's key, streamed.
 @MainActor
 enum DictionaryAIRequest {
     static let missingModel = "需要先在“设置 › AI 大模型”填好模型和密钥。词库里的读音和释义不受影响。"
 
-    static func credentials(_ store: SettingsStore) -> (AppSettings, String)? { try? store.credentials() }
+    /// Partial text of one try; a retry starts again from nothing.
+    typealias Progress = @Sendable (_ attempt: Int, _ text: String) -> Void
 
+    static func credentials(_ store: SettingsStore) -> (AppSettings, String)? {
+        guard let (settings, key) = try? store.credentials() else { return nil }
+        return (settings.forDictionary, key)
+    }
+
+    /// One answer. A try that fails in a way a second try can fix (a dropped
+    /// connection, a busy server, a reply cut short to a lone "•") is made
+    /// once more; a slow model is not asked twice.
     static func run(_ input: String, instructions: String, credentials: (AppSettings, String),
-                    onPartial: (@Sendable (String) -> Void)? = nil) async throws -> String {
+                    accept: @escaping @Sendable (String) -> Bool = { DictionaryReplyCheck.isUsable($0) },
+                    onPartial: Progress? = nil) async throws -> String {
+        var attempt = 0
+        while true {
+            let current = attempt
+            do {
+                let reply = try await once(input, instructions: instructions, credentials: credentials,
+                                           onPartial: onPartial.map { handler in { @Sendable text in handler(current, text) } })
+                guard accept(reply) else { throw DictionaryAIError.incomplete }
+                return reply
+            } catch {
+                if error is CancellationError || Task.isCancelled { throw CancellationError() }
+                guard attempt == 0, DictionaryReplyCheck.isRetryable(error),
+                      error as? TranslationError != .timeout else { throw error }
+                attempt += 1
+                try await Task.sleep(for: .milliseconds(400))
+            }
+        }
+    }
+
+    private static func once(_ input: String, instructions: String, credentials: (AppSettings, String),
+                             onPartial: APIClient.PartialHandler?) async throws -> String {
         let client: APIClient
         #if DEBUG
         client = DebugFixtures.enabled ? DebugFixtures.client() : APIClient()
@@ -61,48 +115,31 @@ enum DictionaryAIRequest {
         let reply = try await client.ask(input, instructions: instructions, settings: credentials.0, apiKey: credentials.1,
                                          timeout: 45, onPartial: onPartial)
         try Task.checkCancellation()
-        let clean = reply.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !clean.isEmpty else { throw TranslationError.emptyResponse }
-        return clean
+        return reply.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }
 
-/// A reading as shown: IPA in slashes for English, kana as it is.
+/// A reading as shown: IPA in slashes for English, kana and pinyin as they are.
 func dictionaryReading(_ reading: String, english: Bool) -> String {
     english && !reading.hasPrefix("/") ? "/\(reading)/" : reading
 }
 
-/// One dictionary entry: headword, reading, meanings, and on request what an
-/// AI model adds about it.
+/// One dictionary entry: headword, reading, meanings grouped by part of
+/// speech, where they come from, and on request what an AI model adds.
 struct DictionaryEntryCard: View {
     @Environment(\.appTheme) private var theme
     @ObservedObject var dictionary = DictionaryService.shared
+    @ObservedObject private var voice = Pronunciation.shared
     let entry: DictionaryEntry
     /// The sentence the word was tapped in, for 在这句话里的意思 and 生词本.
     var context: String? = nil
     var store: SettingsStore? = nil
 
+    private var saved: Bool { dictionary.isSaved(entry) }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .center, spacing: 4) {
-                HStack(alignment: .firstTextBaseline, spacing: 10) {
-                    Text(entry.headword).font(.title.bold()).textSelection(.enabled)
-                        .accessibilityIdentifier("dictionaryHeadword")
-                    if let reading = entry.reading, !reading.isEmpty {
-                        Text(dictionaryReading(reading, english: entry.language == .english))
-                            .font(.title3).foregroundStyle(.secondary).textSelection(.enabled)
-                    }
-                }
-                Spacer(minLength: 0)
-                Button { Pronunciation.speak(entry) } label: {
-                    Image(systemName: "speaker.wave.2").font(.title3).frame(width: 44, height: 44).contentShape(Rectangle())
-                }.foregroundStyle(theme.accent).accessibilityLabel("朗读").accessibilityIdentifier("dictionarySpeak")
-                Button { dictionary.toggleSaved(entry, sentence: context) } label: {
-                    Image(systemName: dictionary.isSaved(entry) ? "star.fill" : "star").font(.title3).frame(width: 44, height: 44).contentShape(Rectangle())
-                }.foregroundStyle(theme.accent).accessibilityLabel(dictionary.isSaved(entry) ? "移出生词本" : "加入生词本")
-                    .accessibilityIdentifier("dictionarySaveWord")
-                    .padding(.trailing, -10)
-            }.buttonStyle(.plain)
+            header
             if let note = entry.note {
                 Label(note, systemImage: "arrow.uturn.backward").font(.subheadline).foregroundStyle(.secondary)
                     .padding(.top, 4)
@@ -112,18 +149,7 @@ struct DictionaryEntryCard: View {
                 Text("也写作 " + entry.otherForms.prefix(4).joined(separator: "、")).font(.subheadline).foregroundStyle(.secondary)
                     .padding(.top, 4)
             }
-            VStack(alignment: .leading, spacing: 10) {
-                ForEach(Array(entry.senses.enumerated()), id: \.offset) { index, sense in
-                    HStack(alignment: .firstTextBaseline, spacing: 6) {
-                        if entry.senses.count > 1 {
-                            Text("\(index + 1)").font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
-                                .frame(width: 18, alignment: .leading)
-                        }
-                        senseText(sense).font(.body).lineSpacing(3)
-                            .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
-                    }
-                }
-            }.padding(.top, 16).accessibilityIdentifier("dictionarySenses")
+            senses.padding(.top, 16).accessibilityIdentifier("dictionarySenses")
             if !entry.tags.isEmpty {
                 FlowLayout(spacing: 6, lineSpacing: 6) {
                     ForEach(entry.tags, id: \.self) { tag in
@@ -133,108 +159,301 @@ struct DictionaryEntryCard: View {
                     }
                 }.padding(.top, 12)
             }
-            if entry.generatedGlosses {
-                Text("中文释义由 AI 依据 JMdict 英文释义生成，仅供参考。").font(.caption).foregroundStyle(.tertiary)
-                    .padding(.top, 12)
-            }
-            if entry.isAIEntry {
-                Label("以上词条由 AI 查得，仅供参考。", systemImage: "sparkles")
-                    .font(.caption).foregroundStyle(.secondary).padding(.top, 12)
-                    .accessibilityIdentifier("dictionaryAIEntryNote")
-            }
+            source.padding(.top, 14)
             DictionaryAISection(entry: entry, context: context, store: store ?? SettingsStore.shared)
-                .padding(.top, 24)
+                .padding(.top, 22)
         }
     }
 
-    /// Part of speech and meaning on one line: "vt. 以…打赌；对付".
-    private func senseText(_ sense: DictionarySense) -> Text {
-        let meaning = Text(sense.text.isEmpty ? sense.english.joined(separator: "; ") : sense.text)
-        guard !sense.pos.isEmpty else { return meaning }
-        var pos = Text(sense.pos).font(.subheadline).foregroundStyle(.secondary)
-        if entry.language == .english && sense.pos.unicodeScalars.allSatisfy(\.isASCII) { pos = pos.italic() }
-        return pos + Text("  ") + meaning
+    private var header: some View {
+        HStack(alignment: .center, spacing: 4) {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Text(entry.headword).font(.title.bold()).textSelection(.enabled)
+                    .accessibilityIdentifier("dictionaryHeadword")
+                if let reading = entry.reading, !reading.isEmpty, reading != entry.headword {
+                    Text(dictionaryReading(reading, english: entry.language == .english))
+                        .font(.title3).foregroundStyle(.secondary).textSelection(.enabled)
+                }
+            }
+            Spacer(minLength: 0)
+            Button { Pronunciation.speak(entry) } label: {
+                Image(systemName: "speaker.wave.2").font(.title3)
+                    .symbolEffect(.variableColor.iterative, isActive: voice.speaking == entry.id)
+                    .frame(width: 44, height: 44).contentShape(Rectangle())
+            }.foregroundStyle(theme.accent).accessibilityLabel("朗读").accessibilityIdentifier("dictionarySpeak")
+            Button { withAnimation(.snappy) { dictionary.toggleSaved(entry, sentence: context) } } label: {
+                Image(systemName: saved ? "star.fill" : "star").font(.title3)
+                    .contentTransition(.symbolEffect(.replace))
+                    .symbolEffect(.bounce, value: saved)
+                    .frame(width: 44, height: 44).contentShape(Rectangle())
+            }.foregroundStyle(theme.accent).accessibilityLabel(saved ? "移出生词本" : "加入生词本")
+                .accessibilityIdentifier("dictionarySaveWord")
+                .sensoryFeedback(.impact(weight: .light), trigger: saved)
+                .padding(.trailing, -10)
+        }.buttonStyle(.plain)
+    }
+
+    /// Meanings under their part of speech, as a printed dictionary sets
+    /// them: "动词" once, then its numbered meanings.
+    private var senses: some View {
+        let groups = DictionarySenseGroup.groups(entry.senses)
+        return VStack(alignment: .leading, spacing: 14) {
+            ForEach(Array(groups.enumerated()), id: \.offset) { _, group in
+                VStack(alignment: .leading, spacing: 7) {
+                    if !group.pos.isEmpty {
+                        posLabel(group.pos)
+                    }
+                    ForEach(Array(group.senses.enumerated()), id: \.offset) { index, sense in
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            if group.senses.count > 1 {
+                                Text("\(index + 1)").font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
+                                    .frame(width: 18, alignment: .leading)
+                            }
+                            Text(sense.text.isEmpty ? sense.english.joined(separator: "; ") : sense.text)
+                                .font(.body).lineSpacing(3)
+                                .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func posLabel(_ pos: String) -> some View {
+        let english = entry.language == .english && pos.unicodeScalars.allSatisfy(\.isASCII)
+        return Text(pos).font(.subheadline.weight(.semibold)).italic(english).foregroundStyle(.secondary)
+    }
+
+    /// Where the entry comes from, in one quiet line.
+    @ViewBuilder private var source: some View {
+        if entry.isAIEntry {
+            Label("由 AI 查得，仅供参考", systemImage: "sparkles")
+                .font(.caption).foregroundStyle(.secondary)
+                .accessibilityIdentifier("dictionaryAIEntryNote")
+        } else if entry.generatedGlosses {
+            Label("JMdict · 中文释义由 AI 依据英文释义生成，仅供参考", systemImage: "books.vertical")
+                .font(.caption).foregroundStyle(.secondary)
+        } else {
+            Label("ECDICT 英汉词库", systemImage: "books.vertical")
+                .font(.caption).foregroundStyle(.secondary)
+        }
     }
 }
 
-/// A tile that dims while pressed, like the action tiles at the top of a contact.
+/// Senses in runs of the same part of speech.
+struct DictionarySenseGroup {
+    var pos: String
+    var senses: [DictionarySense]
+
+    static func groups(_ senses: [DictionarySense]) -> [DictionarySenseGroup] {
+        var groups: [DictionarySenseGroup] = []
+        for sense in senses {
+            if let last = groups.last, last.pos == sense.pos { groups[groups.count - 1].senses.append(sense) }
+            else { groups.append(DictionarySenseGroup(pos: sense.pos, senses: [sense])) }
+        }
+        return groups
+    }
+}
+
+/// A tile that dims and shrinks a little while pressed.
 private struct DictionaryTileStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label.opacity(configuration.isPressed ? 0.6 : 1)
+        configuration.label
+            .opacity(configuration.isPressed ? 0.7 : 1)
+            .scaleEffect(configuration.isPressed ? 0.96 : 1)
+            .animation(.snappy(duration: 0.2), value: configuration.isPressed)
     }
 }
 
 /// 变形, 详解, 例句, 近义词 (and 在这句话里 when the word came from a
-/// sentence): requested only when pressed, streamed, and kept so the same
-/// question is not asked twice.
+/// sentence). 变形 is made on the phone when the word's forms are known;
+/// the rest are asked only when pressed, streamed, checked and kept, with a
+/// retry when an answer fails and 重新生成 for one kept before.
 private struct DictionaryAISection: View {
     @Environment(\.appTheme) private var theme
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject var dictionary = DictionaryService.shared
     let entry: DictionaryEntry
     let context: String?
     @ObservedObject var store: SettingsStore
+    @Namespace private var selection
     @State private var open: DictionaryAIKind?
     @State private var text = ""
+    @State private var attempt = 0
     @State private var working = false
     @State private var failure: String?
+    @State private var canRetry = false
+    @State private var kept = false
+    @State private var engine = ""
+    /// Each request has its own number; an answer to an older one is dropped
+    /// (2.1 let a cancelled request clear the state of the next one).
+    @State private var request = UUID()
     @State private var task: Task<Void, Never>?
+    @State private var forms: [DictionaryFormRow]?
+    @State private var formsLoaded = false
 
     private var kinds: [DictionaryAIKind] {
-        DictionaryAIKind.allCases.filter { $0 != .inContext || context?.isEmpty == false }
+        DictionaryAIKind.allCases.filter { kind in
+            switch kind {
+            case .inContext: return context?.isEmpty == false
+            case .forms: return entry.language != .chinese
+            default: return true
+            }
+        }
     }
 
     var body: some View {
         let tiles = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
         VStack(alignment: .leading, spacing: 12) {
-            tiles {
-                ForEach(kinds) { kind in
-                    let selected = open == kind
-                    Button { show(kind) } label: {
-                        VStack(spacing: 4) {
-                            // One height for every symbol, so the titles line up.
-                            Image(systemName: kind.systemImage).font(.body.weight(.medium)).frame(height: 22)
-                            Text(kind.title).font(.caption.weight(.medium)).lineLimit(1).minimumScaleFactor(0.7)
-                        }
-                        .padding(.horizontal, 6)
-                        .frame(maxWidth: .infinity, minHeight: 56)
-                        .foregroundStyle(selected ? theme.onAccent : theme.accent)
-                        .background(selected ? theme.accent : Color(uiColor: .tertiarySystemFill),
-                                    in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                        .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    }.buttonStyle(DictionaryTileStyle())
-                        .accessibilityLabel(kind.title)
-                        .accessibilityAddTraits(selected ? .isSelected : [])
-                        .accessibilityIdentifier("dictionaryAI-" + kind.rawValue)
-                }
-            }
-            if open != nil {
-                VStack(alignment: .leading, spacing: 8) {
-                    if working && text.isEmpty { ProgressView().controlSize(.small) }
-                    if !text.isEmpty {
-                        Text(text).font(.body).lineSpacing(4).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
-                            .accessibilityIdentifier("dictionaryAIText")
-                    }
-                    if let failure { Text(failure).font(.subheadline).foregroundStyle(.orange) }
-                    if !working && failure == nil && !text.isEmpty {
-                        Text("由 AI 生成 · \(store.settings.engineLabel)").font(.caption).foregroundStyle(.tertiary)
-                    }
-                }.padding(16).frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color(uiColor: .tertiarySystemFill), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            tiles { ForEach(kinds) { tile($0) } }
+            if let open {
+                panel(open)
+                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.98, anchor: .top)))
             }
         }
-            .onDisappear { task?.cancel() }
-            .onChange(of: entry.id) { _, _ in task?.cancel(); open = nil; text = ""; failure = nil; working = false }
+        .animation(reduceMotion ? nil : .snappy(duration: 0.32), value: open)
+        .sensoryFeedback(.selection, trigger: open)
+        .onDisappear { stop() }
+        .task(id: entry.id) {
+            stop(); open = nil; text = ""; failure = nil; forms = nil; formsLoaded = false
+            let found = await dictionary.localForms(for: entry)
+            guard !Task.isCancelled else { return }
+            forms = found; formsLoaded = true
+        }
+    }
+
+    private func tile(_ kind: DictionaryAIKind) -> some View {
+        let selected = open == kind
+        return Button { show(kind) } label: {
+            VStack(spacing: 4) {
+                // One height for every symbol, so the titles line up.
+                Image(systemName: kind.systemImage).font(.body.weight(.medium)).frame(height: 22)
+                Text(kind.title).font(.caption.weight(.medium)).lineLimit(1).minimumScaleFactor(0.7)
+            }
+            .padding(.horizontal, 6)
+            .frame(maxWidth: .infinity, minHeight: 56)
+            .foregroundStyle(selected ? theme.onAccent : theme.accent)
+            .background {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color(uiColor: .tertiarySystemFill))
+                    if selected {
+                        // The highlight slides from the last tile to this one.
+                        RoundedRectangle(cornerRadius: 12, style: .continuous).fill(theme.accent)
+                            .matchedGeometryEffect(id: "selectedTile", in: selection)
+                    }
+                }
+            }
+            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+        .buttonStyle(DictionaryTileStyle())
+        .accessibilityLabel(kind.title)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityIdentifier("dictionaryAI-" + kind.rawValue)
+    }
+
+    private var aiFootnote: some View {
+        Text(kept ? "由 AI 生成 · 存在本机" : "由 AI 生成 · \(engine)")
+            .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+    }
+
+    private func regenerateButton(_ kind: DictionaryAIKind) -> some View {
+        Button { ask(kind, force: true) } label: {
+            Label("重新生成", systemImage: "arrow.clockwise").font(.caption.weight(.medium))
+        }
+        .buttonStyle(.borderless).tint(theme.accent).fixedSize()
+        .accessibilityIdentifier("dictionaryAIRegenerate")
+    }
+
+    @ViewBuilder private func panel(_ kind: DictionaryAIKind) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if kind == .forms, let forms {
+                DictionaryFormsTable(rows: forms)
+                Label(DictionaryForms.source(for: entry), systemImage: "iphone")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else {
+                if working && text.isEmpty { LoadingLines() }
+                if !text.isEmpty {
+                    StreamingLinesText(text: text)
+                        .accessibilityIdentifier("dictionaryAIText")
+                }
+                if let failure {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Label { Text(failure).foregroundStyle(.primary) } icon: {
+                            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                        }
+                            .font(.subheadline)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("dictionaryAIFailure")
+                        if canRetry {
+                            Button { ask(kind, force: true) } label: {
+                                Label("重试", systemImage: "arrow.clockwise").font(.subheadline.weight(.semibold))
+                            }
+                            .buttonStyle(.bordered).tint(theme.accent).controlSize(.small)
+                            .accessibilityIdentifier("dictionaryAIRetry")
+                        }
+                    }
+                }
+                if !working && failure == nil && !text.isEmpty {
+                    // A long model name moves the button below instead of running into it.
+                    ViewThatFits(in: .horizontal) {
+                        HStack(alignment: .center, spacing: 8) {
+                            aiFootnote
+                            Spacer(minLength: 8)
+                            regenerateButton(kind)
+                        }
+                        VStack(alignment: .leading, spacing: 6) { aiFootnote; regenerateButton(kind) }
+                    }
+                }
+            }
+        }
+        .padding(16).frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(uiColor: .tertiarySystemFill), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .aiWorkingGlow(working, cornerRadius: 14)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: failure)
     }
 
     private func show(_ kind: DictionaryAIKind) {
+        if open == kind {
+            // A second press closes it; while an answer is coming it waits.
+            guard !working else { return }
+            stop(); open = nil; return
+        }
+        stop()
+        open = kind
+        ask(kind, force: false)
+    }
+
+    private func stop() {
+        task?.cancel(); task = nil
+        request = UUID()
+        working = false
+    }
+
+    private func ask(_ kind: DictionaryAIKind, force: Bool) {
         task?.cancel()
-        if open == kind && !working { open = nil; return }
-        open = kind; failure = nil
+        let id = UUID()
+        request = id
+        failure = nil; canRetry = false; text = ""; kept = false; attempt = 0
+        task = Task { await load(kind, force: force, id: id) }
+    }
+
+    private func load(_ kind: DictionaryAIKind, force: Bool, id: UUID) async {
+        if kind == .forms && !force {
+            if !formsLoaded {
+                let found = await dictionary.localForms(for: entry)
+                guard request == id else { return }
+                forms = found; formsLoaded = true
+            }
+            if forms != nil { return }
+        }
         let key = DictionaryService.noteKey(entry, kind: kind, context: context)
-        if let saved = dictionary.note(for: key) { text = saved; working = false; return }
-        text = ""
-        guard let credentials = DictionaryAIRequest.credentials(store) else { failure = DictionaryAIRequest.missingModel; return }
+        if !force, let saved = dictionary.note(for: key) {
+            text = saved; kept = true; return
+        }
+        guard let credentials = DictionaryAIRequest.credentials(store) else {
+            failure = DictionaryAIRequest.missingModel; canRetry = false; return
+        }
         var language = credentials.0.target
         // A word is not explained in its own language (an AI entry says which language it is).
         let english = entry.language == .english && (entry.aiLanguage ?? "English").lowercased().hasPrefix("english")
@@ -243,17 +462,85 @@ private struct DictionaryAISection: View {
         }
         let instructions = DictionaryPrompts.instructions(kind, entry: entry, language: language)
         let input = DictionaryPrompts.input(kind, entry: entry, context: context)
+        engine = credentials.0.engineLabel
         working = true
-        task = Task {
-            do {
-                let reply = try await DictionaryAIRequest.run(input, instructions: instructions, credentials: credentials) { partial in
-                    Task { @MainActor in if open == kind && working && partial.count >= text.count { text = partial } }
+        do {
+            var reply = try await DictionaryAIRequest.run(input, instructions: instructions, credentials: credentials,
+                                                          onPartial: { attempt, partial in
+                Task { @MainActor in progress(partial, attempt: attempt, id: id) }
+            })
+            guard request == id else { return }
+            if kind == .examples {
+                reply = DictionaryReplyCheck.examples(reply, entry: entry, forms: forms?.map(\.form) ?? [])
+            }
+            text = reply
+            dictionary.saveNote(reply, for: key)
+        } catch {
+            guard request == id, !(error is CancellationError) else { return }
+            text = ""
+            failure = DictionaryReplyCheck.message(error)
+            // A missing key or model is fixed in 设置, not by asking again.
+            let setup: [TranslationError] = [.missingKey, .missingModel, .credentialUnavailable]
+            canRetry = !((error as? TranslationError).map(setup.contains) ?? false)
+        }
+        if request == id { working = false }
+    }
+
+    /// Streamed text of the request under way. A lone "•" (how a list starts)
+    /// waits for the first words, and a retry replaces what came before.
+    private func progress(_ partial: String, attempt: Int, id: UUID) {
+        guard request == id, working, DictionaryReplyCheck.isUsable(partial) else { return }
+        if attempt > self.attempt { self.attempt = attempt; text = partial }
+        else if attempt == self.attempt, partial.count >= text.count { text = partial }
+    }
+}
+
+/// 变形 made on the phone: each form beside its name, the reading under a
+/// form with kanji, and the irregular ones marked.
+private struct DictionaryFormsTable: View {
+    let rows: [DictionaryFormRow]
+
+    var body: some View {
+        Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 16, verticalSpacing: 9) {
+            ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
+                if index > 0 { Divider() }
+                GridRow {
+                    Text(row.name).font(.subheadline).foregroundStyle(.secondary)
+                        .fixedSize()
+                    // The reading beside the form; under it only when the row is too narrow.
+                    ViewThatFits(in: .horizontal) {
+                        HStack(alignment: .firstTextBaseline, spacing: 8) { form(row); reading(row); tag(row) }
+                        VStack(alignment: .leading, spacing: 1) {
+                            HStack(alignment: .firstTextBaseline, spacing: 6) { form(row); tag(row) }
+                            reading(row)
+                        }
+                    }
+                    .gridColumnAlignment(.leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                text = reply
-                dictionary.saveNote(reply, for: key)
-            } catch is CancellationError {
-            } catch { failure = error.localizedDescription }
-            working = false
+                .accessibilityElement(children: .combine)
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("dictionaryFormsTable")
+    }
+
+    private func form(_ row: DictionaryFormRow) -> some View {
+        Text(row.form).font(.body.weight(.medium)).textSelection(.enabled).fixedSize()
+    }
+
+    @ViewBuilder private func reading(_ row: DictionaryFormRow) -> some View {
+        if let reading = row.reading, reading != row.form {
+            Text(reading).font(.subheadline).foregroundStyle(.secondary).fixedSize()
+        }
+    }
+
+    @ViewBuilder private func tag(_ row: DictionaryFormRow) -> some View {
+        if row.irregular {
+            Text("不规则").font(.caption2.weight(.semibold)).foregroundStyle(.orange)
+                .padding(.horizontal, 6).padding(.vertical, 1)
+                .background(Color.orange.opacity(0.14), in: Capsule())
+                .fixedSize()
         }
     }
 }
@@ -272,17 +559,25 @@ private struct DictionaryMissView: View {
     @ObservedObject var store: SettingsStore
     @State private var aiEntry: DictionaryEntry?
     @State private var refusal: String?
+    /// The word the refusal names as the one meant, when it is a real word.
+    @State private var suggestion: String?
+    /// The model answered, but not as a dictionary entry: shown as it is.
+    @State private var unformatted: String?
     @State private var failure: String?
     @State private var working = false
     @State private var task: Task<Void, Never>?
     @State private var translation: String?
     @State private var configuration: TranslationSession.Configuration?
     @State private var showSystem = false
+    /// The word this page has set up for: coming back from a page pushed on
+    /// top (查“receive”) keeps the answer instead of asking again.
+    @State private var prepared: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             if let aiEntry {
                 DictionaryEntryCard(entry: aiEntry, context: context, store: store)
+                    .transition(.opacity.combined(with: .offset(y: 8)))
             } else {
                 Text(word).font(.title.bold()).textSelection(.enabled)
                 Text(inDictionary ? "让 AI 再查一遍这个词。" : "本机词库里没有这个词。").font(.subheadline).foregroundStyle(.secondary)
@@ -293,17 +588,60 @@ private struct DictionaryMissView: View {
                         .background(Color(uiColor: .tertiarySystemFill), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                         .padding(.top, 16)
                         .accessibilityIdentifier("dictionaryAIRefusal")
+                    // “seperate” is a misspelling of “separate”: one tap to the word meant.
+                    if let suggestion {
+                        NavigationLink { DictionaryWordPage(word: suggestion, ai: .ifMissing, store: store) } label: {
+                            Label("查“\(suggestion)”", systemImage: "arrow.right.circle.fill")
+                                .font(.subheadline.weight(.semibold))
+                        }
+                        .tint(theme.accent).padding(.top, 12)
+                        .accessibilityIdentifier("dictionaryAISuggestion")
+                    }
                 }
-                Button { lookUp() } label: {
-                    HStack(spacing: 8) {
-                        if working { ProgressView().tint(theme.onAccent) } else { Image(systemName: "sparkles") }
-                        Text(working ? "AI 正在查…" : (refusal == nil ? "AI 查词" : "再查一次"))
-                    }.font(.headline).foregroundStyle(theme.onAccent).frame(maxWidth: .infinity)
+                if let unformatted {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("AI 没有按词典的格式写，下面是它的原话：").font(.caption).foregroundStyle(.secondary)
+                        Text(unformatted).font(.body).lineSpacing(3).fixedSize(horizontal: false, vertical: true)
+                            .textSelection(.enabled)
+                    }
+                    .padding(14).frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color(uiColor: .tertiarySystemFill), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .padding(.top, 16)
+                    .accessibilityIdentifier("dictionaryAIUnformatted")
                 }
-                .buttonStyle(.borderedProminent).controlSize(.large).tint(theme.accent)
-                .buttonBorderShape(.roundedRectangle(radius: 14))
-                .disabled(working).padding(.top, 20).accessibilityIdentifier("dictionaryAILookup")
-                if let failure { Text(failure).font(.subheadline).foregroundStyle(.orange).padding(.top, 10) }
+                if working {
+                    // The entry being written: a card in its place, instead of a greyed-out button.
+                    VStack(alignment: .leading, spacing: 14) {
+                        Label("AI 正在查“\(word)”", systemImage: "sparkles")
+                            .font(.subheadline.weight(.medium)).foregroundStyle(theme.accent)
+                            .symbolEffect(.pulse, options: .repeating)
+                        LoadingLines(widths: [0.45, 1, 0.8])
+                    }
+                    .padding(16).frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color(uiColor: .tertiarySystemFill), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .aiWorkingGlow(true, cornerRadius: 14)
+                    .padding(.top, 20)
+                    .transition(.opacity)
+                    .accessibilityIdentifier("dictionaryAILookupWorking")
+                } else {
+                    Button { lookUp() } label: {
+                        Label(refusal == nil && unformatted == nil && failure == nil ? "AI 查词" : "再查一次", systemImage: "sparkles")
+                            .font(.headline).foregroundStyle(theme.onAccent).frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent).controlSize(.large).tint(theme.accent)
+                    .buttonBorderShape(.roundedRectangle(radius: 14))
+                    .padding(.top, 20).accessibilityIdentifier("dictionaryAILookup")
+                    .transition(.opacity)
+                }
+                if let failure {
+                    Label { Text(failure).foregroundStyle(.primary) } icon: {
+                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                    }
+                        .font(.subheadline)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.top, 10)
+                        .accessibilityIdentifier("dictionaryAIFailure")
+                }
                 if let translation {
                     LabeledContent("系统翻译", value: translation).font(.subheadline).padding(.top, 20)
                         .accessibilityIdentifier("dictionaryMachineTranslation")
@@ -314,8 +652,11 @@ private struct DictionaryMissView: View {
                 }
             }
         }
+        .animation(.snappy(duration: 0.3), value: working)
         .task(id: word) {
-            task?.cancel(); refusal = nil; failure = nil; translation = nil
+            guard prepared != word else { return }
+            prepared = word
+            task?.cancel(); refusal = nil; suggestion = nil; unformatted = nil; failure = nil; translation = nil
             aiEntry = dictionary.aiEntry(for: word)
             if let aiEntry { dictionary.noteLookup(aiEntry); return }
             if startAI { lookUp() }
@@ -333,28 +674,42 @@ private struct DictionaryMissView: View {
 
     private func lookUp() {
         guard !working else { return }
-        failure = nil
+        failure = nil; unformatted = nil
         guard let credentials = DictionaryAIRequest.credentials(store) else { failure = DictionaryAIRequest.missingModel; return }
         let language = DictionaryAILookup.readerLanguage(for: word, target: credentials.0.target)
         let query = word
         working = true
         task = Task {
             do {
-                let reply = try await DictionaryAIRequest.run(DictionaryAILookup.input(query),
-                    instructions: DictionaryAILookup.instructions(language: language), credentials: credentials)
-                switch DictionaryAILookup.parse(reply, query: query) {
+                var instructions = DictionaryAILookup.instructions(language: language)
+                // "NONE: …" is short but a whole answer.
+                let accept: @Sendable (String) -> Bool = { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+                var reply = try await DictionaryAIRequest.run(DictionaryAILookup.input(query), instructions: instructions,
+                                                              credentials: credentials, accept: accept)
+                var parsed = DictionaryAILookup.parse(reply, query: query)
+                if parsed == nil {
+                    // Asked once more, reminded of the format.
+                    instructions += "\n" + DictionaryAILookup.formatReminder
+                    reply = try await DictionaryAIRequest.run(DictionaryAILookup.input(query), instructions: instructions,
+                                                              credentials: credentials, accept: accept)
+                    parsed = DictionaryAILookup.parse(reply, query: query)
+                }
+                switch parsed {
                 case .entry(let entry)?:
                     dictionary.saveAIEntry(reply, query: query, entry: entry)
                     dictionary.noteLookup(entry)
                     refusal = nil
                     withAnimation(.snappy) { aiEntry = entry }
                 case .notAWord(let reason)?:
+                    let store = dictionary.store
+                    suggestion = DictionaryAILookup.suggestion(in: reason, query: query) { !store.lookup($0).isEmpty }
                     refusal = reason
                 case nil:
-                    failure = "AI 的回答没有按词典格式写，请再试一次。"
+                    if DictionaryReplyCheck.isUsable(reply) { unformatted = reply }
+                    else { failure = DictionaryReplyCheck.message(DictionaryAIError.incomplete) }
                 }
             } catch is CancellationError {
-            } catch { failure = error.localizedDescription }
+            } catch { failure = DictionaryReplyCheck.message(error) }
             working = false
         }
     }
@@ -424,16 +779,23 @@ struct DictionaryLookupSheet: View {
                                 Text(token.text).font(.title3).foregroundStyle(.secondary)
                             }
                         }
-                    }.padding(14).background(Theme.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    }
+                    .animation(.easeOut(duration: 0.18), value: selected)
+                    .padding(14).background(Theme.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                     if looking { ProgressView().frame(maxWidth: .infinity) }
                     else if selected != nil {
                         DictionaryResultsView(word: word, entries: entries, context: sentence, store: store)
                             .padding(16).background(Theme.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                            .id(word)
+                            .transition(.opacity.combined(with: .offset(y: 8)))
                     }
-                }.padding(20)
+                }
+                .animation(.snappy(duration: 0.3), value: word)
+                .padding(20)
             }.background(Theme.background)
                 .navigationTitle("查词").navigationBarTitleDisplayMode(.inline)
                 .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
+                .sensoryFeedback(.selection, trigger: selected)
         }
     }
 
@@ -469,206 +831,6 @@ struct DictionaryLookupSheet: View {
     }
 }
 
-/// When a word's page starts AI 查词 by itself.
-enum DictionaryAIStart: String, Hashable {
-    /// Only when the button is pressed.
-    case never
-    /// Return in the search field: when the bundled dictionaries have nothing.
-    case ifMissing
-    /// The user chose AI 查词 (or opened a word AI looked up before).
-    case always
-}
-
-/// Where the 词典 page goes next: a word looked up by its text.
-struct DictionaryRoute: Hashable, Identifiable {
-    var word: String
-    var ai: DictionaryAIStart = .never
-    var id: String { word + "|" + ai.rawValue }
-}
-
-/// The 词典 tab, first in the tab bar: a large search field, what it finds,
-/// and 最近查过 underneath, quieter than the field.
-struct DictionaryTabView: View {
-    @Environment(\.appTheme) private var theme
-    @ObservedObject var dictionary = DictionaryService.shared
-    @ObservedObject var store: SettingsStore
-    @State private var query = ""
-    @State private var results: [DictionaryEntry] = []
-    @State private var searching = false
-    @State private var route: DictionaryRoute?
-    @FocusState private var focused: Bool
-    @ScaledMetric(relativeTo: .title3) private var fieldHeight: CGFloat = 54
-
-    private var term: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
-
-    var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    field.padding(.top, 24)
-                    if dictionary.store.languages.isEmpty {
-                        Text("词库没有装好，请重新安装读屏。").font(.footnote).foregroundStyle(.secondary).padding(.top, 12)
-                    }
-                    if term.isEmpty { history } else { found }
-                }.padding(.horizontal, 20).padding(.bottom, 32)
-            }
-            .scrollDismissesKeyboard(.interactively)
-            .background(Theme.background)
-            .navigationTitle("词典")
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    NavigationLink { WordbookView() } label: { Image(systemName: "star") }
-                        .tint(theme.accent)
-                        .accessibilityLabel("生词本").accessibilityIdentifier("openWordbook")
-                }
-            }
-            .navigationDestination(item: $route) { route in
-                DictionaryWordPage(word: route.word, ai: route.ai, store: store)
-            }
-            .task(id: term) {
-                guard !term.isEmpty else { results = []; searching = false; return }
-                searching = true
-                try? await Task.sleep(for: .milliseconds(150))
-                guard !Task.isCancelled else { return }
-                let found = await dictionary.search(term)
-                guard !Task.isCancelled else { return }
-                results = found; searching = false
-            }
-        }
-    }
-
-    private var field: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "magnifyingglass").font(.title3.weight(.medium)).foregroundStyle(.secondary).accessibilityHidden(true)
-            TextField("输入英语或日语单词", text: $query)
-                .font(.title3).focused($focused).submitLabel(.search).tint(theme.accent)
-                .autocorrectionDisabled().textInputAutocapitalization(.never)
-                .onSubmit(submit)
-                .accessibilityIdentifier("dictionarySearchField")
-            if !query.isEmpty {
-                Button { query = "" } label: {
-                    Image(systemName: "xmark.circle.fill").font(.body).frame(width: 44, height: 44).contentShape(Rectangle())
-                }.buttonStyle(.plain).foregroundStyle(.tertiary).padding(.trailing, -10).accessibilityLabel("清除输入")
-            }
-        }
-        .padding(.horizontal, 16).frame(minHeight: fieldHeight)
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .contentShape(Rectangle()).onTapGesture { focused = true }
-    }
-
-    /// Return: the word's own page; with nothing in the dictionary, AI 查词.
-    private func submit() {
-        guard !term.isEmpty else { return }
-        focused = false
-        route = DictionaryRoute(word: term, ai: .ifMissing)
-    }
-
-    private func position(_ index: Int, of count: Int) -> GroupPosition {
-        count == 1 ? .only : (index == 0 ? .first : (index == count - 1 ? .last : .middle))
-    }
-
-    @ViewBuilder private var found: some View {
-        if searching && results.isEmpty {
-            ProgressView().frame(maxWidth: .infinity).padding(.top, 32)
-        } else if results.isEmpty {
-            ContentUnavailableView {
-                Label("没有“\(term)”", systemImage: "magnifyingglass")
-            } description: {
-                Text("本机词库里没有这个词，可以让 AI 查。")
-            } actions: {
-                Button { focused = false; route = DictionaryRoute(word: term, ai: .always) } label: {
-                    Label("AI 查词", systemImage: "sparkles").font(.headline).foregroundStyle(theme.onAccent)
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.borderedProminent).controlSize(.large).tint(theme.accent)
-                .buttonBorderShape(.roundedRectangle(radius: 14))
-                .accessibilityIdentifier("dictionaryAISearch")
-            }.padding(.top, 12)
-        } else {
-            let shown = Array(results.prefix(30))
-            VStack(spacing: 0) {
-                ForEach(Array(shown.enumerated()), id: \.element.id) { index, entry in
-                    NavigationLink { DictionaryEntryPage(entry: entry, store: store) } label: {
-                        DictionaryRow(headword: entry.headword, reading: entry.reading, meaning: entry.summary,
-                                      language: entry.language, viaAI: false)
-                    }.buttonStyle(GroupedRowStyle(position: position(index, of: shown.count), separatorInset: 16))
-                        .accessibilityIdentifier("dictionaryResult-" + entry.id)
-                }
-            }.padding(.top, 20)
-            Button { focused = false; route = DictionaryRoute(word: term, ai: .always) } label: {
-                HStack {
-                    Label("没有想找的？用 AI 查“\(term)”", systemImage: "sparkles").font(.body).foregroundStyle(theme.accent)
-                        .lineLimit(1)
-                    Spacer(minLength: 0)
-                }.padding(.horizontal, 16).frame(minHeight: 52)
-            }.buttonStyle(GroupedRowStyle(position: .only, separatorInset: 16))
-                .padding(.top, 20)
-                .accessibilityIdentifier("dictionaryAISearch")
-        }
-    }
-
-    /// 最近查过: one row a word, quieter than the field above it.
-    @ViewBuilder private var history: some View {
-        if !dictionary.history.isEmpty {
-            HStack(alignment: .firstTextBaseline) {
-                Text("最近查过").font(.footnote).foregroundStyle(.secondary)
-                Spacer()
-                Button("清除") { dictionary.clearHistory() }.font(.footnote).tint(theme.accent)
-                    .accessibilityIdentifier("clearDictionaryHistory")
-            }.padding(.horizontal, 16).padding(.top, 28).padding(.bottom, 6)
-            let items = dictionary.history
-            VStack(spacing: 0) {
-                ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
-                    // An AI row opens what the model wrote (kept on the phone), not the bundled entry.
-                    NavigationLink { DictionaryWordPage(word: item.headword, ai: item.viaAI ? .always : .never, store: store) } label: {
-                        DictionaryRow(headword: item.headword, reading: item.reading, meaning: item.meaning,
-                                      language: DictionaryStore.isJapaneseOrKanji(item.headword) ? .japanese : .english,
-                                      viaAI: item.viaAI)
-                    }.buttonStyle(GroupedRowStyle(position: position(index, of: items.count), separatorInset: 16))
-                        .contextMenu { Button("从最近查过中删除", systemImage: "trash", role: .destructive) { dictionary.removeHistory(item.id) } }
-                        .accessibilityIdentifier("dictionaryHistory-" + item.headword)
-                }
-            }
-        }
-    }
-}
-
-/// A word on one row, like a row of a system list: headword and reading,
-/// then its meaning.
-private struct DictionaryRow: View {
-    let headword: String
-    let reading: String?
-    let meaning: String
-    /// For the reading's style: IPA in slashes for English.
-    let language: DictionaryLanguage
-    let viaAI: Bool
-
-    var body: some View {
-        HStack(spacing: 10) {
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(headword).font(.body.weight(.medium)).foregroundStyle(.primary).lineLimit(1)
-                    if let reading, !reading.isEmpty, reading != headword {
-                        Text(dictionaryReading(reading, english: language == .english))
-                            .font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
-                    }
-                    if viaAI {
-                        Image(systemName: "sparkles").font(.caption).foregroundStyle(.secondary)
-                            .accessibilityLabel("由 AI 查得")
-                    }
-                }
-                if !meaning.isEmpty {
-                    Text(meaning).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
-                }
-            }
-            Spacer(minLength: 0)
-            Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(Color(uiColor: .tertiaryLabel))
-        }
-        .padding(.leading, 16).padding(.trailing, 20).padding(.vertical, 11)
-        .contentShape(Rectangle())
-    }
-}
-
 /// A word looked up by its text.
 struct DictionaryWordPage: View {
     @ObservedObject var dictionary = DictionaryService.shared
@@ -682,7 +844,7 @@ struct DictionaryWordPage: View {
         ScrollView {
             Group {
                 if let entries { DictionaryResultsView(word: word, entries: entries, context: context, ai: ai, store: store) }
-                else { ProgressView() }
+                else { ProgressView().frame(maxWidth: .infinity).padding(.top, 40) }
             }.frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 20).padding(.top, 8).padding(.bottom, 32)
         }.background(Theme.canvas).navigationTitle(word).navigationBarTitleDisplayMode(.inline)
@@ -708,54 +870,5 @@ struct DictionaryEntryPage: View {
         }.background(Theme.canvas).navigationTitle(entry.headword).navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .principal) { Text("") } }
             .onAppear { dictionary.noteLookup(entry) }
-    }
-}
-
-struct WordbookView: View {
-    @ObservedObject var dictionary = DictionaryService.shared
-    @State private var failure: String?
-
-    var body: some View {
-        List {
-            if let failure { ErrorBanner(message: failure) }
-            ForEach(dictionary.wordbook) { word in
-                NavigationLink { DictionaryWordPage(word: word.headword, context: word.sentence, ai: word.id.hasPrefix("ai:") ? .always : .never) } label: {
-                    VStack(alignment: .leading, spacing: 3) {
-                        HStack(alignment: .firstTextBaseline, spacing: 8) {
-                            Text(word.headword).font(.body.weight(.medium))
-                            if let reading = word.reading, !reading.isEmpty, reading != word.headword {
-                                Text(dictionaryReading(reading, english: !DictionaryStore.isJapaneseOrKanji(word.headword)))
-                                    .font(.subheadline).foregroundStyle(.secondary)
-                            }
-                            if word.id.hasPrefix("ai:") {
-                                Image(systemName: "sparkles").font(.caption).foregroundStyle(.secondary).accessibilityLabel("由 AI 查得")
-                            }
-                        }
-                        Text(word.meaning).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
-                        if let sentence = word.sentence { Text(sentence).font(.footnote).foregroundStyle(.tertiary).lineLimit(1) }
-                    }.padding(.vertical, 4)
-                }
-            }.onDelete { offsets in dictionary.remove(offsets.map { dictionary.wordbook[$0].id }) }
-        }
-        .overlay {
-            if dictionary.wordbook.isEmpty {
-                ContentUnavailableView("生词本是空的", systemImage: "star", description: Text("在词典卡上点星标，就会收进这里。"))
-            }
-        }
-        .settingsList().navigationTitle("生词本").navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            if !dictionary.wordbook.isEmpty {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Menu {
-                        if let csv = try? dictionary.export(anki: false) {
-                            ShareLink(item: csv) { Label("导出 CSV", systemImage: "tablecells") }
-                        }
-                        if let anki = try? dictionary.export(anki: true) {
-                            ShareLink(item: anki) { Label("导出给 Anki", systemImage: "rectangle.stack") }
-                        }
-                    } label: { Image(systemName: "square.and.arrow.up") }.accessibilityLabel("导出生词本")
-                }
-            }
-        }
     }
 }

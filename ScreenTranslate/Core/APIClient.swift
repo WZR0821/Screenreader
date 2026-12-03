@@ -410,15 +410,17 @@ struct APIClient {
     /// 自动: only documented fields for known model families; custom endpoints get nothing.
     private static func applyAutomaticReasoning(to body: inout [String: Any], settings: AppSettings,
                                                 configuration config: ProviderConfiguration, model: String) {
-        // DeepSeek defaults to high reasoning. Use low for a bounded translation
-        // task while retaining reasoning for professional layout and vision.
+        // DeepSeek defaults to high reasoning. 2.2: translation, 精细 included,
+        // turns it off (measured 2.4 times faster on six samples with the same
+        // quality); only 看图讲解 keeps low reasoning.
         // Never add provider-specific fields to an unknown/custom endpoint.
         if settings.provider == .deepSeek, ["deepseek-flash", "deepseek-v4-pro"].contains(model) {
+            let think = settings.mode == .visual
             if config.style == .responses {
-                body["reasoning"] = ["effort": settings.preferSpeed ? "none" : "low"]
+                body["reasoning"] = ["effort": think ? "low" : "none"]
             } else {
-                body["thinking"] = ["type": settings.preferSpeed ? "disabled" : "enabled"]
-                if !settings.preferSpeed {
+                body["thinking"] = ["type": think ? "enabled" : "disabled"]
+                if think {
                     if config.style == .anthropicMessages { body["output_config"] = ["effort": "low"] }
                     else { body["reasoning_effort"] = "low" }
                 }
@@ -640,29 +642,35 @@ struct APIClient {
             var isEventStream: Bool?
             var received = 0
             var lastEmit: TimeInterval = 0
-            for try await line in bytes.lines {
-                try Task.checkCancellation()
+            var splitter = ServerEventLineSplitter()
+            func handle(_ line: String) throws {
                 received += line.utf8.count + 1
                 guard received <= 2_000_000 else { throw TranslationError.malformedResponse }
                 if isEventStream == nil {
-                    guard !line.trimmingCharacters(in: .whitespaces).isEmpty else { continue }
+                    guard !line.trimmingCharacters(in: .whitespaces).isEmpty else { return }
                     // Some compatible endpoints ignore "stream" and answer with plain JSON.
                     isEventStream = TranslationStreamAccumulator.isEventLine(line)
                 }
-                guard isEventStream == true else { plainBody.append(line); continue }
-                guard try accumulator.consume(line: line, secrets: secrets) else { continue }
+                guard isEventStream == true else { plainBody.append(line); return }
+                guard try accumulator.consume(line: line, secrets: secrets) else { return }
                 let now = ProcessInfo.processInfo.systemUptime
-                guard now - lastEmit >= 0.08 else { continue }
+                guard now - lastEmit >= 0.08 else { return }
                 let preview: String
                 switch previewStyle {
                 case .blocks: preview = StreamingPreview.blocksText(accumulator.text)
                 case .lines: preview = NumberedLines.plainText(accumulator.text)
                 case .plain: preview = accumulator.text.trimmingCharacters(in: .whitespacesAndNewlines)
                 }
-                guard !preview.isEmpty else { continue }
+                guard !preview.isEmpty else { return }
                 lastEmit = now
                 onPartial(preview)
             }
+            for try await byte in bytes {
+                guard let line = splitter.push(byte) else { continue }
+                try Task.checkCancellation()
+                try handle(line)
+            }
+            if let line = splitter.flush() { try handle(line) }
             try Task.checkCancellation()
             if isEventStream == true { return try accumulator.finish() }
             return try Self.parseTranslation(Data(plainBody.joined(separator: "\n").utf8), style: style)

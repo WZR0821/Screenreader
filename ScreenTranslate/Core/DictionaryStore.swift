@@ -8,7 +8,11 @@ import SQLite3
 /// basic meaning offline; examples and usage come from the AI model on request.
 enum DictionaryLanguage: String, Codable, Sendable, CaseIterable {
     case english, japanese
-    var title: String { self == .english ? "英汉" : "日汉" }
+    /// 2.2: a Chinese word looked up with AI 查词 (中文查英语、日语).
+    case chinese
+    var title: String {
+        switch self { case .english: return "英汉"; case .japanese: return "日汉"; case .chinese: return "汉语" }
+    }
 }
 
 struct DictionarySense: Codable, Equatable, Sendable {
@@ -36,6 +40,8 @@ struct DictionaryEntry: Codable, Equatable, Identifiable, Sendable {
     /// For an entry the AI model wrote because the bundled dictionaries have
     /// no such word (AI 查词): the word's language, in English ("Japanese").
     var aiLanguage: String? = nil
+    /// JMdict's part-of-speech codes for a Japanese entry ("v5k", "adj-i"), for 变形.
+    var posCodes: [String]? = nil
 
     var isAIEntry: Bool { aiLanguage != nil }
 
@@ -49,6 +55,16 @@ struct DictionaryEntry: Codable, Equatable, Identifiable, Sendable {
 
 /// Read-only access to the bundled SQLite files. One connection per file,
 /// opened in serialized mode, so it can be used from any thread.
+/// The search field's results: entries for the text itself, then for
+/// Chinese the words whose meaning it is.
+struct DictionarySearchResults: Equatable, Sendable {
+    var direct: [DictionaryEntry] = []
+    var english: [DictionaryEntry] = []
+    var japanese: [DictionaryEntry] = []
+    var isEmpty: Bool { direct.isEmpty && english.isEmpty && japanese.isEmpty }
+    var count: Int { direct.count + english.count + japanese.count }
+}
+
 final class DictionaryStore: @unchecked Sendable {
     private var english: OpaquePointer?
     private var japanese: OpaquePointer?
@@ -250,14 +266,103 @@ final class DictionaryStore: @unchecked Sendable {
             previous = codes
             return DictionarySense(pos: JapanesePartOfSpeech.label(codes), text: sense.z, english: sense.e)
         }
+        var codes: [String] = []
+        for code in senses.flatMap(\.p) where !codes.contains(code) { codes.append(code) }
         return DictionaryEntry(id: "ja:\(id)", language: .japanese, headword: headword, reading: reading, otherForms: others,
-                               senses: mapped, tags: (row[3] as? Int) == 1 ? ["常用"] : [], generatedGlosses: true)
+                               senses: mapped, tags: (row[3] as? Int) == 1 ? ["常用"] : [], generatedGlosses: true, posCodes: codes)
+    }
+
+    // MARK: 变形 and 中文查词 (2.2)
+
+    /// The inflected forms ECDICT records for an English entry.
+    func englishForms(of entry: DictionaryEntry) -> [(form: String, kind: String)] {
+        guard let english, entry.language == .english, entry.id.hasPrefix("en:"), let id = Int(entry.id.dropFirst(3)) else { return [] }
+        return Self.rows(english, "SELECT form, kind FROM forms WHERE entry = ?1", [id]).compactMap { row in
+            guard let form = row[0] as? String, let kind = row[1] as? String else { return nil }
+            return (form, kind)
+        }
+    }
+
+    /// Chinese typed into the search field: English and Japanese words whose
+    /// Chinese meaning is that word. A meaning that is exactly the word comes
+    /// first (苹果 → apple, 林檎), then one that starts with it, then the rest;
+    /// common words before rare ones.
+    func reverse(_ chinese: String, limit: Int = 8) -> (english: [DictionaryEntry], japanese: [DictionaryEntry]) {
+        let query = chinese.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty, query.count <= 12, Self.isHanOnly(query) else { return ([], []) }
+        var englishFound: [(score: Int, order: Int, entry: DictionaryEntry)] = []
+        if let english {
+            for row in Self.rows(english, "SELECT id, senses, rank FROM entries WHERE senses LIKE '%' || ?1 || '%' ORDER BY rank LIMIT 300", [query]) {
+                guard let id = row[0] as? Int, let senses = row[1] as? String, let rank = row[2] as? Int,
+                      let score = Self.meaningScore(query, in: senses.components(separatedBy: "\n").map { Self.englishSense($0).text }),
+                      let entry = englishEntry(id, note: nil) else { continue }
+                englishFound.append((score, rank, entry))
+            }
+        }
+        var japaneseFound: [(score: Int, order: Int, entry: DictionaryEntry)] = []
+        if let japanese {
+            for row in Self.rows(japanese, "SELECT id, senses, common FROM entries WHERE senses LIKE '%' || ?1 || '%' ORDER BY common DESC, id LIMIT 400", [query]) {
+                guard let id = row[0] as? Int, let json = row[1] as? String,
+                      let senses = try? JSONDecoder().decode([JapaneseSenseRow].self, from: Data(json.utf8)),
+                      let score = Self.meaningScore(query, in: senses.map(\.z)),
+                      let entry = japaneseEntry(id) else { continue }
+                // Common words first; within them JMdict's order.
+                japaneseFound.append((score, ((row[2] as? Int) == 1 ? 0 : 1_000_000) + id / 10, entry))
+            }
+        }
+        func best(_ list: [(score: Int, order: Int, entry: DictionaryEntry)]) -> [DictionaryEntry] {
+            Array(list.sorted { $0.score != $1.score ? $0.score < $1.score : $0.order < $1.order }.prefix(limit).map(\.entry))
+        }
+        return (best(englishFound), best(japaneseFound))
+    }
+
+    /// What the search field shows (2.2): the word as typed, its dictionary
+    /// form and words that start with it; for Chinese characters also the
+    /// English and Japanese words that mean it.
+    func searchAll(_ query: String) -> DictionarySearchResults {
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !term.isEmpty else { return DictionarySearchResults() }
+        var direct = lookup(term)
+        for entry in search(term, limit: 40) where !direct.contains(where: { $0.id == entry.id }) { direct.append(entry) }
+        guard Self.isHanOnly(term) else { return DictionarySearchResults(direct: direct) }
+        let meaning = reverse(term)
+        // A Japanese word written the same way is already in the first part.
+        let japanese = meaning.japanese.filter { entry in !direct.contains { $0.id == entry.id } }
+        return DictionarySearchResults(direct: direct, english: meaning.english, japanese: japanese)
+    }
+
+    /// 0 when one of the meanings is the query itself, 1 when one starts with
+    /// it, 2 when it only appears inside; nil when no meaning has it.
+    static func meaningScore(_ query: String, in meanings: [String]) -> Int? {
+        var best: Int?
+        for meaning in meanings {
+            // "苹果, 家伙" and "（植物）苹果；苹果树": the items, without notes in brackets.
+            let plain = meaning.replacingOccurrences(of: #"[（(][^）)]*[）)]"#, with: "", options: .regularExpression)
+            for item in plain.components(separatedBy: CharacterSet(charactersIn: ",，;；、/")) {
+                let value = item.trimmingCharacters(in: .whitespaces)
+                guard value.contains(query) else { continue }
+                let score = value == query ? 0 : (value.hasPrefix(query) ? 1 : 2)
+                best = min(best ?? score, score)
+            }
+        }
+        return best
     }
 
     // MARK: Scripts
 
     /// Kana or kanji anywhere: a Japanese lookup. Chinese typed into the
     /// search field finds Japanese words written with the same characters.
+    /// Chinese characters only, no kana: Chinese, or a Japanese word written in kanji.
+    static func isHanOnly(_ text: String) -> Bool {
+        var han = false
+        for scalar in text.unicodeScalars {
+            if (0x4E00...0x9FFF).contains(scalar.value) || (0x3400...0x4DBF).contains(scalar.value) { han = true; continue }
+            if CharacterSet.whitespaces.contains(scalar) { continue }
+            return false
+        }
+        return han
+    }
+
     static func isJapaneseOrKanji(_ text: String) -> Bool {
         text.unicodeScalars.contains { (0x3041...0x30FF).contains($0.value) || (0x4E00...0x9FFF).contains($0.value)
             || (0x3400...0x4DBF).contains($0.value) || $0.value == 0x3005 }

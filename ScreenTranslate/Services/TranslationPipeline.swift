@@ -154,35 +154,81 @@ struct TranslationPipeline {
             result.requestSeconds = Date().timeIntervalSince(requestStarted)
             return result
         }
-        let read = try await readScreenshot(data, settings: settings, key: key, direction: direction)
+        let read = try await readScreenshot(data, settings: settings, key: nil, direction: direction)
         let recognitionSeconds = Date().timeIntervalSince(started)
-        var result = try await recognizedText(read.result, settings: settings, key: key, proofread: read.proofread, onPartial: onPartial)
+        var result = try await translateRead(data, recognized: read.result, settings: settings, key: key, onPartial: onPartial)
         result.recognitionSeconds = recognitionSeconds
         result.elapsed = Date().timeIntervalSince(started)
         return result
     }
 
     /// The AI part reads a screenshot one way, in the app and from 操作按钮:
-    /// with the second look at numbers, amounts and dates, the language check,
-    /// and 看图校对 when the reading is poor and a key is given. The layout is
-    /// chosen afterwards from what was read.
+    /// with the second look at numbers, amounts and dates and the language
+    /// check. The layout is chosen afterwards from what was read. Since 2.2
+    /// 看图校对 is not done here: `translateRead` runs it beside the
+    /// translation instead of before it. `key` is kept for older callers.
     func readScreenshot(_ data: Data, settings: AppSettings, key: String?, direction: OCRTextDirection = .automatic,
                         cleanScreenText: Bool? = nil) async throws -> (result: OCRResult, proofread: Int?) {
         var reading = settings; reading.mode = .professional
-        var recognized = try await recognize(data, settings: reading, direction: direction, cleanScreenText: cleanScreenText)
+        let recognized = try await recognize(data, settings: reading, direction: direction, cleanScreenText: cleanScreenText)
         try await probeLanguage(data, recognized: recognized, settings: settings)
-        var proofread: Int?
-        if let key, settings.visualProofread, recognized.lowConfidence,
-           let checked = try await proofreadOCR(data, recognized: recognized, settings: settings, key: key) {
-            recognized = checked.result; proofread = checked.fixes
+        return (recognized, nil)
+    }
+
+    /// Translates what was read. When the reading is unsure, 看图校对 looks
+    /// at the picture at the same time (2.2; before, the translation waited
+    /// for it). Streamed text is held back until the check is in. Without
+    /// fixes the translation already under way is kept; with fixes it is
+    /// dropped and the corrected text is translated, which is no slower than
+    /// checking first.
+    func translateRead(_ data: Data, recognized: OCRResult, settings: AppSettings, key: String, forceRefresh: Bool = false,
+                       onPartial: APIClient.PartialHandler? = nil) async throws -> TranslationResult {
+        try await translateReading(data, recognized: recognized, settings: settings, key: key,
+                                   forceRefresh: forceRefresh, onPartial: onPartial).result
+    }
+
+    /// `translateRead`, with the reading that was translated (corrected when 看图校对 fixed it).
+    func translateReading(_ data: Data, recognized: OCRResult, settings: AppSettings, key: String, forceRefresh: Bool = false,
+                          onPartial: APIClient.PartialHandler? = nil) async throws -> (result: TranslationResult, reading: OCRResult) {
+        guard settings.visualProofread, recognized.lowConfidence, OCRProofreading.canCheck(recognized.lines.map(\.text)) else {
+            return (try await recognizedText(recognized, settings: settings, key: key, forceRefresh: forceRefresh, onPartial: onPartial), recognized)
         }
-        return (recognized, proofread)
+        let started = Date()
+        let gate = PartialGate(onPartial)
+        let first = Task {
+            try await recognizedText(recognized, settings: settings, key: key, forceRefresh: forceRefresh,
+                                     onPartial: onPartial == nil ? nil : gate.handler)
+        }
+        return try await withTaskCancellationHandler {
+            let checked = try await proofreadOCR(data, recognized: recognized, settings: settings, key: key)
+            let seconds = Date().timeIntervalSince(started)
+            if let checked, checked.fixes > 0 {
+                first.cancel()
+                gate.discard()
+                var result = try await recognizedText(checked.result, settings: settings, key: key, forceRefresh: forceRefresh,
+                                                      proofread: checked.fixes, onPartial: onPartial)
+                result.proofreadSeconds = seconds
+                result.proofreadText = checked.result.text
+                return (result, checked.result)
+            }
+            gate.open()
+            var result = try await first.value
+            // A check that failed is no check: the result still says some text needs a look.
+            result.proofreadSeconds = checked == nil ? nil : seconds
+            return (result, recognized)
+        } onCancel: { first.cancel() }
     }
 
     /// A screenshot the enabled languages could not read well gets a second
     /// look with every language Vision knows. When that finds a language that
     /// is off or not supported, 读屏 says so instead of translating garbage.
-    func probeLanguage(_ data: Data, recognized: OCRResult, settings: AppSettings) async throws {
+    /// `light` (快速, 2.2) looks again only when almost nothing was read: the
+    /// second reading of the whole picture was a large part of 快速's time.
+    func probeLanguage(_ data: Data, recognized: OCRResult, settings: AppSettings, light: Bool = false) async throws {
+        if light {
+            let letters = recognized.text.unicodeScalars.filter { CharacterSet.letters.contains($0) }.count
+            guard letters < 4 else { return }
+        }
         guard settings.source == .automatic, settings.mode != .visual,
               LanguageIdentification.shouldProbe(recognized.text, lowConfidence: recognized.lowConfidence,
                                                  enabled: settings.enabledLanguages) else { return }
@@ -264,6 +310,39 @@ struct TranslationPipeline {
         if recognized.rawText != recognized.text { result.rawOCR = recognized.rawText }
         return result
     }
+}
+
+/// Holds streamed text back while 看图校对 decides whether this translation
+/// is the one to keep.
+final class PartialGate: @unchecked Sendable {
+    private enum State { case holding(String?), open, discarded }
+    private let lock = NSLock()
+    private var state = State.holding(nil)
+    private let forward: APIClient.PartialHandler?
+
+    init(_ forward: APIClient.PartialHandler?) { self.forward = forward }
+
+    var handler: APIClient.PartialHandler { { [self] text in receive(text) } }
+
+    private func receive(_ text: String) {
+        lock.lock()
+        switch state {
+        case .holding: state = .holding(text); lock.unlock()
+        case .open: lock.unlock(); forward?(text)
+        case .discarded: lock.unlock()
+        }
+    }
+
+    /// Passes on what was held, and everything after.
+    func open() {
+        lock.lock()
+        guard case .holding(let held) = state else { lock.unlock(); return }
+        state = .open
+        lock.unlock()
+        if let held { forward?(held) }
+    }
+
+    func discard() { lock.lock(); state = .discarded; lock.unlock() }
 }
 
 private extension Array where Element == String {

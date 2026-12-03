@@ -17,6 +17,15 @@ final class ImageModuleModel: ObservableObject {
     @Published private(set) var notice: String?
     @Published private(set) var enableSuggestion: TargetLanguage?
     @Published var systemRequest: SystemTranslationRequest?
+    /// 2.2: while the AI model works, the system translation puts a first
+    /// translation on the picture when its languages are already on the
+    /// phone; the AI translation replaces it. Shown, never recorded.
+    @Published private(set) var provisional = false
+    @Published var provisionalConfiguration: TranslationSession.Configuration?
+    /// Says for a moment that the AI translation has replaced the first one.
+    @Published private(set) var upgraded = false
+    private var provisionalJob: (id: UUID, text: String, blocks: [ReadingBlock], settings: AppSettings, note: String?)?
+    private var provisionalSeconds: TimeInterval?
     private var job: Task<Void, Never>?
     private var jobID = UUID()
     private var started = Date()
@@ -51,6 +60,8 @@ final class ImageModuleModel: ObservableObject {
 
     func cancel() {
         job?.cancel(); jobID = UUID(); stage = .idle; systemRequest = nil
+        provisionalJob = nil; provisionalConfiguration = nil
+        if provisional { result = nil; provisional = false }
     }
 
     func translate(force: Bool = false) {
@@ -78,6 +89,7 @@ final class ImageModuleModel: ObservableObject {
                 recognition = Date().timeIntervalSince(started)
                 stage = .translating
                 if useAI, let key {
+                    startProvisional(recognized, settings: snapshot, id: id)
                     do {
                         var value = try await pipeline.recognizedText(recognized, settings: snapshot, key: key, forceRefresh: force)
                         try Task.checkCancellation()
@@ -88,7 +100,17 @@ final class ImageModuleModel: ObservableObject {
                         return
                     } catch is CancellationError { throw CancellationError() }
                     catch let failure as TranslationError where failure.stopsImageTranslation { throw failure }
-                    catch { notice = "AI 翻译没有完成，已改用系统翻译。原因：\(error.localizedDescription)" }
+                    catch {
+                        notice = "AI 翻译没有完成，已改用系统翻译。原因：\(error.localizedDescription)"
+                        // The first translation is already on the picture: keep it.
+                        if provisional, var value = result, id == jobID {
+                            provisionalJob = nil; provisionalConfiguration = nil
+                            value.elapsed = Date().timeIntervalSince(started)
+                            provisional = false
+                            finish(value); return
+                        }
+                        provisionalJob = nil; provisionalConfiguration = nil
+                    }
                 } else if settings.imageEngine == .ai {
                     notice = "还没有设置 AI 大模型，这次用系统翻译。"
                 }
@@ -124,6 +146,69 @@ final class ImageModuleModel: ObservableObject {
         }
     }
 
+    private func startProvisional(_ recognized: OCRResult, settings: AppSettings, id: UUID) {
+        guard !recognized.blocks.isEmpty else { return }
+        let resolution = settings.resolvingTarget(for: recognized.text, origin: .external)
+        provisionalJob = (id, recognized.text, recognized.blocks, resolution.settings, resolution.note)
+        #if DEBUG
+        if DebugFixtures.enabled {
+            // The simulator has no system translation; tests stand in for it.
+            if ProcessInfo.processInfo.arguments.contains("--fixture-provisional") {
+                let blocks = recognized.blocks.map { block -> ReadingBlock in
+                    var value = block; value.original = block.text
+                    value.text = DebugFixtures.quickTranslation(block.text, target: resolution.settings.target); return value
+                }
+                applyProvisional(SystemTranslationOutput(text: blocks.map(\.text).joined(separator: "\n\n"), preparationSeconds: 0,
+                                                         translationSeconds: 0.1, blocks: blocks), for: id)
+            }
+            return
+        }
+        #endif
+        #if !targetEnvironment(simulator)
+        let source = resolution.settings.source.targetLanguage ?? LanguageIdentification.quickSource(recognized.text, enabled: resolution.settings.enabledLanguages)
+        provisionalConfiguration = .init(source: source.map { Locale.Language(identifier: $0.languageCode) },
+                                         target: Locale.Language(identifier: resolution.settings.target.languageCode))
+        #endif
+    }
+
+    /// Runs in the page's `.translationTask`: only with languages already on
+    /// the phone, so iOS never asks anything while the AI model works.
+    func runProvisional(_ session: TranslationSession) async {
+        guard let job = provisionalJob, job.id == jobID, result == nil else { return }
+        let started = ProcessInfo.processInfo.systemUptime
+        do {
+            let availability = LanguageAvailability()
+            let target = Locale.Language(identifier: job.settings.target.languageCode)
+            let source = job.settings.source.targetLanguage ?? LanguageIdentification.quickSource(job.text, enabled: job.settings.enabledLanguages)
+            guard let source, source != job.settings.target,
+                  await availability.status(from: Locale.Language(identifier: source.languageCode), to: target) == .installed else { return }
+            let plan = LocalImageTranslationPlan(job.blocks)
+            var responses: [Int: String] = [:]
+            for try await response in session.translate(batch: plan.requests.map {
+                TranslationSession.Request(sourceText: $0.text, clientIdentifier: String($0.index)) }) {
+                guard let raw = response.clientIdentifier, let index = Int(raw) else { continue }
+                responses[index] = response.targetText
+            }
+            let blocks = try plan.restored(responses)
+            applyProvisional(SystemTranslationOutput(text: blocks.map(\.text).joined(separator: "\n\n"), preparationSeconds: 0,
+                translationSeconds: ProcessInfo.processInfo.systemUptime - started, blocks: blocks), for: job.id)
+        } catch {}
+    }
+
+    /// Shows the system translation until the AI one arrives.
+    func applyProvisional(_ output: SystemTranslationOutput, for id: UUID) {
+        guard let job = provisionalJob, job.id == id, id == jobID, stage == .translating, result == nil else { return }
+        var value = TranslationResult(original: job.text, translated: TranslationFormatting.normalized(output.text),
+            sourceLanguages: LanguageDetector.describe(job.text), target: job.settings.target.title, engine: "系统翻译",
+            elapsed: Date().timeIntervalSince(started), warning: nil)
+        value.blocks = output.blocks; value.mode = .quick; value.imageMode = .text; value.module = .image
+        value.recognitionSeconds = recognition; value.requestSeconds = output.translationSeconds
+        value.targetNote = job.note
+        provisionalSeconds = Date().timeIntervalSince(started)
+        provisional = true
+        result = value
+    }
+
     func completeSystem(_ id: UUID, outcome: Result<SystemTranslationOutput, Error>) {
         guard let request = systemRequest, id == jobID, id == request.id else { return }
         systemRequest = nil
@@ -146,6 +231,21 @@ final class ImageModuleModel: ObservableObject {
     private func finish(_ value: TranslationResult) {
         var value = value
         value.module = .image
+        upgraded = provisional && value.engine != "系统翻译"
+        provisional = false; provisionalJob = nil; provisionalConfiguration = nil
+        let run = SpeedLog.recentRun()
+        SpeedLog.add(SpeedRecord(route: run == nil ? "App · 识图" : "操作按钮 · 识图", stages: [
+            ("识字", value.recognitionSeconds), ("系统译文先出", upgraded ? provisionalSeconds : nil),
+            (value.engine == "系统翻译" ? "系统翻译" : "AI 翻译", value.requestSeconds)],
+            total: Date().timeIntervalSince(run?.start ?? started)))
+        if run != nil { SpeedLog.endRun() }
+        provisionalSeconds = nil
+        if upgraded {
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(3))
+                self?.upgraded = false
+            }
+        }
         do { try store.record(value) }
         catch { value.warning = [value.warning, "译文已生成，但翻译记录保存失败。"].compactMap { $0 }.joined(separator: "\n") }
         result = value; stage = .idle
@@ -228,6 +328,7 @@ struct ImageModulePage: View {
                         .disabled(model.result == nil).accessibilityIdentifier("imageModuleOriginalToggle")
                 }
             }
+            .translationTask(model.provisionalConfiguration) { session in await model.runProvisional(session) }
             .sheet(item: $model.systemRequest) { request in
                 SystemTranslationView(request: request, completed: { model.completeSystem($0, outcome: $1) }, cancel: model.cancel)
                     .presentationDragIndicator(.visible).presentationCornerRadius(28)
@@ -267,7 +368,8 @@ struct ImageModulePage: View {
             if model.busy {
                 HStack(spacing: 10) {
                     ProgressView()
-                    Text(model.stage == .reading ? "正在识别文字" : "正在翻译").font(.subheadline)
+                    Text(model.stage == .reading ? "正在识别文字" : (model.provisional ? "先显示系统译文，AI 译文稍后替换" : "正在翻译"))
+                        .font(.subheadline).contentTransition(.opacity)
                     Spacer()
                     Button("取消") { model.cancel() }.accessibilityIdentifier("cancelImageModule")
                 }.accessibilityIdentifier("imageModuleProgress")
@@ -285,6 +387,13 @@ struct ImageModulePage: View {
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
+            if model.upgraded {
+                Label { Text("已换成 AI 译文").foregroundStyle(.secondary) } icon: {
+                    Image(systemName: "sparkles").foregroundStyle(theme.accent)
+                }.font(.caption)
+                    .frame(maxWidth: .infinity, alignment: .leading).transition(.opacity)
+                    .accessibilityIdentifier("imageModuleUpgraded")
+            }
             if let notice = model.notice {
                 Label(notice, systemImage: "info.circle").font(.caption).foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading).accessibilityIdentifier("imageModuleNotice")
@@ -293,7 +402,7 @@ struct ImageModulePage: View {
                 Label(warning, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
-            if model.result != nil {
+            if model.result != nil && !model.provisional {
                 HStack(spacing: 0) {
                     barButton("阅读", image: "text.alignleft", id: "imageModuleRead") { showReader = true }
                     barButton("查词", image: "character.book.closed", id: "imageModuleLookUp") { lookingUp = true }
@@ -305,12 +414,15 @@ struct ImageModulePage: View {
                 Text("双指缩放 · 点按译文核对").font(.caption2).foregroundStyle(.tertiary)
             }
         }.padding(.horizontal, 16).padding(.vertical, 10).background(.bar)
+            .animation(.smooth(duration: 0.3), value: model.busy)
+            .animation(.smooth(duration: 0.3), value: model.upgraded)
     }
 
     private func barButton(_ title: String, image: String, id: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             VStack(spacing: 3) {
-                Image(systemName: image).font(.system(size: 18))
+                // One icon height, so the four titles share a baseline.
+                Image(systemName: image).font(.system(size: 18)).frame(height: 24)
                 Text(title).font(.caption2)
             }.frame(maxWidth: .infinity, minHeight: 44)
         }.buttonStyle(.plain).foregroundStyle(theme.accent).accessibilityIdentifier(id)

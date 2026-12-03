@@ -84,6 +84,21 @@ enum DebugFixtures {
                     sourceLanguages: "英语", target: "中文", engine: "UI fixture", elapsed: 0.2, mode: .quick))
             }
         }
+        // 速度记录 lives beside the test settings, never in the real defaults.
+        SpeedLog.defaults = defaults
+        if ProcessInfo.processInfo.arguments.contains("--fixture-speedlog") {
+            let now = Date()
+            let samples: [(String, [(String, Double?)], Double, Double)] = [
+                ("操作按钮 · 快速", [("识字", 0.42), ("系统翻译", 0.61)], 1.08, 40),
+                ("App · AI", [("识字", 0.55), ("首字", 0.9), ("AI 翻译", 2.7)], 3.31, 300),
+                ("操作按钮 · 快速", [("识字", 0.38), ("系统翻译", 0.57)], 0.98, 900),
+                ("App · 识图", [("识字", 0.6), ("系统翻译（先显示）", 0.7), ("AI 翻译", 3.4)], 4.1, 3_600),
+                ("操作按钮 · AI", [("识字", 0.5), ("AI 翻译", 3.9)], 4.5, 7_200)
+            ]
+            for sample in samples.reversed() {
+                SpeedLog.add(SpeedRecord(route: sample.0, stages: sample.1, total: sample.2, date: now.addingTimeInterval(-sample.3)))
+            }
+        }
         return store
     }
 
@@ -214,6 +229,7 @@ private final class FixtureRequestCount: @unchecked Sendable {
 
 private final class DebugFixtureURLProtocol: URLProtocol, @unchecked Sendable {
     private static let requests = FixtureRequestCount()
+    private static let dictionaryRequests = FixtureRequestCount()
     private var delivery: DispatchWorkItem?
     override class func canInit(with request: URLRequest) -> Bool { request.url?.host == "fixture.invalid" }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
@@ -234,11 +250,19 @@ private final class DebugFixtureURLProtocol: URLProtocol, @unchecked Sendable {
             if prompt.contains("VISION MODE:"), ProcessInfo.processInfo.arguments.contains("--fixture-japanese") {
                 translated = "文字大意\n午餐菜单，套餐含税价1,100日元。\n• 咖啡：450日元（含税）\n• 红茶：400日元（含税）\n\n数量1。仅限会员使用，优惠券不可叠加。如需去除其中任一种配料，将不加酱汁。\n\n画面大意\n餐饮下单页面，可选择饮料和数量，然后加入购物车。"
             }
+            // 词典 (2.2): the first answer cut to a lone "•", as 2.1 once kept,
+            // or every answer failing, for the retry and its message.
+            if prompt.contains("concise learner's dictionary") {
+                let number = Self.dictionaryRequests.next()
+                if ProcessInfo.processInfo.arguments.contains("--fixture-dictionary-dot"), number == 1 { translated = "•" }
+                if ProcessInfo.processInfo.arguments.contains("--fixture-dictionary-fail") { status = 503 }
+            }
             if prompt.contains(DictionaryAILookup.marker) {
                 let input = (body?["input"] as? String)
                     ?? ((body?["messages"] as? [[String: Any]])?.last?["content"] as? String ?? "")
                 let word = input.replacingOccurrences(of: "Word: ", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
                 translated = word.contains("zzz") ? "NONE: 这不像是一个词。"
+                    : word == "recieve" ? "NONE: 拼写错误，正确拼写应为 receive（收到）。"
                     : DictionaryStore.isJapaneseOrKanji(word)
                     ? "WORD: \(word)\nLANGUAGE: Japanese\nREADING: ぐぐる\nNOTE:\nSENSE: 五段动词 | 用谷歌搜索；上网查\nSENSE: 名词 | 测试用的第二个释义"
                     : "WORD: \(word)\nLANGUAGE: English\nREADING: rɪz\nNOTE:\nSENSE: n. | 魅力；撩人的本事（俚语）"

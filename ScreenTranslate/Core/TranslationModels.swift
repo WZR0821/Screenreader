@@ -243,10 +243,42 @@ enum AppModule: String, Codable, CaseIterable, Identifiable, Sendable {
     }
     var detail: String {
         switch self {
-        case .quick: return "系统翻译 · 在本机 · 边输边出"
-        case .ai: return "大模型翻译 · 更准确，保留段落与表格"
-        case .image: return "译文直接盖在原图上 · 拍照、选图或粘贴"
+        case .quick: return "系统翻译 · 在本机 · 最快"
+        case .ai: return "大模型翻译 · 最准确，保留段落与表格"
+        case .image: return "译文盖在原图上 · 看得最清楚"
         }
+    }
+}
+
+extension AppSettings {
+    /// The part the translation page opens on: the one last chosen, or
+    /// before any choice the 2.0 默认模块.
+    func openingModule(hasAIKey: Bool) -> AppModule {
+        lastModule ?? defaultModule.resolved(hasAIKey: hasAIKey)
+    }
+
+    /// The settings a 词典 request uses (2.2): the model chosen under
+    /// 设置 › 词典 when the provider in use still keeps it, otherwise the
+    /// translation model.
+    var forDictionary: AppSettings {
+        let id = dictionaryModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !id.isEmpty, id != configuration.model,
+              savedModels(for: activeID).contains(where: { $0.id == id }) else { return self }
+        var copy = self
+        var configuration = copy.configuration
+        configuration.select(id, provider: AIProvider.kind(of: activeID))
+        copy.configuration = configuration
+        return copy
+    }
+
+    /// What the 读屏 shortcut does: the part chosen in the app. AI without a
+    /// model and key cannot run, so it falls back to 快速 and says so.
+    func actionModule(hasAIKey: Bool) -> (module: AppModule, note: String?) {
+        let chosen = openingModule(hasAIKey: hasAIKey)
+        if chosen == .ai && !hasAIKey {
+            return (.quick, "还没有设置 AI 大模型，这次用快速（系统翻译）。可以在读屏的“设置 › AI 大模型”填好。")
+        }
+        return (chosen, nil)
     }
 }
 
@@ -334,7 +366,7 @@ extension AIProvider {
     var reasoningNote: String {
         switch self {
         case .openAI: return "自动：简洁排版对已知模型降低推理。不支持推理的模型（如 GPT-4.1 Mini）请保持自动。"
-        case .deepSeek: return "自动：简洁排版关闭思考，精细排版和看图讲解用低强度。"
+        case .deepSeek: return "自动：翻译时关闭思考（简洁和精细都是，更快），看图讲解用低强度。"
         case .gemini: return "自动：简洁排版对 Flash 系列用最低档（2.5 Flash 关闭思考）。Gemini 3 等无法完全关闭思考的模型，“关闭”会用最低档。"
         case .claude: return "自动：简洁排版对 5 系列用低强度；精细排版和看图讲解不发送思考参数（默认自适应思考）。Opus 5.5 无法关闭思考，“关闭”会改用最低强度。"
         case .qwen: return "通义千问的思考模式需要流式输出，这里只提供关闭。"
@@ -498,8 +530,15 @@ struct AppSettings: Codable, Equatable {
     /// Since 2.0: the 读屏全文 window also shows the translation on the
     /// screenshot. Off by default. In the app 识图 has its own page.
     var imageOverlay: Bool = false
-    /// Which part the translation page opens on.
+    /// Which part the translation page opened on before 2.2. Since 2.2 the
+    /// page remembers the part last chosen (`lastModule`); this only decides
+    /// the first opening.
     var defaultModule: DefaultModule = .automatic
+    /// 2.2: the part last chosen on the translation page. The app opens on it
+    /// and the 读屏 shortcut (操作按钮) follows it.
+    var lastModule: AppModule? = nil
+    /// 2.2: the model the dictionary's AI uses; empty follows the translation's model.
+    var dictionaryModel: String = ""
     /// How the AI part lays out its translation.
     var aiLayout: AILayoutPreference = .automatic
     /// What 识图 translates with. Without a usable AI model it falls back to 系统翻译.
@@ -554,6 +593,7 @@ struct AppSettings: Codable, Equatable {
         case activeProvider, providerList = "providers"
         case languagePriority, smartTarget
         case defaultModule, aiLayout, imageEngine, visualProofread, enabledLanguages, sourceLanguage
+        case lastModule, dictionaryModel
     }
 
     init(from decoder: Decoder) throws {
@@ -609,6 +649,8 @@ struct AppSettings: Codable, Equatable {
         enabledLanguages = savedLanguages?.compactMap(TargetLanguage.init(rawValue:)) ?? TargetLanguage.defaultEnabled
         imageEngine = (try values.decodeIfPresent(String.self, forKey: .imageEngine)).flatMap(ImageEngine.init(rawValue:)) ?? .ai
         visualProofread = try values.decodeIfPresent(Bool.self, forKey: .visualProofread) ?? true
+        lastModule = (try values.decodeIfPresent(String.self, forKey: .lastModule)).flatMap(AppModule.init(rawValue:))
+        dictionaryModel = try values.decodeIfPresent(String.self, forKey: .dictionaryModel) ?? ""
         if let saved = try values.decodeIfPresent(String.self, forKey: .defaultModule) {
             defaultModule = DefaultModule(rawValue: saved) ?? .automatic
             aiLayout = (try values.decodeIfPresent(String.self, forKey: .aiLayout)).flatMap(AILayoutPreference.init(rawValue:)) ?? .automatic
@@ -642,6 +684,8 @@ struct AppSettings: Codable, Equatable {
         try values.encode(target, forKey: .target)
         try values.encode(defaultModule, forKey: .defaultModule); try values.encode(aiLayout, forKey: .aiLayout)
         try values.encode(imageEngine, forKey: .imageEngine); try values.encode(visualProofread, forKey: .visualProofread)
+        try values.encodeIfPresent(lastModule?.rawValue, forKey: .lastModule)
+        if !dictionaryModel.isEmpty { try values.encode(dictionaryModel, forKey: .dictionaryModel) }
         try values.encode(enabledLanguages.map(\.rawValue), forKey: .enabledLanguages)
         try values.encode(tone, forKey: .tone); try values.encode(glossary, forKey: .glossary)
         try values.encode(customPrompt, forKey: .customPrompt); try values.encode(saveRecentResult, forKey: .saveRecentResult)
@@ -777,6 +821,10 @@ struct TranslationResult: Codable, Equatable, Identifiable {
     var targetNote: String? = nil
     /// The part of the translation page that made it; nil before 2.0.
     var module: AppModule? = nil
+    /// 2.2: how long 看图校对 took (it runs beside the translation).
+    var proofreadSeconds: TimeInterval? = nil
+    /// 2.2: the reading 看图校对 corrected, when the translation used it.
+    var proofreadText: String? = nil
 }
 
 extension TranslationResult {

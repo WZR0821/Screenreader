@@ -151,6 +151,7 @@ final class QuickTranslator: ObservableObject {
         guard let result, recordedID != result.id, status == .done else { return }
         recordedID = result.id
         try? store.record(result)
+        SpeedLog.add(SpeedRecord(route: "App · 快速", stages: [("系统翻译", result.requestSeconds)], total: result.elapsed))
     }
 }
 

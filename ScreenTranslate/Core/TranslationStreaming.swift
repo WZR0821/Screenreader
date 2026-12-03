@@ -10,6 +10,14 @@ struct TranslationStreamAccumulator {
     private var incomplete = false
     private var refused = false
     private var failed = false
+    /// The provider said the reply is over ([DONE], a finish reason, a stop
+    /// event). A stream that just stops without it was cut off: before 2.2
+    /// whatever had arrived (sometimes a lone "•") passed as the whole reply.
+    private(set) var ended = false
+    /// The chunks carry "finish_reason" (null until the last), as OpenAI and
+    /// DeepSeek send it: such a stream must end with one. A compatible
+    /// server that never sends the field is taken at its word when it closes.
+    private var announcesEnd = false
 
     init(style: APIStyle) { self.style = style }
 
@@ -22,7 +30,8 @@ struct TranslationStreamAccumulator {
         let line = raw.trimmingCharacters(in: CharacterSet(charactersIn: "\r"))
         guard line.hasPrefix("data:") else { return false }
         let payload = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
-        guard !payload.isEmpty, payload != "[DONE]" else { return false }
+        if payload == "[DONE]" { ended = true; return false }
+        guard !payload.isEmpty else { return false }
         guard let event = try? JSONSerialization.jsonObject(with: Data(payload.utf8)) as? [String: Any] else { return false }
         if event["error"] != nil || event["type"] as? String == "error" {
             let detail = ProviderErrorMessage.extract(Data(payload.utf8), secrets: secrets) ?? "未知错误"
@@ -37,12 +46,15 @@ struct TranslationStreamAccumulator {
                    let value = delta["text"] as? String { text += value }
             case "message_delta":
                 let reason = (event["delta"] as? [String: Any])?["stop_reason"] as? String
+                if reason != nil { ended = true }
                 if reason == "max_tokens" { incomplete = true }
                 if reason == "refusal" { refused = true }
+            case "message_stop": ended = true
             default: break
             }
         case .chatCompletions:
             guard let choice = (event["choices"] as? [[String: Any]])?.first else { break }
+            if choice.keys.contains("finish_reason") { announcesEnd = true }
             if let delta = choice["delta"] as? [String: Any] {
                 // Reasoning deltas (e.g. reasoning_content) are never shown.
                 if let value = delta["content"] as? String { text += value }
@@ -50,19 +62,23 @@ struct TranslationStreamAccumulator {
                     text += parts.compactMap { $0["text"] as? String }.joined()
                 }
             }
-            if choice["finish_reason"] as? String == "length" { incomplete = true }
+            if let reason = choice["finish_reason"] as? String {
+                ended = true
+                if reason == "length" { incomplete = true }
+            }
         case .responses:
             switch event["type"] as? String {
             case "response.output_text.delta":
                 if let value = event["delta"] as? String { text += value }
-            case "response.incomplete": incomplete = true
+            case "response.completed", "response.done": ended = true
+            case "response.incomplete": incomplete = true; ended = true
             case "response.failed":
                 if let error = (event["response"] as? [String: Any])?["error"] as? [String: Any],
                    let message = error["message"] as? String,
                    let detail = ProviderErrorMessage.sanitized(message, secrets: secrets) {
                     throw TranslationError.streamFailure(detail)
                 }
-                failed = true
+                failed = true; ended = true
             default: break
             }
         }
@@ -74,7 +90,32 @@ struct TranslationStreamAccumulator {
         if refused || failed { throw TranslationError.emptyResponse }
         let clean = TranslationFormatting.normalized(text)
         guard !clean.isEmpty else { throw TranslationError.emptyResponse }
+        // The connection closed before the provider finished.
+        guard ended || (style == .chatCompletions && !announcesEnd) else { throw TranslationError.incompleteTranslation }
         return TranslationOutput(text: clean, warning: nil)
+    }
+}
+
+/// Splits a byte stream into lines at "\n" only. `URLSession.AsyncBytes.lines`
+/// also breaks at U+2028, U+2029 and U+0085, which a provider may send raw
+/// inside a JSON string; the halves then failed to parse and that text was lost.
+struct ServerEventLineSplitter {
+    private var buffer: [UInt8] = []
+
+    /// The finished line, without its terminator, when `byte` ends one.
+    mutating func push(_ byte: UInt8) -> String? {
+        guard byte == 0x0A else { buffer.append(byte); return nil }
+        return take()
+    }
+
+    /// What is left when the stream ends.
+    mutating func flush() -> String? { buffer.isEmpty ? nil : take() }
+
+    private mutating func take() -> String {
+        if buffer.last == 0x0D { buffer.removeLast() }
+        let line = String(decoding: buffer, as: UTF8.self)
+        buffer.removeAll(keepingCapacity: true)
+        return line
     }
 }
 

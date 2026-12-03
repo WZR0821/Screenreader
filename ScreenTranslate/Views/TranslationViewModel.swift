@@ -4,6 +4,20 @@ import PhotosUI
 import SwiftUI
 import ImageIO
 
+/// When a streamed reply's first words arrived, for 速度记录.
+final class FirstTokenClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var started: TimeInterval?
+    private var first: TimeInterval?
+    func start() { lock.lock(); started = ProcessInfo.processInfo.systemUptime; first = nil; lock.unlock() }
+    func mark() { lock.lock(); if first == nil { first = ProcessInfo.processInfo.systemUptime }; lock.unlock() }
+    var firstTokenSeconds: TimeInterval? {
+        lock.lock(); defer { lock.unlock() }
+        guard let started, let first, first >= started else { return nil }
+        return first - started
+    }
+}
+
 @MainActor
 final class TranslationViewModel: ObservableObject {
     enum Phase: Equatable {
@@ -174,7 +188,9 @@ final class TranslationViewModel: ObservableObject {
         let visual = image != nil && snapshot.0.imageMode == .visual
         begin(visual ? .preparing : (input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? .recognizing : .translating), retainingResult: true)
         let id = jobID
+        let clock = FirstTokenClock()
         let partial: APIClient.PartialHandler = { text in
+            clock.mark()
             Task { @MainActor in
                 // Updates may arrive out of order; never let the preview shrink.
                 guard id == self.jobID, self.busy, text.count >= self.streamingText.count else { return }
@@ -195,7 +211,7 @@ final class TranslationViewModel: ObservableObject {
                 } else if input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, let image {
                     // Connect to the provider while OCR runs.
                     pipeline.warmUp(snapshot.0)
-                    let read = try await pipeline.readScreenshot(image, settings: snapshot.0, key: snapshot.1, direction: direction)
+                    let read = try await pipeline.readScreenshot(image, settings: snapshot.0, key: nil, direction: direction)
                     let recognized = read.result
                     let recognitionSeconds = Date().timeIntervalSince(started)
                     try Task.checkCancellation()
@@ -203,18 +219,26 @@ final class TranslationViewModel: ObservableObject {
                     text = recognized.text
                     recognizedOCR = recognized
                     textCameFromOCR = true
-                    ocrWarning = recognized.lowConfidence && read.proofread == nil ? "部分文字需要复核。" : nil
                     phase = .translating
-                    translated = try await pipeline.recognizedText(recognized, settings: snapshot.0, key: snapshot.1,
-                        forceRefresh: forceRefresh, proofread: read.proofread, onPartial: partial)
+                    clock.start()
+                    // 2.2: 看图校对 runs beside the translation, not before it.
+                    let done = try await pipeline.translateReading(image, recognized: recognized, settings: snapshot.0, key: snapshot.1,
+                        forceRefresh: forceRefresh, onPartial: partial)
+                    translated = done.result
+                    try Task.checkCancellation()
+                    guard id == jobID else { return }
+                    if done.reading.text != recognized.text { text = done.reading.text; recognizedOCR = done.reading }
+                    ocrWarning = done.reading.lowConfidence && translated.proofreadSeconds == nil ? "部分文字需要复核。" : nil
                     translated.recognitionSeconds = recognitionSeconds
                     translated.refinementSeconds = recognized.refinementSeconds
                 } else if let recognized = recognizedOCR, recognized.text == input {
+                    clock.start()
                     translated = try await pipeline.recognizedText(recognized, settings: snapshot.0, key: snapshot.1,
                         forceRefresh: forceRefresh, onPartial: partial)
                     // This run reused the on-screen OCR. Do not count earlier work again.
                     translated.recognitionSeconds = 0; translated.refinementSeconds = 0
                 } else {
+                    clock.start()
                     translated = try await pipeline.text(input, settings: snapshot.0, key: snapshot.1,
                         initialWarning: warning, readingBlocks: reviewedBlocks, forceRefresh: forceRefresh,
                         origin: image == nil ? .keyboard : .external, onPartial: partial)
@@ -223,6 +247,11 @@ final class TranslationViewModel: ObservableObject {
                 guard id == jobID else { return }
                 translated.elapsed = Date().timeIntervalSince(started)
                 translated.module = .ai
+                SpeedLog.add(SpeedRecord(route: visual ? "App · AI 看图" : "App · AI", stages: [
+                    ("识字", translated.recognitionSeconds),
+                    (translated.proofreadText == nil ? "看图校对（同时进行）" : "看图校对", translated.proofreadSeconds),
+                    ("AI 首字", clock.firstTokenSeconds),
+                    (translated.usedCache == true ? "读取缓存" : "AI 翻译", translated.requestSeconds)], total: translated.elapsed))
                 do { try store.record(translated) }
                 catch { translated.warning = [translated.warning, "译文已生成，但翻译记录保存失败。"].compactMap { $0 }.joined(separator: "\n") }
                 if snapshot.0.imageOverlay { lastOverlayAttempt = translated.id }

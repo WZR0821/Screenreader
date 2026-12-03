@@ -17,7 +17,7 @@ final class TranslationReviewIntegrationTests: XCTestCase {
             try? FileManager.default.removeItem(at: directory)
         }
         let store = SettingsStore(defaults: defaults, directory: directory, keychain: keychain)
-        var settings = AppSettings(); settings.provider = .custom; settings.mode = .professional
+        var settings = AppSettings(); settings.provider = .custom; settings.mode = .professional; settings.aiLayout = .detailed
         settings.target = .simplifiedChinese; settings.cacheTranslations = false
         settings.configuration.baseURL = "https://mock.test/v1"; settings.configuration.model = "review-fixture"
         try store.save(settings, keys: [AIProvider.custom.rawValue: "fixture-key"])

@@ -29,7 +29,8 @@ final class TranslationInteractionTests: XCTestCase {
     }
 
     private func waitForIdle(_ model: TranslationViewModel) async throws {
-        for _ in 0..<200 where model.busy { try await Task.sleep(for: .milliseconds(20)) }
+        // A low-confidence screenshot gets a second reading with every language (2.0).
+        for _ in 0..<1_500 where model.busy { try await Task.sleep(for: .milliseconds(20)) }
         XCTAssertFalse(model.busy)
     }
 
@@ -184,7 +185,8 @@ extension TranslationInteractionTests {
         let settings = store.settings
         let cacheKey = try OCRCache.key(data: data, source: settings.source,
             customWords: TextPreparation.recognitionWords(glossary: settings.glossary), cleanScreenText: clean,
-            mode: settings.mode, direction: .automatic)
+            // 2.0: the AI part reads every screenshot with the second look.
+            mode: .professional, direction: .automatic)
         await pipeline.ocrCache.insert(ocr, for: cacheKey, generation: await pipeline.ocrCache.generationToken())
         try model.acceptImage(data)
     }
@@ -204,6 +206,8 @@ extension TranslationInteractionTests {
     func testOverlayRetryActuallyRequestsGeometry() async throws {
         let (store, pipeline) = try context()
         let model = TranslationViewModel(store: store, pipeline: pipeline)
+        // This test is about the overlay retry; 看图校对 of the low-confidence reading is covered elsewhere.
+        try store.change { $0.visualProofread = false }
         try await seedReviewableOCR(model, store, pipeline, clean: store.settings.cleanScreenText)
         let counter = RequestCounter()
         StubURLProtocol.registry.set { request in

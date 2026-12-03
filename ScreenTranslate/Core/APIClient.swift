@@ -470,16 +470,29 @@ struct APIClient {
         let scalars = text.unicodeScalars
         let han = scalars.filter { (0x3400...0x9FFF).contains($0.value) }.count
         let kana = scalars.filter { (0x3040...0x30FF).contains($0.value) }.count
+        let latin = scalars.filter { (0x41...0x5A).contains($0.value) || (0x61...0x7A).contains($0.value) || (0xC0...0x24F).contains($0.value) }.count
         switch target {
-        case .english:
+        case .english, .french, .german, .spanish:
             // Catch an observed failure: English section headings with whole Chinese
             // paragraphs. Keep short names, IDs and bilingual terminology valid.
             let cjk = han + kana
-            let latin = scalars.filter { (0x41...0x5A).contains($0.value) || (0x61...0x7A).contains($0.value) }.count
             let sentences = text.filter { "。！？".contains($0) }.count
             if cjk >= 80, Double(cjk) > Double(latin) * 1.5, sentences >= 2 {
                 throw TranslationError.unexpectedLanguage
             }
+        case .korean:
+            // Korean prose is written in Hangul; a long reply in kanji and kana is not Korean.
+            guard !fromImage else { return }
+            let hangul = scalars.filter { (0xAC00...0xD7AF).contains($0.value) }.count
+            if han + kana >= 80, Double(hangul) < Double(han + kana) * 0.2 { throw TranslationError.unexpectedLanguage }
+        case .russian:
+            guard !fromImage else { return }
+            let cyrillic = scalars.filter { (0x0400...0x04FF).contains($0.value) }.count
+            if han + kana >= 80, Double(cyrillic) < Double(han + kana) * 0.5 { throw TranslationError.unexpectedLanguage }
+            if latin >= 300, Double(cyrillic) < Double(latin) * 0.1 { throw TranslationError.unexpectedLanguage }
+        case .traditionalChinese:
+            guard !fromImage, kana >= 60 else { return }
+            if Double(kana) / Double(han + kana) >= 0.25 { throw TranslationError.unexpectedLanguage }
         case .japanese:
             // Japanese prose always carries kana. A long reply with almost none and
             // several simplified-only characters is Chinese, not Japanese.
@@ -504,6 +517,55 @@ struct APIClient {
         let models = Array(Set(items.compactMap { $0["id"] as? String })).sorted()
         guard !models.isEmpty else { throw TranslationError.emptyResponse }
         return models
+    }
+
+    /// A request that is not a translation: dictionary notes, or checking OCR
+    /// lines against a screenshot. The reply is plain text; it gets no layout
+    /// or language checks, and reasoning is kept low as for 简洁.
+    func ask(_ input: String, instructions: String, settings: AppSettings, apiKey: String,
+             timeout: TimeInterval = 30, imageJPEG: Data? = nil, onPartial: PartialHandler? = nil) async throws -> String {
+        try Task.checkCancellation()
+        var settings = settings
+        settings.mode = .quick
+        let config = settings.configuration
+        let model = config.model.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !model.isEmpty else { throw TranslationError.missingModel }
+        if imageJPEG != nil, Self.isTextOnly(model, provider: settings.provider) { throw TranslationError.visionUnsupported }
+        var request = try authorizedRequest(configuration: config, apiKey: apiKey, timeout: timeout)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        var body: [String: Any] = ["model": model, "stream": onPartial != nil]
+        let imageURL = imageJPEG.map { "data:image/jpeg;base64," + $0.base64EncodedString() }
+        switch config.style {
+        case .anthropicMessages:
+            body["system"] = instructions
+            body["max_tokens"] = 4096
+            var content: [[String: Any]] = []
+            if let imageJPEG {
+                content.append(["type": "image", "source": ["type": "base64", "media_type": "image/jpeg", "data": imageJPEG.base64EncodedString()]])
+            }
+            content.append(["type": "text", "text": input])
+            body["messages"] = [["role": "user", "content": content]]
+        case .responses:
+            body["instructions"] = instructions
+            if let imageURL {
+                body["input"] = [["role": "user", "content": [["type": "input_text", "text": input],
+                                                             ["type": "input_image", "image_url": imageURL, "detail": "high"]]]]
+            } else { body["input"] = input }
+            body["store"] = false
+        case .chatCompletions:
+            let user: Any = imageURL.map { [["type": "text", "text": input], ["type": "image_url", "image_url": ["url": $0, "detail": "high"]]] } ?? input
+            body["messages"] = [["role": "system", "content": instructions], ["role": "user", "content": user]]
+        }
+        Self.applyOutputLimits(to: &body, settings: settings, configuration: config, model: model)
+        Self.applyReasoning(to: &body, settings: settings, configuration: config, model: model)
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        let output: TranslationOutput
+        if let onPartial { output = try await performStreaming(request, style: config.style, preview: .plain, onPartial: onPartial) }
+        else { output = try Self.parseTranslation(try await perform(request), style: config.style) }
+        let text = output.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { throw TranslationError.emptyResponse }
+        return text
     }
 
     private func authorizedRequest(configuration: ProviderConfiguration, apiKey: String,

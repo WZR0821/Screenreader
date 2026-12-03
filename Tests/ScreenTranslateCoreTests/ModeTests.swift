@@ -11,10 +11,14 @@ import FoundationNetworking
 
 final class ModeTests: XCTestCase {
     func testLegacyModeMigrationPreservesVisualAndSpeedPreference() throws {
-        for (image, speed, expected) in [("visual", true, TranslationMode.visual), ("text", true, .quick), ("text", false, .professional)] {
+        // 2.0: 看图讲解 is a button in the AI part, so a saved 识图 opens as AI;
+        // 专业 is the AI part's 精细 layout.
+        for (image, speed, expected, layout) in [("visual", true, TranslationMode.quick, AILayoutPreference.automatic),
+                                                 ("text", true, .quick, .automatic), ("text", false, .professional, .detailed)] {
             let data = Data("{\"imageMode\":\"\(image)\",\"preferSpeed\":\(speed)}".utf8)
             let saved = try JSONDecoder().decode(AppSettings.self, from: data)
             XCTAssertEqual(saved.mode, expected)
+            XCTAssertEqual(saved.aiLayout, layout)
             XCTAssertEqual(saved.quickEngine, .api)
             XCTAssertFalse(saved.askModeInShortcuts)
         }

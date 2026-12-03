@@ -39,6 +39,13 @@ for locale, expected in [('en', 'Screenreader'), ('zh-Hans', '读屏')]:
     localized_names[locale] = expected
 assert (app / '读屏全文.shortcut').exists()
 assert (app / '屏译全文.shortcut').exists(), 'Keep the signed legacy workflow for existing users'
+assert (app / '读屏快速.shortcut').exists() and (app / '读屏识图.shortcut').exists(), 'The 2.0 shortcuts must ship'
+# The offline dictionaries. Their sources and licences are credited in 设置 › 词典.
+dictionaries = {}
+for name in ['en-zh.sqlite', 'ja-zh.sqlite']:
+    path = app / name
+    assert path.exists() and path.read_bytes()[:16] == b'SQLite format 3\x00', name
+    dictionaries[name] = hashlib.sha256(path.read_bytes()).hexdigest()
 assert info['UIDeviceFamily'] == [1], 'This deliverable targets iPhone only'
 executable = app / info['CFBundleExecutable']
 env = dict(os.environ)
@@ -62,13 +69,16 @@ for binary in unsigned_objects:
     assert result.returncode != 0 and 'not signed at all' in result.stderr, result.stderr
 binary = executable.read_bytes()
 assert '预览模型指令'.encode('utf-8') not in binary, 'Internal prompt preview must not be exposed'
-for marker in [b'fixture.invalid', b'ui-test-key', b'--ui-test', b'--fixture-image', b'--fixture-vertical', b'--fixture-long', b'--fixture-askmode', b'--fixture-reader', b'--fixture-layout', b'--fixture-uncertain', b'--fixture-history', b'--fixture-japanese', b'--fixture-furigana', b'--fixture-dark', b'--fixture-delayed', b'--fixture-retry-error', b'--fixture-review-table', b'--fixture-review-error', b'REVIEW_FAIL', b'DebugFixtures', b'SimulateActionButtonIntent', b'SimulatorActionButtonView', b'SimulatorScreenshot', b'demo-key', b'DATE_REVIEW']:
+for marker in [b'fixture.invalid', b'ui-test-key', b'--ui-test', b'--fixture-image', b'--fixture-vertical', b'--fixture-long', b'--fixture-askmode', b'--fixture-reader', b'--fixture-layout', b'--fixture-uncertain', b'--fixture-history', b'--fixture-japanese', b'--fixture-furigana', b'--fixture-dark', b'--fixture-delayed', b'--fixture-retry-error', b'--fixture-review-table', b'--fixture-review-error', b'--fixture-detailed', b'--fixture-proofread', b'--fixture-chat', b'--fixture-defaults', b'--fixture-lines', b'--fixture-plain-reply', b'--fixture-image-overlay', b'--fixture-reader-collapsed', b'--fixture-error', b'ScreenTranslate.UITest', b'REVIEW_FAIL', b'DebugFixtures', b'SimulateActionButtonIntent', b'SimulatorActionButtonView', b'SimulatorScreenshot', b'demo-key', b'DATE_REVIEW']:
     assert marker not in binary, marker
 metadata = json.loads((app / 'Metadata.appintents/extract.actionsdata').read_text())
-assert set(metadata['actions']) == {'TranslateScreenshotIntent', 'TranslateTextIntent', 'TranslateScreenshotDocumentIntent'}
+assert set(metadata['actions']) == {'TranslateScreenshotIntent', 'TranslateTextIntent', 'TranslateScreenshotDocumentIntent',
+                                    'RecognizeScreenshotTextIntent', 'QuickDocumentIntent', 'ImageScreenshotIntent'}
 assert len(metadata['autoShortcuts']) == 1
 assert metadata['actions']['TranslateScreenshotIntent']['isDiscoverable'] is False
-for action in metadata['actions'].values():
+# The model-backed actions keep the mode parameter older shortcuts pass.
+for name in ['TranslateScreenshotIntent', 'TranslateTextIntent', 'TranslateScreenshotDocumentIntent']:
+    action = metadata['actions'][name]
     mode = next(p for p in action['parameters'] if p['name'] == 'mode')
     assert mode['valueType']['linkEnumeration']['wrapper']['identifier'] == 'ShortcutTranslationMode'
     assert {'string': {'wrapper': 'saved'}} in mode['typeSpecificMetadata']
@@ -104,6 +114,7 @@ report = {
     'debugAndSimulationCode': 'Excluded',
     'debugSymbolsAndLocalBuildPaths': 'Stripped and verified absent',
     'appIntents': sorted(metadata['actions']),
+    'dictionaries': dictionaries,
     'zipCRC': 'Valid',
     'bytes': args.output.stat().st_size,
     'sha256': hashlib.sha256(args.output.read_bytes()).hexdigest(),

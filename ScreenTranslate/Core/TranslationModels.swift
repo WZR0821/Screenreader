@@ -132,41 +132,155 @@ struct ModelPreset: Identifiable {
     init(_ id: String, _ title: String, _ detail: String) { self.id = id; self.title = title; self.detail = detail }
 }
 
+/// The languages 读屏 translates between. The raw values are what settings
+/// and records store; the first three are the ones every version knows.
 enum TargetLanguage: String, Codable, CaseIterable, Identifiable {
     case simplifiedChinese = "简体中文", english = "English", japanese = "日本語"
-    var languageCode: String { self == .simplifiedChinese ? "zh-Hans" : (self == .japanese ? "ja" : "en") }
+    case korean = "한국어", french = "Français", german = "Deutsch", spanish = "Español", russian = "Русский"
+    case traditionalChinese = "繁體中文"
+    /// A new install translates between these; the others are switched on under 设置 › 语言.
+    static let defaultEnabled: [TargetLanguage] = [.simplifiedChinese, .english, .japanese]
+    var languageCode: String {
+        switch self {
+        case .simplifiedChinese: return "zh-Hans"; case .english: return "en"; case .japanese: return "ja"
+        case .korean: return "ko"; case .french: return "fr"; case .german: return "de"; case .spanish: return "es"
+        case .russian: return "ru"; case .traditionalChinese: return "zh-Hant"
+        }
+    }
     var id: String { rawValue }
     var title: String {
-        switch self { case .simplifiedChinese: return "中文"; case .english: return "英语"; case .japanese: return "日语" }
+        switch self {
+        case .simplifiedChinese: return "中文"; case .english: return "英语"; case .japanese: return "日语"
+        case .korean: return "韩语"; case .french: return "法语"; case .german: return "德语"; case .spanish: return "西班牙语"
+        case .russian: return "俄语"; case .traditionalChinese: return "繁体中文"
+        }
+    }
+    /// The language in its own words, shown beside the title in the language list.
+    var nativeName: String {
+        switch self {
+        case .simplifiedChinese: return "简体中文"; case .english: return "English"; case .japanese: return "日本語"
+        case .korean: return "한국어"; case .french: return "Français"; case .german: return "Deutsch"; case .spanish: return "Español"
+        case .russian: return "Русский"; case .traditionalChinese: return "繁體中文"
+        }
     }
     var promptName: String {
-        switch self { case .simplifiedChinese: return "Simplified Chinese"; case .english: return "English"; case .japanese: return "Japanese" }
+        switch self {
+        case .simplifiedChinese: return "Simplified Chinese"; case .english: return "English"; case .japanese: return "Japanese"
+        case .korean: return "Korean"; case .french: return "French"; case .german: return "German"; case .spanish: return "Spanish"
+        case .russian: return "Russian"; case .traditionalChinese: return "Traditional Chinese"
+        }
+    }
+    var isChinese: Bool { self == .simplifiedChinese || self == .traditionalChinese }
+    /// Vision's own codes; the first is the language itself.
+    var visionLanguages: [String] {
+        switch self {
+        case .simplifiedChinese: return ["zh-Hans", "zh-Hant"]; case .traditionalChinese: return ["zh-Hant", "zh-Hans"]
+        case .english: return ["en-US"]; case .japanese: return ["ja-JP", "en-US"]
+        case .korean: return ["ko-KR", "en-US"]; case .french: return ["fr-FR", "en-US"]; case .german: return ["de-DE", "en-US"]
+        case .spanish: return ["es-ES", "en-US"]; case .russian: return ["ru-RU", "en-US"]
+        }
     }
 }
 
 enum SourceLanguage: String, Codable, CaseIterable, Identifiable {
     case automatic = "auto", chinese = "zh", english = "en", japanese = "ja"
+    case korean = "ko", french = "fr", german = "de", spanish = "es", russian = "ru", traditionalChinese = "zh-Hant"
+    /// The values versions before 2.0 can read.
+    static let legacyCases: Set<SourceLanguage> = [.automatic, .chinese, .english, .japanese]
     var id: String { rawValue }
-    var title: String {
-        switch self { case .automatic: return "自动识别"; case .chinese: return "中文"; case .english: return "英语"; case .japanese: return "日语" }
-    }
+    var title: String { targetLanguage?.title ?? "自动识别" }
     var promptName: String {
-        switch self { case .automatic: return "Auto-detect"; case .chinese: return "Chinese"; case .english: return "English"; case .japanese: return "Japanese" }
-    }
-    var targetLanguage: TargetLanguage? {
-        switch self { case .automatic: return nil; case .chinese: return .simplifiedChinese; case .english: return .english; case .japanese: return .japanese }
-    }
-    init(target: TargetLanguage) {
-        switch target { case .simplifiedChinese: self = .chinese; case .english: self = .english; case .japanese: self = .japanese }
-    }
-    var recognitionLanguages: [String] {
         switch self {
-        case .automatic: return ["ja-JP", "en-US", "zh-Hans", "zh-Hant"]
-        case .chinese: return ["zh-Hans", "zh-Hant"]
-        case .english: return ["en-US"]
-        case .japanese: return ["ja-JP", "en-US"]
+        case .automatic: return "Auto-detect"; case .chinese: return "Chinese"
+        default: return targetLanguage?.promptName ?? "Auto-detect"
         }
     }
+    var targetLanguage: TargetLanguage? {
+        switch self {
+        case .automatic: return nil; case .chinese: return .simplifiedChinese; case .english: return .english
+        case .japanese: return .japanese; case .korean: return .korean; case .french: return .french
+        case .german: return .german; case .spanish: return .spanish; case .russian: return .russian
+        case .traditionalChinese: return .traditionalChinese
+        }
+    }
+    init(target: TargetLanguage) {
+        switch target {
+        case .simplifiedChinese: self = .chinese; case .english: self = .english; case .japanese: self = .japanese
+        case .korean: self = .korean; case .french: self = .french; case .german: self = .german
+        case .spanish: self = .spanish; case .russian: self = .russian; case .traditionalChinese: self = .traditionalChinese
+        }
+    }
+    /// The languages Vision reads with the three default languages on.
+    var recognitionLanguages: [String] { recognitionLanguages(enabled: TargetLanguage.defaultEnabled) }
+    /// What Vision is asked to read. 自动识别 reads Chinese, Japanese and
+    /// English as before, plus every other language that is switched on:
+    /// each one more is slower and confuses look-alike scripts more often.
+    func recognitionLanguages(enabled: [TargetLanguage]) -> [String] {
+        switch self {
+        case .automatic:
+            var codes = ["ja-JP", "en-US", "zh-Hans", "zh-Hant"]
+            for language in TargetLanguage.allCases where enabled.contains(language) {
+                for code in language.visionLanguages where !codes.contains(code) { codes.append(code) }
+            }
+            return codes
+        case .chinese: return ["zh-Hans", "zh-Hant"]
+        case .english: return ["en-US"]
+        default: return targetLanguage?.visionLanguages ?? ["en-US"]
+        }
+    }
+    /// Every script 读屏 can name, for a second look at a picture whose text
+    /// the enabled languages could not read.
+    static let probeRecognitionLanguages = ["en-US", "ko-KR", "ru-RU", "uk-UA", "th-TH", "vi-VT", "fr-FR", "de-DE",
+                                            "es-ES", "it-IT", "pt-BR", "ja-JP", "zh-Hans", "zh-Hant"]
+}
+
+/// The three parts of the translation page.
+enum AppModule: String, Codable, CaseIterable, Identifiable, Sendable {
+    case quick, ai, image
+    var id: String { rawValue }
+    var title: String {
+        switch self { case .quick: return "快速"; case .ai: return "AI"; case .image: return "识图" }
+    }
+    var detail: String {
+        switch self {
+        case .quick: return "系统翻译 · 在本机 · 边输边出"
+        case .ai: return "大模型翻译 · 更准确，保留段落与表格"
+        case .image: return "译文直接盖在原图上 · 拍照、选图或粘贴"
+        }
+    }
+}
+
+/// Which part the translation page opens on.
+enum DefaultModule: String, Codable, CaseIterable, Identifiable, Sendable {
+    case automatic, quick, ai, image
+    var id: String { rawValue }
+    var title: String {
+        switch self { case .automatic: return "自动"; case .quick: return "快速"; case .ai: return "AI"; case .image: return "识图" }
+    }
+    /// 自动 uses the AI model once one is set up, and 快速 before that.
+    func resolved(hasAIKey: Bool) -> AppModule {
+        switch self {
+        case .automatic: return hasAIKey ? .ai : .quick
+        case .quick: return .quick; case .ai: return .ai; case .image: return .image
+        }
+    }
+}
+
+/// How the AI part lays out a translation: 精细 keeps headings, lists and
+/// tables block by block; 简洁 sends numbered lines and is quicker.
+enum AILayoutPreference: String, Codable, CaseIterable, Identifiable, Sendable {
+    case automatic, detailed, concise
+    var id: String { rawValue }
+    var title: String {
+        switch self { case .automatic: return "自动"; case .detailed: return "总是精细"; case .concise: return "总是简洁" }
+    }
+}
+
+/// What translates the text 识图 places on the picture.
+enum ImageEngine: String, Codable, CaseIterable, Identifiable, Sendable {
+    case ai, system
+    var id: String { rawValue }
+    var title: String { self == .ai ? "AI 大模型" : "系统翻译" }
 }
 
 enum TranslationTone: String, Codable, CaseIterable, Identifiable {
@@ -184,14 +298,15 @@ enum ImageTranslationMode: String, Codable, CaseIterable, Identifiable {
 enum TranslationMode: String, Codable, CaseIterable, Identifiable {
     case quick, professional, visual
     var id: String { rawValue }
+    /// Since 2.0 these are the AI part's ways of working, not parts of the page.
     var title: String {
-        switch self { case .quick: return "快速"; case .professional: return "专业"; case .visual: return "识图" }
+        switch self { case .quick: return "简洁"; case .professional: return "精细"; case .visual: return "看图讲解" }
     }
     var detail: String {
         switch self {
-        case .quick: return "快速、精炼地翻译全部内容。"
+        case .quick: return "按行编号翻译，快而省。"
         case .professional: return "保留标题、段落、列表及价格关系。"
-        case .visual: return "解释图片内文字和画面大意。"
+        case .visual: return "让模型看图，解释图片内文字和画面大意。"
         }
     }
 }
@@ -218,13 +333,13 @@ extension AIProvider {
     var reasoningOptions: [ReasoningEffort] { self == .qwen ? [.off] : ReasoningEffort.allCases }
     var reasoningNote: String {
         switch self {
-        case .openAI: return "自动：快速模式对已知模型降低推理。不支持推理的模型（如 GPT-4.1 Mini）请保持自动。"
-        case .deepSeek: return "自动：快速模式关闭思考，专业和识图模式用低强度。"
-        case .gemini: return "自动：快速模式对 Flash 系列用最低档（2.5 Flash 关闭思考）。Gemini 3 等无法完全关闭思考的模型，“关闭”会用最低档。"
-        case .claude: return "自动：快速模式对 5 系列用低强度；专业和识图模式不发送思考参数（默认自适应思考）。Opus 5.5 无法关闭思考，“关闭”会改用最低强度。"
+        case .openAI: return "自动：简洁排版对已知模型降低推理。不支持推理的模型（如 GPT-4.1 Mini）请保持自动。"
+        case .deepSeek: return "自动：简洁排版关闭思考，精细排版和看图讲解用低强度。"
+        case .gemini: return "自动：简洁排版对 Flash 系列用最低档（2.5 Flash 关闭思考）。Gemini 3 等无法完全关闭思考的模型，“关闭”会用最低档。"
+        case .claude: return "自动：简洁排版对 5 系列用低强度；精细排版和看图讲解不发送思考参数（默认自适应思考）。Opus 5.5 无法关闭思考，“关闭”会改用最低强度。"
         case .qwen: return "通义千问的思考模式需要流式输出，这里只提供关闭。"
         case .custom: return "自动不发送任何推理参数；其他档位按所选接口格式发送标准字段。"
-        case .doubao: return "自动：快速模式关闭思考，专业和识图模式用低强度。"
+        case .doubao: return "自动：简洁排版关闭思考，精细排版和看图讲解用低强度。"
         case .kimi: return "K3 系列始终思考，无法关闭：自动和“关闭”都用最低档。"
         case .zhipu: return "GLM-5.3 系列无法关闭思考，自动和“关闭”都用最低档；GLM-5.2 可以关闭。"
         case .minimax: return "M3.1 Flash 无法关闭思考，自动和“关闭”都用最低档；M3 只能开或关，不分强度。"
@@ -380,9 +495,20 @@ struct AppSettings: Codable, Equatable {
         set { translationService = newValue }
     }
     var askModeInShortcuts: Bool = false
-    /// 原图直译: draw translations over the screenshot. Off by default; it makes
-    /// quick mode send numbered blocks (more tokens, slower) instead of plain text.
+    /// Since 2.0: the 读屏全文 window also shows the translation on the
+    /// screenshot. Off by default. In the app 识图 has its own page.
     var imageOverlay: Bool = false
+    /// Which part the translation page opens on.
+    var defaultModule: DefaultModule = .automatic
+    /// How the AI part lays out its translation.
+    var aiLayout: AILayoutPreference = .automatic
+    /// What 识图 translates with. Without a usable AI model it falls back to 系统翻译.
+    var imageEngine: ImageEngine = .ai
+    /// When local OCR is unsure, a model that can see pictures checks the
+    /// lines against the screenshot before they are translated.
+    var visualProofread: Bool = true
+    /// The languages switched on under 设置 › 语言, in `TargetLanguage` order.
+    var enabledLanguages: [TargetLanguage] = TargetLanguage.defaultEnabled
     var historyLimit: Int = 30
     var appearance: AppAppearance = .system
     var accentTheme: AccentTheme = .blue
@@ -393,10 +519,20 @@ struct AppSettings: Codable, Equatable {
     mutating func normalizePreferences() {
         if translationService == .system { mode = .quick; askModeInShortcuts = false }
         if ![10, 30, 100].contains(historyLimit) { historyLimit = 30 }
-        languagePriority = Self.normalizedPriority(languagePriority)
+        enabledLanguages = Self.normalizedLanguages(enabledLanguages, keeping: [target, source.targetLanguage].compactMap { $0 })
+        languagePriority = Self.normalizedPriority(languagePriority, enabled: enabledLanguages)
         customAccent = customAccent.normalized
         reader.normalize()
         modePrompts = modePrompts.filter { TranslationMode(rawValue: $0.key) != nil && !$0.value.isEmpty }
+    }
+    /// The settings one AI request runs with. 看图讲解 stays as it is; text
+    /// goes 精细 or 简洁 as 排版精细度 says, and under 自动 by what the
+    /// text holds.
+    func forAI(text: String, blocks: [ReadingBlock]?) -> AppSettings {
+        guard mode != .visual else { return self }
+        var value = self
+        value.mode = AILayoutChooser.mode(for: aiLayout, text: text, blocks: blocks)
+        return value
     }
     // Compatibility for pre-1.6 settings and callers. Mode is the single source of truth.
     var preferSpeed: Bool {
@@ -417,6 +553,7 @@ struct AppSettings: Codable, Equatable {
         case translationService, historyLimit, appearance, accentTheme, customAccent, reader, modePrompts
         case activeProvider, providerList = "providers"
         case languagePriority, smartTarget
+        case defaultModule, aiLayout, imageEngine, visualProofread, enabledLanguages, sourceLanguage
     }
 
     init(from decoder: Decoder) throws {
@@ -428,7 +565,11 @@ struct AppSettings: Codable, Equatable {
         activeID = saved.isEmpty ? AIProvider.deepSeek.rawValue : saved
         providerList = try values.decodeIfPresent([String].self, forKey: .providerList)
         configurations = try values.decodeIfPresent([String: ProviderConfiguration].self, forKey: .configurations) ?? [:]
-        source = try values.decodeIfPresent(SourceLanguage.self, forKey: .source) ?? .automatic
+        // `source` only ever holds a value versions before 2.0 know; a newer
+        // language is kept under `sourceLanguage`. Unknown values fall back.
+        let savedSource = try values.decodeIfPresent(String.self, forKey: .sourceLanguage)
+            ?? values.decodeIfPresent(String.self, forKey: .source)
+        source = savedSource.flatMap(SourceLanguage.init(rawValue:)) ?? .automatic
         // v1.0 had no source field and offered two additional target languages.
         // Migrate those targets to Chinese while retaining all API configuration.
         let savedTarget = try values.decodeIfPresent(String.self, forKey: .target)
@@ -464,6 +605,24 @@ struct AppSettings: Codable, Equatable {
         accentTheme = try values.decodeIfPresent(AccentTheme.self, forKey: .accentTheme) ?? .blue
         customAccent = try values.decodeIfPresent(ThemeRGB.self, forKey: .customAccent) ?? .hex(0x2B5F94)
         reader = try values.decodeIfPresent(ReaderPreferences.self, forKey: .reader) ?? ReaderPreferences()
+        let savedLanguages = try values.decodeIfPresent([String].self, forKey: .enabledLanguages)
+        enabledLanguages = savedLanguages?.compactMap(TargetLanguage.init(rawValue:)) ?? TargetLanguage.defaultEnabled
+        imageEngine = (try values.decodeIfPresent(String.self, forKey: .imageEngine)).flatMap(ImageEngine.init(rawValue:)) ?? .ai
+        visualProofread = try values.decodeIfPresent(Bool.self, forKey: .visualProofread) ?? true
+        if let saved = try values.decodeIfPresent(String.self, forKey: .defaultModule) {
+            defaultModule = DefaultModule(rawValue: saved) ?? .automatic
+            aiLayout = (try values.decodeIfPresent(String.self, forKey: .aiLayout)).flatMap(AILayoutPreference.init(rawValue:)) ?? .automatic
+        } else {
+            // Settings from before 2.0. 系统翻译 became the 快速 part and 原图直译
+            // the 识图 part; the AI modes became one AI part, and 专业 is its
+            // 精细 layout. A key set up earlier makes 自动 open on AI.
+            defaultModule = translationService == .system ? .quick : (imageOverlay ? .image : .automatic)
+            aiLayout = mode == .professional ? .detailed : .automatic
+            // 看图讲解 is now a button in the AI part, not a mode to open on.
+            if mode == .visual { mode = .quick }
+            // The AI part always uses the API; 系统翻译 is a part of its own now.
+            translationService = .api
+        }
         normalizePreferences()
     }
 
@@ -476,7 +635,14 @@ struct AppSettings: Codable, Equatable {
         if activeID != legacy.rawValue { try values.encode(activeID, forKey: .activeProvider) }
         try values.encodeIfPresent(providerList, forKey: .providerList)
         try values.encode(configurations, forKey: .configurations)
-        try values.encode(source, forKey: .source); try values.encode(target, forKey: .target)
+        // Versions before 2.0 drop every setting when `source` holds a value
+        // they do not know, so a newer language goes under its own key.
+        try values.encode(SourceLanguage.legacyCases.contains(source) ? source : .automatic, forKey: .source)
+        if !SourceLanguage.legacyCases.contains(source) { try values.encode(source.rawValue, forKey: .sourceLanguage) }
+        try values.encode(target, forKey: .target)
+        try values.encode(defaultModule, forKey: .defaultModule); try values.encode(aiLayout, forKey: .aiLayout)
+        try values.encode(imageEngine, forKey: .imageEngine); try values.encode(visualProofread, forKey: .visualProofread)
+        try values.encode(enabledLanguages.map(\.rawValue), forKey: .enabledLanguages)
         try values.encode(tone, forKey: .tone); try values.encode(glossary, forKey: .glossary)
         try values.encode(customPrompt, forKey: .customPrompt); try values.encode(saveRecentResult, forKey: .saveRecentResult)
         try values.encode(modePrompts, forKey: .modePrompts)
@@ -609,6 +775,19 @@ struct TranslationResult: Codable, Equatable, Identifiable {
     var uncertainOCR: Bool? = nil
     /// Why the target differs from the one selected, when 语言优先级 changed it.
     var targetNote: String? = nil
+    /// The part of the translation page that made it; nil before 2.0.
+    var module: AppModule? = nil
+}
+
+extension TranslationResult {
+    /// How the result was made, in the words of 2.0. Records saved before it
+    /// carry only their mode and engine.
+    var displayMode: String {
+        if module == .quick || (module == nil && engine == "系统翻译") { return "快速" }
+        if module == .image { return "识图" }
+        guard let mode else { return "翻译" }
+        return "AI · " + mode.title
+    }
 }
 
 struct TranslationOutput: Equatable, Sendable {
@@ -629,9 +808,17 @@ enum TranslationError: LocalizedError, Equatable {
     case modeUnavailable, incompleteTranslation
     case systemLanguageUnsupported, incompleteSystemTranslation
     case reviewUnavailable, reviewConflict, reviewColumns
+    /// 自动识别 found a language 读屏 does not translate; carries its name.
+    case unsupportedLanguage(String)
+    /// 自动识别 found a language 读屏 translates but that is switched off.
+    case languageNotEnabled(TargetLanguage)
 
     var errorDescription: String? {
         switch self {
+        case .unsupportedLanguage(let name):
+            return "识别到\(name)，暂不支持。读屏目前支持中文、英语、日语、韩语、法语、德语、西班牙语、俄语和繁体中文。"
+        case .languageNotEnabled(let language):
+            return "识别到\(language.title)，这种语言还没有开启。可以在“设置 › 语言”中开启后再翻译。"
         case .missingKey: return "还没有填 API Key。请到“设置 › AI 大模型”给正在用的供应商填写。"
         case .missingModel: return "还没有选模型。请到“设置 › AI 大模型”选一个。"
         case .invalidURL: return "请使用完整的 HTTPS 地址，不要附加账号、查询参数或片段。"
@@ -642,8 +829,8 @@ enum TranslationError: LocalizedError, Equatable {
         case .invalidImage: return "无法读取图片，请使用 PNG、JPEG 或 HEIC 格式。"
         case .clipboardImageUnavailable: return "未能读取剪贴板中的图片，请重新复制图片，或保存到照片后选择。"
         case .imageTooLarge: return "图片过大，请裁剪后重试（文件上限 25 MB）。"
-        case .noText: return "没有识别到清晰文字。可以裁剪到文字区域再试，或切换识图模式获取画面大意。"
-        case .visionUnsupported: return "当前模型不支持看图。请到“设置 › AI 大模型”换一个能看图的模型，或切回快速／专业模式。"
+        case .noText: return "没有识别到清晰文字。可以裁剪到文字区域再试，或点“让 AI 看图”获取画面大意。图里如果是读屏暂不支持的文字（如阿拉伯文、印地文），也会这样。"
+        case .visionUnsupported: return "当前模型不支持看图。请到“设置 › AI 大模型”换一个能看图的模型。"
         case .malformedResponse: return "接口返回格式不兼容。请检查接口格式、API 地址和模型名称。"
         case .unexpectedLanguage: return "模型未按所选目标语言输出，请重试或更换模型。"
         case .emptyResponse: return "模型没有返回译文。请换一个模型，或稍后重试。"
@@ -655,13 +842,13 @@ enum TranslationError: LocalizedError, Equatable {
         case .credentialUnavailable: return "无法访问安全存储。请解锁手机后重试，或重新保存 API Key。"
         case .persistence: return "无法保存设置或翻译记录，请检查设备的可用空间。"
         case .incompleteLayout: return "译文没有完整对应原文段落或数字，请重试或更换模型。"
-        case .imageRequired: return "识图模式需要一张图片。请先选择图片，或切换快速／专业模式翻译文字。"
+        case .imageRequired: return "让 AI 看图需要一张图片。请先拍照、选图或粘贴图片。"
         case .systemUnavailable: return "系统翻译需在真机的读屏 App 内使用，并按提示下载语言。此处未调用 API，请切换 AI API 后重试。"
         case .systemLanguageUnsupported: return "此语言组合暂不支持本机翻译。请明确选择原文语言，或更换目标语言。"
         case .incompleteSystemTranslation: return "系统翻译未返回全部段落，请重试。"
         case .incompleteTranslation: return "AI 服务提前截断了译文，本次未生成全文。请重试或换一个模型。"
-        case .modeUnavailable: return "系统翻译仅支持快速模式。请先在设置中将翻译服务切换为 AI API，再使用专业或识图模式。"
-        case .reviewUnavailable: return "这条译文没有对应段落的原文，暂时无法逐段核对。请重新翻译图片，或使用专业模式翻译文字。"
+        case .modeUnavailable: return "这种翻译方式现在用不了。请在“设置 › AI 大模型”填好模型和密钥后再试。"
+        case .reviewUnavailable: return "这条译文没有对应段落的原文，暂时无法逐段核对。请重新翻译图片，或把排版精细度设为“总是精细”后再翻译。"
         case .reviewConflict: return "译文或翻译记录已发生变化，请关闭核对界面后重新打开。"
         case .reviewColumns: return "请保留表格的列数；每个输入框对应原表的一列。"
         }
@@ -737,5 +924,19 @@ enum TextPreparation {
     static func imageInstructions(settings: AppSettings) throws -> String {
         try validatePreferences(settings)
         return TranslationPrompts.visual(settings: settings)
+    }
+}
+
+extension TranslationError {
+    /// The language a 尚未开启 error names, so the page can offer to switch it on.
+    var disabledLanguage: TargetLanguage? {
+        if case .languageNotEnabled(let language) = self { return language }
+        return nil
+    }
+
+    /// 自动识别 found a language that is off or not supported: the
+    /// 读屏全文 window shows a page that says so instead of an error.
+    var isLanguageNotice: Bool {
+        switch self { case .unsupportedLanguage, .languageNotEnabled: return true; default: return false }
     }
 }

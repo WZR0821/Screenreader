@@ -5,28 +5,26 @@ import UniformTypeIdentifiers
 enum ShortcutTranslationMode: String, AppEnum {
     case saved, ask, quick, professional, visual
     static let typeDisplayRepresentation: TypeDisplayRepresentation = "翻译模式"
+    // The stored values stay as they were, so shortcuts made with 1.x keep
+    // working: 快速 is AI 简洁, 专业 is AI 精细, 识图 is 看图讲解.
     static let caseDisplayRepresentations: [Self: DisplayRepresentation] = [
-        .saved: "跟随 App 设置", .ask: "每次询问", .quick: "快速", .professional: "专业", .visual: "识图"
+        .saved: "跟随 App 设置", .ask: "每次询问", .quick: "AI · 简洁", .professional: "AI · 精细", .visual: "AI · 看图讲解"
     ]
     var concrete: TranslationMode? {
         switch self { case .quick: return .quick; case .professional: return .professional; case .visual: return .visual; default: return nil }
     }
+    /// Nil follows the app: the AI layout chosen by 排版精细度.
     static func resolve(_ selection: Self, parameter: IntentParameter<Self>, store: SettingsStore,
-                        allowsVisual: Bool = true) async throws -> TranslationMode {
+                        allowsVisual: Bool = true) async throws -> TranslationMode? {
         let settings = await store.settings
-        if settings.translationService == .system {
-            if let explicit = selection.concrete, explicit != .quick { throw TranslationError.modeUnavailable }
-            return .quick
-        }
         if selection == .ask || (selection == .saved && settings.askModeInShortcuts) {
             let selected = try await parameter.requestDisambiguation(among: allowsVisual ? [.quick, .professional, .visual] : [.quick, .professional],
-                dialog: "请选择翻译模式")
+                dialog: "请选择翻译方式")
             guard let concrete = selected.concrete else { throw CancellationError() }
             return concrete
         }
-        let chosen = selection.concrete ?? settings.mode
-        if chosen == .visual && !allowsVisual { throw TranslationError.imageRequired }
-        return chosen
+        if selection.concrete == .visual && !allowsVisual { throw TranslationError.imageRequired }
+        return selection.concrete
     }
 }
 
@@ -84,7 +82,7 @@ struct TranslateTextIntent: AppIntent {
 
 struct TranslateScreenshotDocumentIntent: AppIntent {
     static let title: LocalizedStringResource = "翻译截图全文"
-    static let description = IntentDescription("显示截图的全文译文；开启“原图直译”后，也可在截图原位置看译文并点按核对。在此操作后添加“快速查看”。")
+    static let description = IntentDescription("用 AI 翻译截图，显示全文译文；开启“全文窗口附带原图直译”后，也可在截图原位置看译文。在此操作后添加“快速查看”。")
     static let openAppWhenRun = false
     static let authenticationPolicy: IntentAuthenticationPolicy = .requiresAuthentication
 
@@ -106,9 +104,89 @@ struct TranslateScreenshotDocumentIntent: AppIntent {
             let data = TranslationDocument.html(result, settings: settings, image: prepared)
             return .result(value: IntentFile(data: data, filename: "Screenreader.html", type: .html))
         } catch is CancellationError { throw CancellationError() }
-        catch {
+        catch let error as TranslationError where error.isLanguageNotice {
+            let settings = await SettingsStore.shared.settings
+            return .result(value: IntentFile(data: TranslationDocument.notice(error.localizedDescription, settings: settings),
+                                             filename: "Screenreader.html", type: .html))
+        } catch {
             throw IntentTranslationWork.displayError(error)
         }
+    }
+}
+
+/// 读屏快速, step one: the text of a screenshot, read on the phone. The
+/// system's 翻译文本 action translates it next, without an AI model.
+struct RecognizeScreenshotTextIntent: AppIntent {
+    static let title: LocalizedStringResource = "识别截图文字"
+    static let description = IntentDescription("在本机识别截图里的文字，不联网。可接系统的“翻译文本”和读屏的“排版快速译文”。")
+    static let openAppWhenRun = false
+    static let authenticationPolicy: IntentAuthenticationPolicy = .requiresAuthentication
+
+    @Parameter(title: "图片", supportedContentTypes: [.image])
+    var image: IntentFile
+    static var parameterSummary: some ParameterSummary { Summary("识别\(\.$image)里的文字") }
+
+    func perform() async throws -> some IntentResult & ReturnsValue<String> {
+        do {
+            let settings = await SettingsStore.shared.settings
+            var snapshot = settings; snapshot.mode = .quick
+            let pipeline = TranslationPipeline()
+            let recognized = try await pipeline.recognize(image.data, settings: snapshot)
+            try await pipeline.probeLanguage(image.data, recognized: recognized, settings: snapshot)
+            let text = recognized.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else { throw TranslationError.noText }
+            if settings.source == .automatic {
+                try LanguageIdentification.check(text, origin: .external, enabled: settings.enabledLanguages)
+            }
+            return .result(value: text)
+        } catch is CancellationError { throw CancellationError() }
+        catch { throw IntentTranslationWork.displayError(error) }
+    }
+}
+
+/// 读屏快速, last step: the source and the system translation as one page
+/// for 快速查看, saved in the history like any other 快速 result.
+struct QuickDocumentIntent: AppIntent {
+    static let title: LocalizedStringResource = "排版快速译文"
+    static let description = IntentDescription("把原文和系统翻译的译文排成一页，在此操作后添加“快速查看”。")
+    static let openAppWhenRun = false
+
+    @Parameter(title: "原文") var original: String
+    @Parameter(title: "译文") var translated: String
+    static var parameterSummary: some ParameterSummary { Summary("排版\(\.$translated)（原文\(\.$original)）") }
+
+    func perform() async throws -> some IntentResult & ReturnsValue<IntentFile> {
+        let store = await SettingsStore.shared
+        let settings = await store.settings
+        let source = original.trimmingCharacters(in: .whitespacesAndNewlines)
+        let output = translated.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !output.isEmpty else { throw IntentTranslationWork.displayError(TranslationError.emptyResponse) }
+        let target = LanguageIdentification.quickSource(output, enabled: TargetLanguage.allCases)
+        var result = TranslationResult(original: source, translated: output,
+            sourceLanguages: LanguageIdentification.quickSource(source, enabled: TargetLanguage.allCases)?.title ?? LanguageDetector.describe(source),
+            target: target?.title ?? "译文", engine: "系统翻译", elapsed: 0, warning: nil)
+        result.mode = .quick; result.module = .quick
+        let final = result
+        await MainActor.run { _ = try? store.record(final) }
+        return .result(value: IntentFile(data: TranslationDocument.html(final, settings: settings), filename: "Screenreader.html", type: .html))
+    }
+}
+
+/// 读屏识图: opens the app on the 识图 page with the screenshot.
+struct ImageScreenshotIntent: AppIntent {
+    static let title: LocalizedStringResource = "在原图上翻译"
+    static let description = IntentDescription("打开读屏，把译文直接显示在截图原来的位置。")
+    static let openAppWhenRun = true
+    static let authenticationPolicy: IntentAuthenticationPolicy = .requiresAuthentication
+
+    @Parameter(title: "图片", supportedContentTypes: [.image])
+    var image: IntentFile
+    static var parameterSummary: some ParameterSummary { Summary("在原图上翻译\(\.$image)") }
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        AppRouter.shared.openImage(image.data)
+        return .result()
     }
 }
 
@@ -129,25 +207,35 @@ enum IntentTranslationWork {
 
     static func image(_ data: Data, store: SettingsStore,
                       pipeline: TranslationPipeline = TranslationPipeline(), mode: TranslationMode? = nil) async throws -> (TranslationResult, Bool) {
-        let savedMode = await store.settings.mode
-        let chosen = mode ?? savedMode
-        let (settings, key) = try await store.credentials(for: chosen)
+        let (settings, key) = try await credentials(store: store, mode: mode)
         let result = try await pipeline.image(data, settings: settings, key: key)
         return try await record(result, store: store)
     }
 
     static func text(_ text: String, store: SettingsStore,
                      pipeline: TranslationPipeline = TranslationPipeline(), mode: TranslationMode? = nil) async throws -> (TranslationResult, Bool) {
-        let savedMode = await store.settings.mode
-        let chosen = mode ?? savedMode
-        let (settings, key) = try await store.credentials(for: chosen)
+        let (settings, key) = try await credentials(store: store, mode: mode)
         let result = try await pipeline.text(text, settings: settings, key: key, origin: .external)
         return try await record(result, store: store)
+    }
+
+    /// The AI part's settings for one request. An explicit mode from a 1.x
+    /// shortcut fixes the layout; otherwise 排版精细度 decides.
+    @MainActor static func credentials(store: SettingsStore, mode: TranslationMode?) throws -> (AppSettings, String) {
+        var (settings, key) = try store.credentials()
+        switch mode {
+        case .visual?: settings.mode = .visual
+        case .quick?: settings.mode = .quick; settings.aiLayout = .concise
+        case .professional?: settings.mode = .professional; settings.aiLayout = .detailed
+        case nil: if settings.mode == .visual { settings.mode = .quick }
+        }
+        return (settings, key)
     }
 
     @MainActor private static func record(_ result: TranslationResult, store: SettingsStore) throws -> (TranslationResult, Bool) {
         try Task.checkCancellation()
         var result = result
+        if result.module == nil { result.module = .ai }
         var saved = store.settings.saveRecentResult
         do { try store.record(result) }
         catch {

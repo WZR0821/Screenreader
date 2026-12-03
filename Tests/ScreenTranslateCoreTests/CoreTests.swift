@@ -43,8 +43,9 @@ final class CoreTests: XCTestCase {
     }
 
     func testLanguageOptionsAndEveryDirectionHaveExplicitPrompt() throws {
-        XCTAssertEqual(Set(TargetLanguage.allCases.map(\.title)), ["中文", "英语", "日语"])
-        XCTAssertEqual(SourceLanguage.allCases.count, 4)
+        XCTAssertEqual(Set(TargetLanguage.allCases.map(\.title)),
+                       ["中文", "英语", "日语", "韩语", "法语", "德语", "西班牙语", "俄语", "繁体中文"])
+        XCTAssertEqual(SourceLanguage.allCases.count, TargetLanguage.allCases.count + 1)
         for source in SourceLanguage.allCases where source != .automatic {
             for target in TargetLanguage.allCases {
                 var settings = AppSettings()
@@ -341,8 +342,16 @@ final class HandlerRegistry: @unchecked Sendable {
     typealias Handler = (URLRequest) throws -> (Int, Data)
     private let lock = NSLock()
     private var handler: Handler?
-    func set(_ value: Handler?) { lock.lock(); defer { lock.unlock() }; handler = value }
+    private var proofreading = false
+    /// - Parameter proofreading: whether the handler also sees 看图校对
+    ///   requests. Otherwise the stub answers them itself with no fixes: real
+    ///   Vision is sometimes unsure of a test picture, and a test about
+    ///   something else should not count or parse that extra request.
+    func set(_ value: Handler?, proofreading: Bool = false) {
+        lock.lock(); defer { lock.unlock() }; handler = value; self.proofreading = proofreading
+    }
     func get() -> Handler? { lock.lock(); defer { lock.unlock() }; return handler }
+    var handlesProofreading: Bool { lock.lock(); defer { lock.unlock() }; return proofreading }
 }
 final class StubURLProtocol: URLProtocol, @unchecked Sendable {
     static let registry = HandlerRegistry()
@@ -351,7 +360,9 @@ final class StubURLProtocol: URLProtocol, @unchecked Sendable {
     override func startLoading() {
         do {
             guard let handler = Self.registry.get() else { throw URLError(.badServerResponse) }
-            let (status, data) = try handler(request)
+            let (status, data) = !Self.registry.handlesProofreading && Self.isProofreading(request)
+                ? (200, Data(#"{"choices":[{"finish_reason":"stop","message":{"content":"NONE"}}]}"#.utf8))
+                : try handler(request)
             let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"])!
             client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
             client?.urlProtocol(self, didLoad: data)
@@ -359,6 +370,12 @@ final class StubURLProtocol: URLProtocol, @unchecked Sendable {
         } catch { client?.urlProtocol(self, didFailWithError: error) }
     }
     override func stopLoading() {}
+
+    private static func isProofreading(_ request: URLRequest) -> Bool {
+        guard let body = try? JSONSerialization.jsonObject(with: requestBody(request)) as? [String: Any] else { return false }
+        let first = (body["messages"] as? [[String: Any]])?.first?["content"] as? String
+        return [first, body["instructions"] as? String, body["system"] as? String].contains { $0 == OCRProofreading.instructions }
+    }
 }
 final class RequestCounter: @unchecked Sendable {
     private let lock = NSLock()

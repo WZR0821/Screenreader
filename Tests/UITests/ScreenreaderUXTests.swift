@@ -22,32 +22,37 @@ final class ScreenreaderUXTests: XCTestCase {
         launch(); app.tabBars.buttons["设置"].tap(); app.buttons["promptSettingsLink"].tap()
         let picker = app.segmentedControls["promptModePicker"]
         XCTAssertTrue(picker.waitForExistence(timeout: 5))
-        let expected = ["快速": "Brief labels.", "专业": "Keep tables.", "识图": "Describe visible objects."]
-        for mode in ["快速", "专业", "识图"] {
+        let expected = ["简洁": "Brief labels.", "精细": "Keep tables.", "看图讲解": "Describe visible objects."]
+        for mode in ["简洁", "精细", "看图讲解"] {
             picker.buttons[mode].tap()
             let editor = app.textViews["customPromptEditor"]
             XCTAssertEqual(editor.value as? String, "")
             editor.tap()
-            // Send words separately so the simulator keyboard settles between
-            // events; assert the actual input before testing persistence.
-            let words = expected[mode]!.split(separator: " ")
-            for (index, word) in words.enumerated() { editor.typeText(String(word) + (index < words.count - 1 ? " " : "")) }
+            // Type only once the keyboard is fully up: keys sent while the
+            // previous one is still going down arrive out of order.
+            XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+            Thread.sleep(forTimeInterval: 0.6)
+            // One key at a time: on a busy Mac the simulator drops keys sent as
+            // one burst. Assert the actual input before testing persistence.
+            for character in expected[mode]! { editor.typeText(String(character)); Thread.sleep(forTimeInterval: 0.05) }
             XCTAssertEqual(editor.value as? String, expected[mode])
             app.buttons["完成"].tap()
+            let gone = expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: app.keyboards.firstMatch)
+            wait(for: [gone], timeout: 5)
         }
         app.buttons["savePromptButton"].tap()
         XCTAssertTrue(app.staticTexts["promptSavedNotice"].waitForExistence(timeout: 5))
         app.navigationBars.buttons.firstMatch.tap(); app.buttons["promptSettingsLink"].tap()
-        for mode in ["快速", "专业", "识图"] {
+        for mode in ["简洁", "精细", "看图讲解"] {
             picker.buttons[mode].tap()
             XCTAssertEqual(app.textViews["customPromptEditor"].value as? String, expected[mode])
         }
-        picker.buttons["专业"].tap(); app.buttons["resetPromptButton"].tap()
+        picker.buttons["精细"].tap(); app.buttons["resetPromptButton"].tap()
         app.buttons["savePromptButton"].tap()
-        picker.buttons["快速"].tap()
-        XCTAssertEqual(app.textViews["customPromptEditor"].value as? String, expected["快速"])
-        picker.buttons["识图"].tap()
-        XCTAssertEqual(app.textViews["customPromptEditor"].value as? String, expected["识图"])
+        picker.buttons["简洁"].tap()
+        XCTAssertEqual(app.textViews["customPromptEditor"].value as? String, expected["简洁"])
+        picker.buttons["看图讲解"].tap()
+        XCTAssertEqual(app.textViews["customPromptEditor"].value as? String, expected["看图讲解"])
         attach("Screenreader-independent-mode-prompts")
     }
 

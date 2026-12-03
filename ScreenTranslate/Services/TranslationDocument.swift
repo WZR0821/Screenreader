@@ -198,6 +198,27 @@ enum TranslationDocument {
     }
 
     /// The class for the space above a row of the compact layout.
+    /// A page that says why nothing was translated, for the 读屏全文 window:
+    /// a language that is off or not supported is a notice, not an error.
+    static func notice(_ message: String, settings: AppSettings = AppSettings()) -> Data {
+        let scheme = settings.appearance == .dark ? "dark" : (settings.appearance == .light ? "light" : "light dark")
+        let html = """
+        <!doctype html><html lang="zh-Hans"><head><meta charset="utf-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+        <meta name="color-scheme" content="\(scheme)"><title>读屏</title>
+        <style>
+        body { font: -apple-system-body; margin: 0; padding: 32px 24px; line-height: 1.6; }
+        h1 { font-size: 1.2em; margin: 0 0 12px; }
+        p { margin: 0 0 10px; color: #555; }
+        @media (prefers-color-scheme: dark) { p { color: #aaa; } }
+        </style></head><body>
+        <h1>读屏没有翻译这张截图</h1>
+        <p>\(escaped(message))</p>
+        </body></html>
+        """
+        return Data(html.utf8)
+    }
+
     static func spaceClass(_ spacing: ScreenLayout.Spacing) -> String {
         switch spacing { case .tight: return ""; case .small: return " s1"; case .section: return " s2" }
     }

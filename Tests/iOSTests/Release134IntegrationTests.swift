@@ -94,10 +94,8 @@ final class Release134IntegrationTests: XCTestCase {
         XCTAssertFalse(model.targetResolution(store.settings).switched)
         model.translate(); try await waitForIdle(model)
         XCTAssertEqual(model.result?.target, "中文"); XCTAssertNil(model.result?.targetNote)
-        // 识图 reads the picture only when it is sent, so the page shows the
-        // selected language; since 1.4.0 the result says if it changed.
-        try store.change { $0.source = .automatic; $0.mode = .visual }
-        XCTAssertFalse(model.targetResolution(store.settings).switched)
+        // The 1.x 识图 mode is gone in 2.0: 看图讲解 is a button of the AI part
+        // and its result says if the language changed.
     }
 
     func testThePriorityOrderDecidesTheNewTarget() async throws {

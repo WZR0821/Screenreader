@@ -222,6 +222,29 @@ enum LanguageGuess {
     }()
 }
 
+extension LanguageGuess {
+    /// Japanese, simplified or traditional Chinese for text written in kanji
+    /// and kana, or nil when it could be more than one of them.
+    static func cjkLanguage(_ text: String) -> TargetLanguage? {
+        let tally = Tally.lines(of: text).all
+        guard tally.kana + tally.han >= 2 else { return nil }
+        func count(_ script: Script) -> Int { tally.counts[script.rawValue] }
+        let japanese = tally.kana + 2 * count(.japaneseOnly)
+        let chinese = 2 * (count(.chineseSimplified) + count(.chineseTraditional) + count(.chineseCommon))
+        let simplified = count(.chineseSimplified) + count(.sharedSimplified)
+        let traditional = count(.chineseTraditional) + count(.sharedTraditional)
+        if japanese == 0, chinese == 0 {
+            // Kanji both languages use. Both simplified and traditional forms
+            // in one text happen only in Japanese.
+            return simplified > 0 && traditional > 0 ? .japanese : nil
+        }
+        // One decorative の in a Chinese text is not Japanese.
+        if japanese >= 2, japanese * 2 >= chinese { return .japanese }
+        guard chinese > japanese * 2 else { return nil }
+        return traditional > simplified ? .traditionalChinese : .simplifiedChinese
+    }
+}
+
 /// The settings a translation actually runs with, and why they differ from
 /// the ones selected.
 struct TargetResolution: Equatable {
@@ -238,16 +261,27 @@ struct TargetResolution: Equatable {
 extension AppSettings {
     static let defaultLanguagePriority: [TargetLanguage] = [.simplifiedChinese, .japanese, .english]
 
-    /// Every language exactly once, keeping the saved order.
-    static func normalizedPriority(_ saved: [TargetLanguage]) -> [TargetLanguage] {
+    /// Every enabled language exactly once, keeping the saved order. Languages
+    /// switched on later join after the ones already in order.
+    static func normalizedPriority(_ saved: [TargetLanguage],
+                                   enabled: [TargetLanguage] = TargetLanguage.defaultEnabled) -> [TargetLanguage] {
         var order: [TargetLanguage] = []
-        for language in saved + defaultLanguagePriority where !order.contains(language) { order.append(language) }
+        for language in saved + defaultLanguagePriority + TargetLanguage.allCases
+        where enabled.contains(language) && !order.contains(language) { order.append(language) }
         return order
+    }
+
+    /// The enabled languages in `TargetLanguage` order: at least two, and
+    /// always the ones in use (`keeping`).
+    static func normalizedLanguages(_ saved: [TargetLanguage], keeping: [TargetLanguage] = []) -> [TargetLanguage] {
+        var chosen = Set(saved + keeping)
+        for language in TargetLanguage.defaultEnabled where chosen.count < 2 { chosen.insert(language) }
+        return TargetLanguage.allCases.filter(chosen.contains)
     }
 
     /// What text already in `language` is translated into instead.
     func fallbackTarget(for language: TargetLanguage) -> TargetLanguage {
-        Self.normalizedPriority(languagePriority).first { $0 != language } ?? language
+        Self.normalizedPriority(languagePriority, enabled: enabledLanguages).first { $0 != language } ?? language
     }
 
     /// With 自动识别, text that is already in the target language goes to the
@@ -255,10 +289,19 @@ extension AppSettings {
     /// is a decision and is never overridden.
     func resolvingTarget(for text: String, origin: LanguageGuess.Origin) -> TargetResolution {
         var resolution = TargetResolution(settings: self, requested: target)
-        guard smartTarget, source == .automatic,
-              LanguageGuess.isWritten(text, in: target, origin: origin, priority: languagePriority) else { return resolution }
+        guard smartTarget, source == .automatic, isWritten(text, in: target, origin: origin) else { return resolution }
         resolution.settings.source = SourceLanguage(target: target)
         resolution.settings.target = fallbackTarget(for: target)
         return resolution
+    }
+
+    /// Chinese, Japanese and English keep the careful check of 1.3.4–1.4.0;
+    /// the languages added in 2.0 go by their script and the system's recognizer.
+    private func isWritten(_ text: String, in language: TargetLanguage, origin: LanguageGuess.Origin) -> Bool {
+        if TargetLanguage.defaultEnabled.contains(language) {
+            return LanguageGuess.isWritten(text, in: language, origin: origin,
+                                           priority: Self.normalizedPriority(languagePriority, enabled: enabledLanguages))
+        }
+        return LanguageIdentification.identify(text, origin: origin) == .supported(language)
     }
 }

@@ -12,6 +12,15 @@ enum DebugFixtures {
         return args.contains("--fixture-error") ? "error" : "success"
     }
 
+    @MainActor static func makeDictionary() -> DictionaryService {
+        let suite = "ScreenTranslate.UITest.Dictionary"
+        let defaults = UserDefaults(suiteName: suite)!
+        defaults.removePersistentDomain(forName: suite)
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("ScreenTranslate.UITest.Dictionary")
+        try? FileManager.default.removeItem(at: directory)
+        return DictionaryService(directory: directory, defaults: defaults)
+    }
+
     @MainActor static func makeStore() -> SettingsStore {
         let suite = "ScreenTranslate.UITest"
         let defaults = UserDefaults(suiteName: suite)!
@@ -33,11 +42,17 @@ enum DebugFixtures {
         // The long fixture answers in Chinese whatever it is asked. Its test takes a
         // screenshot of a Chinese screen, which 语言优先级 would send to Japanese.
         if ProcessInfo.processInfo.arguments.contains("--fixture-long") { settings.smartTarget = false }
-        if ProcessInfo.processInfo.arguments.contains("--fixture-layout") { settings.mode = .professional }
+        // The fixture answers each protocol differently: keep the layout fixed
+        // instead of letting 自动 choose by the text.
+        settings.aiLayout = .concise
+        if ProcessInfo.processInfo.arguments.contains("--fixture-layout") { settings.mode = .professional; settings.aiLayout = .detailed }
+        // 总是精细 with the ordinary fixture replies (第N块).
+        if ProcessInfo.processInfo.arguments.contains("--fixture-detailed") { settings.mode = .professional; settings.aiLayout = .detailed }
         settings.imageOverlay = ProcessInfo.processInfo.arguments.contains("--fixture-image-overlay")
         if ProcessInfo.processInfo.arguments.contains("--fixture-japanese") {
-            settings.mode = .professional; settings.source = .japanese
+            settings.mode = .professional; settings.aiLayout = .detailed; settings.source = .japanese
         }
+        settings.visualProofread = ProcessInfo.processInfo.arguments.contains("--fixture-proofread")
         if ProcessInfo.processInfo.arguments.contains("--fixture-reader") {
             settings.reader = .init(textSize: .large, spacing: .relaxed, showOriginal: true)
             settings.appearance = .light; settings.accentTheme = .blue
@@ -76,6 +91,11 @@ enum DebugFixtures {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [DebugFixtureURLProtocol.self]
         return APIClient(session: URLSession(configuration: configuration))
+    }
+
+    /// 快速 in UI tests: the simulator has no system translation.
+    static func quickTranslation(_ text: String, target: TargetLanguage) -> String {
+        "［\(target.title)］" + text
     }
 
     @MainActor static func image() -> Data {

@@ -121,8 +121,9 @@ final class OneScreenUITests: XCTestCase {
     @MainActor func testAPageALittleTooTallScrollsAndComesBack() {
         // Take more and more off the bottom until the translation page cannot
         // be that short. It is then too tall by less than the large title is
-        // high: it scrolls, the title gives way, and both come back.
-        var shorter = 60, start: [String: CGFloat] = [:]
+        // high: it scrolls, the title gives way, and both come back. Since 2.0
+        // the input card gives way first, so this starts lower.
+        var shorter = 210, start: [String: CGFloat] = [:]
         repeat {
             app?.terminate()
             shorter += 10
@@ -130,7 +131,7 @@ final class OneScreenUITests: XCTestCase {
             XCTAssertTrue(lastRecent.waitForExistence(timeout: 5))
             start = reading("translationScroll")
             print("ONESCREEN shorter=\(shorter) \(start)")
-        } while (start["content"] ?? 0) <= (start["room"] ?? 0) + 1 && shorter < 220
+        } while (start["content"] ?? 0) <= (start["room"] ?? 0) + 1 && shorter < 320
         XCTAssertGreaterThan(start["content"] ?? 0, (start["room"] ?? 0) + 1, "−\(shorter): \(start)")
         let bar = app.navigationBars["翻译"], last = lastRecent
         let barHeight = bar.frame.height, lastTop = last.frame.minY

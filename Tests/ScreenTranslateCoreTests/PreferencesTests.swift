@@ -69,12 +69,16 @@ final class PreferencesTests: XCTestCase {
             let json = Data("{\"mode\":\"\(mode)\",\"quickEngine\":\"system\"}".utf8)
             let value = try JSONDecoder().decode(AppSettings.self, from: json)
             XCTAssertEqual(value.translationService, .api)
-            XCTAssertEqual(value.mode.rawValue, mode)
+            // 2.0: 专业 stays as the 精细 layout; 识图 opens as AI with 看图讲解 a button.
+            XCTAssertEqual(value.mode, mode == "visual" ? .quick : .professional)
+            XCTAssertEqual(value.aiLayout, mode == "professional" ? .detailed : .automatic)
             XCTAssertEqual(value.historyLimit, 30)
             XCTAssertEqual(value.accentTheme, .blue)
         }
+        // 2.0: 系统翻译 became the 快速 part, and the AI part always uses the API.
         let quick = try JSONDecoder().decode(AppSettings.self, from: Data(#"{"mode":"quick","quickEngine":"system"}"#.utf8))
-        XCTAssertEqual(quick.translationService, .system)
+        XCTAssertEqual(quick.translationService, .api)
+        XCTAssertEqual(quick.defaultModule, .quick)
     }
 
     func testAppearanceAndReaderSurviveReloadAndNormalizeInvalidValues() throws {

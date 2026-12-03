@@ -47,7 +47,8 @@ final class ShortcutsSystemTests: XCTestCase {
         for _ in 0..<15 {
             if system.webViews["QLWKWebViewControllerWkWebViewAccessibilityIdentifier"].waitForExistence(timeout: 3) { break }
             for owner in [shortcuts, system] {
-                let choice = owner.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "快速")).firstMatch
+                // 2.0 names the choices AI · 简洁 / AI · 精细 / AI · 看图讲解.
+                let choice = owner.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "AI · 简洁")).firstMatch
                 if choice.exists {
                     let modes = XCTAttachment(screenshot: system.screenshot())
                     modes.name = "操作按钮选择模式"; modes.lifetime = .keepAlways; add(modes)
@@ -143,7 +144,8 @@ final class ShortcutsSystemTests: XCTestCase {
         for _ in 0..<10 {
             if reader.waitForExistence(timeout: 3) { break }
             for owner in [shortcuts, system] {
-                let choice = owner.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "快速")).firstMatch
+                // 2.0 names the choices AI · 简洁 / AI · 精细 / AI · 看图讲解.
+                let choice = owner.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "AI · 简洁")).firstMatch
                 if choice.exists { choice.tap() }
                 for label in ["始终允许", "Always Allow", "允许一次", "Allow Once", "允许", "Allow"] {
                     if owner.buttons[label].exists { owner.buttons[label].tap(); break }

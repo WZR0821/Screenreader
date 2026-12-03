@@ -23,7 +23,8 @@ final class TranslationPolishUITests: XCTestCase {
         XCTAssertFalse(app.buttons["recentResultButton"].exists)
         XCTAssertTrue(app.navigationBars["翻译"].exists)
         let editor = app.textViews["sourceEditor"], button = app.buttons["translateButton"]
-        XCTAssertLessThan(editor.frame.height, 190)
+        // 2.0: the reader asked for a bigger box; 1.x kept it under 190 points.
+        XCTAssertGreaterThan(editor.frame.height, 190)
         XCTAssertTrue(app.staticTexts["最近翻译"].exists)
         let panel = app.descendants(matching: .any)["translationInputPanel"]
         for identifier in ["choosePhoto", "takePhoto", "pasteInput", "translateButton"] {

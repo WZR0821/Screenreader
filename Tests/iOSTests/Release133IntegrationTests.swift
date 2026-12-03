@@ -45,6 +45,8 @@ final class Release133IntegrationTests: XCTestCase {
         }
         var settings = AppSettings(); settings.provider = .custom; settings.source = .english; settings.cacheTranslations = false
         settings.configuration.baseURL = "https://mock.test"; settings.configuration.model = "fixture"
+        // 2.0: a menu with prices goes 精细 by itself; 总是简洁 keeps the numbered lines.
+        settings.aiLayout = .concise
         XCTAssertTrue(TranslationPipeline.sendsBlocks(settings))
         let pipeline = TranslationPipeline(client: APIClient(session: session))
         let quick = try await pipeline.image(Self.menu(), settings: settings, key: "fixture-key")
@@ -54,7 +56,7 @@ final class Release133IntegrationTests: XCTestCase {
         XCTAssertFalse(ImageTranslationLayout.items(in: quick).isEmpty, "原图直译 can place it without another request")
         XCTAssertTrue(quick.translated.contains("咖啡") && quick.translated.contains("450"))
 
-        settings.mode = .professional
+        settings.aiLayout = .detailed
         let overlay = try await pipeline.image(Self.menu(), settings: settings, key: "fixture-key")
         XCTAssertFalse(ImageTranslationLayout.items(in: overlay).isEmpty)
         XCTAssertTrue(overlay.blocks!.allSatisfy { $0.sourceBox?.isValid == true })
@@ -87,7 +89,7 @@ final class Release133IntegrationTests: XCTestCase {
         let keychain = KeychainStore(service: suite)
         defer { defaults.removePersistentDomain(forName: suite); try? keychain.write("", provider: .custom) }
         let store = SettingsStore(defaults: defaults, keychain: keychain)
-        var settings = AppSettings(); settings.provider = .custom; settings.source = .english
+        var settings = AppSettings(); settings.provider = .custom; settings.source = .english; settings.aiLayout = .concise
         settings.saveRecentResult = false; settings.cacheTranslations = false
         settings.configuration.baseURL = "https://mock.test/v1"; settings.configuration.model = "fixture"
         try store.save(settings, keys: [AIProvider.custom.rawValue: "fixture-key"])

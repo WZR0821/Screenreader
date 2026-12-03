@@ -36,15 +36,39 @@ struct OCRResult {
 }
 
 struct OCRService {
-    func recognize(_ data: Data, source: SourceLanguage = .automatic, customWords: [String] = [], cleanScreenText: Bool = true, mode: TranslationMode = .professional, direction: OCRTextDirection = .automatic) async throws -> OCRResult {
+    func recognize(_ data: Data, source: SourceLanguage = .automatic, customWords: [String] = [], cleanScreenText: Bool = true, mode: TranslationMode = .professional, direction: OCRTextDirection = .automatic, enabled: [TargetLanguage] = TargetLanguage.defaultEnabled) async throws -> OCRResult {
         guard data.count <= 25 * 1_024 * 1_024 else { throw TranslationError.imageTooLarge }
         // Vision is synchronous; keep it off the UI and App Intent presentation thread.
-        let worker = Task.detached(priority: .userInitiated) { try Self.recognizeSynchronously(data, source: source, customWords: customWords, cleanScreenText: cleanScreenText, mode: mode, direction: direction) }
+        let worker = Task.detached(priority: .userInitiated) { try Self.recognizeSynchronously(data, source: source, customWords: customWords, cleanScreenText: cleanScreenText, mode: mode, direction: direction, enabled: enabled) }
         // Stopping returns at once; Vision's current pass is abandoned.
         return try await PromptCancellation.value(of: worker)
     }
 
-    static func recognizeSynchronously(_ data: Data, source language: SourceLanguage = .automatic, customWords: [String] = [], cleanScreenText: Bool = true, mode: TranslationMode = .professional, direction: OCRTextDirection = .automatic) throws -> OCRResult {
+    /// One quick reading with every language Vision knows, only to tell which
+    /// language a screenshot is in. Its text is never translated.
+    func probe(_ data: Data) async throws -> String {
+        let worker = Task.detached(priority: .userInitiated) { () throws -> String in
+            guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+                  let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                    kCGImageSourceCreateThumbnailFromImageAlways: true,
+                    kCGImageSourceCreateThumbnailWithTransform: true,
+                    // Enough to tell the language, and much quicker than the full picture.
+                    kCGImageSourceThumbnailMaxPixelSize: 1_600] as CFDictionary) else { throw TranslationError.invalidImage }
+            try Task.checkCancellation()
+            let request = VNRecognizeTextRequest()
+            request.recognitionLevel = .accurate
+            request.usesLanguageCorrection = false
+            request.automaticallyDetectsLanguage = true
+            let supported = try request.supportedRecognitionLanguages()
+            request.recognitionLanguages = SourceLanguage.probeRecognitionLanguages.filter { supported.contains($0) }
+            request.minimumTextHeight = 0.004
+            try VNImageRequestHandler(cgImage: image).perform([request])
+            return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: "\n")
+        }
+        return try await PromptCancellation.value(of: worker)
+    }
+
+    static func recognizeSynchronously(_ data: Data, source language: SourceLanguage = .automatic, customWords: [String] = [], cleanScreenText: Bool = true, mode: TranslationMode = .professional, direction: OCRTextDirection = .automatic, enabled: [TargetLanguage] = TargetLanguage.defaultEnabled) throws -> OCRResult {
         let started = ProcessInfo.processInfo.systemUptime
         try Task.checkCancellation()
         let japaneseWords = language == .japanese || language == .automatic ? JapaneseText.recognitionWords : []
@@ -82,7 +106,7 @@ struct OCRService {
             request.usesLanguageCorrection = mode != .quick
             request.automaticallyDetectsLanguage = language == .automatic
             let supported = try request.supportedRecognitionLanguages()
-            request.recognitionLanguages = language.recognitionLanguages.filter { supported.contains($0) }
+            request.recognitionLanguages = language.recognitionLanguages(enabled: enabled).filter { supported.contains($0) }
             request.customWords = recognitionWords
             request.minimumTextHeight = 0.002
             try VNImageRequestHandler(cgImage: tile).perform([request])
@@ -156,7 +180,7 @@ struct OCRService {
                 try Task.checkCancellation()
                 attempts += 1; reviewedLineIndices.insert(index)
                 do {
-                    if let improved = try refine(lines[index], image: image, language: language, customWords: recognitionWords, japaneseContext: japaneseContext) {
+                    if let improved = try refine(lines[index], image: image, language: language, customWords: recognitionWords, japaneseContext: japaneseContext, enabled: enabled) {
                         lines[index] = improved; recovered += 1
                     }
                 } catch is CancellationError { throw CancellationError() }
@@ -179,7 +203,7 @@ struct OCRService {
                 guard ProcessInfo.processInfo.systemUptime - refinementStarted < refinementBudget else { break }
                 attempts += 1
                 do {
-                    if let value = try recoverField(box, image: image, language: language, customWords: recognitionWords, japaneseContext: japaneseContext) {
+                    if let value = try recoverField(box, image: image, language: language, customWords: recognitionWords, japaneseContext: japaneseContext, enabled: enabled) {
                         reviewedFieldIndices.insert(lines.count)
                         lines.append(value); recovered += 1
                     }
@@ -214,7 +238,7 @@ struct OCRService {
     }
 
     private static func recoverField(_ box: OCRTextBox, image: CGImage, language: SourceLanguage,
-                                     customWords: [String], japaneseContext: Bool) throws -> RecognizedLine? {
+                                     customWords: [String], japaneseContext: Bool, enabled: [TargetLanguage]) throws -> RecognizedLine? {
         let w = Double(image.width), h = Double(image.height)
         let rect = CGRect(x: box.x * w, y: (1 - box.y - box.height) * h,
                           width: box.width * w, height: box.height * h)
@@ -247,7 +271,7 @@ struct OCRService {
             request.recognitionLevel = .accurate; request.usesLanguageCorrection = false
             request.automaticallyDetectsLanguage = false
             let supported = try request.supportedRecognitionLanguages()
-            request.recognitionLanguages = (japaneseContext ? ["ja-JP", "en-US"] : language.recognitionLanguages)
+            request.recognitionLanguages = (japaneseContext ? ["ja-JP", "en-US"] : language.recognitionLanguages(enabled: enabled))
                 .filter { supported.contains($0) }
             request.customWords = customWords; request.minimumTextHeight = 0.001
             try VNImageRequestHandler(cgImage: enlarged).perform([request]); try Task.checkCancellation()
@@ -275,7 +299,7 @@ struct OCRService {
     }
 
     private static func refine(_ line: RecognizedLine, image: CGImage, language: SourceLanguage,
-                               customWords: [String], japaneseContext: Bool) throws -> RecognizedLine? {
+                               customWords: [String], japaneseContext: Bool, enabled: [TargetLanguage]) throws -> RecognizedLine? {
         let w = Double(image.width), h = Double(image.height)
         let bounds = CGRect(x: line.x * w, y: (1 - line.y - line.height) * h,
                             width: line.width * w, height: line.height * h)
@@ -346,7 +370,7 @@ struct OCRService {
         request.recognitionLevel = .accurate; request.usesLanguageCorrection = true
         request.automaticallyDetectsLanguage = language == .automatic
         let supported = try request.supportedRecognitionLanguages()
-        request.recognitionLanguages = language.recognitionLanguages.filter { supported.contains($0) }
+        request.recognitionLanguages = language.recognitionLanguages(enabled: enabled).filter { supported.contains($0) }
         request.customWords = Array(customWords.prefix(100)); request.minimumTextHeight = 0.001
         try VNImageRequestHandler(cgImage: enlarged).perform([request])
         try Task.checkCancellation()

@@ -29,18 +29,20 @@ final class ModeIntegrationTests: XCTestCase {
         XCTAssertEqual(store.settings.mode, .visual); XCTAssertEqual(store.settings.translationService, .api)
     }
 
-    func testSystemChoiceDoesNotRequireAPIKeyOrSendNetworkRequest() throws {
+    /// 2.0: 快速 is the system translation, without a key or a request; the
+    /// simulator has none, and says so.
+    func testQuickNeedsNoKeyAndSendsNothing() throws {
         #if targetEnvironment(simulator)
         let suite = "ScreenTranslate.SystemTest.\(UUID())"
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
         let store = SettingsStore(defaults: defaults, keychain: KeychainStore(service: suite))
-        var settings = AppSettings(); settings.mode = .quick; settings.quickEngine = .system
-        try store.save(settings, keys: [:])
-        let model = TranslationViewModel(store: store)
-        model.text = "Hello"; model.translate()
-        XCTAssertEqual(model.error, TranslationError.systemUnavailable.localizedDescription)
-        XCTAssertFalse(model.busy); XCTAssertNil(model.systemRequest)
+        try store.save(AppSettings(), keys: [:])
+        let quick = QuickTranslator(store: store)
+        quick.request("Hello", settings: store.settings, origin: .keyboard)
+        guard case .notice(let message) = quick.status else { return XCTFail("\(quick.status)") }
+        XCTAssertTrue(message.contains("模拟器"))
+        XCTAssertNil(quick.configuration)
         #endif
     }
 
@@ -49,10 +51,9 @@ final class ModeIntegrationTests: XCTestCase {
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
         let store = SettingsStore(defaults: defaults)
-        var settings = AppSettings(); settings.mode = .visual
-        try store.save(settings, keys: [:])
+        try store.save(AppSettings(), keys: [:])
         let model = TranslationViewModel(store: store)
-        model.text = "Hello"; model.translate()
+        model.text = "Hello"; model.translate(visual: true)
         XCTAssertEqual(model.error, TranslationError.imageRequired.localizedDescription)
         XCTAssertFalse(model.busy)
     }

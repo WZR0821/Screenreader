@@ -1,0 +1,17 @@
+{"id":"1358280","k":["食べる","喰べる"],"r":["たべる"],"uk":false,"p":1,"s":[{"pos":["v1","vt"],"zh":"吃；食用","en":["to eat"]},{"pos":["v1","vt"],"zh":"生活；谋生","en":["to live on (e.g. a salary)","to live off","to subsist on"]}]}
+{"id":"1352910","k":["書く"],"r":["かく"],"uk":false,"p":1,"s":[{"pos":["v5k","vt"],"zh":"写；书写","en":["to write","to compose","to pen"]},{"pos":["v5k","vt"],"zh":"画；描绘","en":["to draw","to paint"]}]}
+{"id":"1578850","k":["行く","往く"],"r":["いく","ゆく"],"uk":false,"p":1,"s":[{"pos":["v5k-s","vi"],"zh":"去；往","en":["to go","to move (towards)","to head (towards)"]}]}
+{"id":"1547720","k":["来る"],"r":["くる"],"uk":false,"p":1,"s":[{"pos":["vk","vi"],"zh":"来；到来","en":["to come (spatially or temporally)","to approach","to arrive"]}]}
+{"id":"1157170","k":["為る"],"r":["する"],"uk":true,"p":1,"s":[{"pos":["vs-i"],"zh":"做；干","en":["to do","to carry out","to perform"]}]}
+{"id":"1280140","k":["高い"],"r":["たかい"],"uk":false,"p":1,"s":[{"pos":["adj-i"],"zh":"高的","en":["high","tall"]},{"pos":["adj-i"],"zh":"贵的","en":["expensive","high-priced"]}]}
+{"id":"1586260","k":["静か"],"r":["しずか"],"uk":false,"p":1,"s":[{"pos":["adj-na"],"zh":"安静；寂静","en":["quiet","silent"]}]}
+{"id":"1403880","k":["勉強"],"r":["べんきょう"],"uk":false,"p":1,"s":[{"pos":["n","vs","vt","vi"],"zh":"学习；用功","en":["study"]}]}
+{"id":"1444150","k":["東京"],"r":["とうきょう"],"uk":false,"p":1,"s":[{"pos":["n"],"zh":"东京","en":["Tokyo"]}]}
+{"id":"1450500","k":["東京駅"],"r":["とうきょうえき"],"uk":false,"p":2,"s":[{"pos":["n"],"zh":"东京站","en":["Tokyo Station"]}]}
+{"id":"1464530","k":["日本語"],"r":["にほんご","にっぽんご"],"uk":false,"p":1,"s":[{"pos":["n"],"zh":"日语","en":["Japanese (language)"]}]}
+{"id":"1198180","k":["会う","逢う"],"r":["あう"],"uk":false,"p":1,"s":[{"pos":["v5u","vi"],"zh":"见面；相遇","en":["to meet","to encounter","to see"]}]}
+{"id":"1259290","k":["見る"],"r":["みる"],"uk":false,"p":1,"s":[{"pos":["v1","vt"],"zh":"看；观看","en":["to see","to look","to watch"]}]}
+{"id":"1467640","k":["読む"],"r":["よむ"],"uk":false,"p":1,"s":[{"pos":["v5m","vt"],"zh":"读；阅读","en":["to read"]}]}
+{"id":"1206730","k":["学校"],"r":["がっこう"],"uk":false,"p":1,"s":[{"pos":["n"],"zh":"学校","en":["school"]}]}
+{"id":"1002250","k":[],"r":["ありがとう"],"uk":true,"p":1,"s":[{"pos":["int"],"zh":"谢谢","en":["thank you","thanks"]}]}
+{"id":"1469800","k":[],"r":["は"],"uk":false,"p":1,"s":[{"pos":["prt"],"zh":"（提示主题）","en":["indicates sentence topic"]}]}

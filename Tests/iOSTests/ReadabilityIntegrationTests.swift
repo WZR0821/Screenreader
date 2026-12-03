@@ -20,7 +20,9 @@ final class ReadabilityIntegrationTests: XCTestCase {
         XCTAssertTrue(paired.contains("<section class=\"original\"><h2>原文</h2><p>Original: 450 yen &lt; 500</p></section>"))
         XCTAssertTrue(paired.contains("id=\"show-original\" checked"))
         XCTAssertFalse(paired.contains("<details"))
-        for unrelated in ["ENGINE_SHOULD_NOT_APPEAR", "WARNING_SHOULD_NOT_APPEAR", "WPS Office", "<aside>", "onclick=", "<script>"] {
+        // 1.5.3: the window shows the result's notice (识字提示 and the like) above the text.
+        XCTAssertTrue(html.contains("<p class=\"reader-warning\"><strong>提示</strong>　WARNING_SHOULD_NOT_APPEAR</p>"))
+        for unrelated in ["ENGINE_SHOULD_NOT_APPEAR", "WPS Office", "<aside>", "onclick=", "<script>"] {
             XCTAssertFalse(html.contains(unrelated), unrelated)
         }
         XCTAssertFalse(html.contains("position:fixed"), "Document must not cover or imitate system controls")
@@ -74,7 +76,10 @@ final class ReadabilityIntegrationTests: XCTestCase {
             let data = try JSONSerialization.data(withJSONObject: ["choices": [["finish_reason": "stop", "message": ["content": response]]]])
             return (200, data)
         }
-        var settings = AppSettings(); settings.provider = .custom; settings.mode = .professional
+        var settings = AppSettings(); settings.provider = .custom; settings.mode = .professional; settings.aiLayout = .detailed
+        // One request carries the whole screen. 看图校对 (2.0) of an unsure
+        // reading would add a second one with the picture; it has tests of its own.
+        settings.visualProofread = false
         settings.configuration.baseURL = "https://mock.test"; settings.configuration.model = "fixture"
         let result = try await TranslationPipeline(client: APIClient(session: session)).image(Data(contentsOf: url), settings: settings, key: "fixture-key")
         XCTAssertEqual(counter.value, 1)

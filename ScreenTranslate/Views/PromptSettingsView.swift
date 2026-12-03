@@ -21,16 +21,16 @@ struct PromptSettingsView: View {
     var body: some View {
         Form {
             Section {
-                Picker("模式", selection: $selectedMode) {
+                Picker("排版", selection: $selectedMode) {
                     ForEach(TranslationMode.allCases) { Text($0.title).tag($0) }
                 }.pickerStyle(.segmented).accessibilityIdentifier("promptModePicker")
-                Text("每种 API 模式都有独立的默认要求和自定义提示词。系统翻译不使用提示词。")
+                Text("AI 模块的简洁排版、精细排版和看图讲解各有一套默认要求，可以分别自定义。快速模块用系统翻译，不使用提示词。")
                     .font(.footnote).foregroundStyle(.secondary)
             }
             Section {
                 ZStack(alignment: .topLeading) {
                     if prompt.wrappedValue.isEmpty {
-                        Text("填写\(selectedMode.title)模式的翻译要求…")
+                        Text("填写“\(selectedMode.title)”的翻译要求…")
                             .foregroundStyle(.tertiary).padding(.top, 8).padding(.leading, 4)
                             .allowsHitTesting(false)
                     }
@@ -47,8 +47,8 @@ struct PromptSettingsView: View {
                     Button("恢复默认") { prompt.wrappedValue = "" }
                         .font(.caption).frame(minHeight: 44).accessibilityIdentifier("resetPromptButton")
                 }
-            } header: { Text("\(selectedMode.title)模式要求").sectionTitle() } footer: {
-                Text("留空即使用该模式的默认要求。可调整措辞与术语，事实、目标语言和模式结构仍会保留。保存会将三种模式的草稿同步用于 App 和操作按钮。")
+            } header: { Text("\(selectedMode.title)的要求").sectionTitle() } footer: {
+                Text("留空即使用默认要求。可调整措辞与术语，事实、目标语言和排版结构仍会保留。保存后三套提示词同时用于 App 和操作按钮。")
             }
             Section {
                 DisclosureGroup("可用变量") {
@@ -90,7 +90,7 @@ struct PromptSettingsView: View {
         editing = false
         var settings = store.settings
         for mode in TranslationMode.allCases { settings.setPrompt(drafts[mode.rawValue] ?? "", for: mode) }
-        do { try store.save(settings, keys: [:]); error = nil; notice = "三种模式的提示词已保存。"; return true }
+        do { try store.save(settings, keys: [:]); error = nil; notice = "三套提示词已保存。"; return true }
         catch { self.error = error.localizedDescription; notice = nil; return false }
     }
     private func token(_ token: String, _ label: String) -> some View {

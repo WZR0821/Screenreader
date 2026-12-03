@@ -26,13 +26,14 @@ struct TranslationPipeline {
         let clean = cleanScreenText ?? settings.cleanScreenText
         let generation = await ocrCache.generationToken()
         let identity = settings.cacheTranslations ? try OCRCache.key(data: data, source: settings.source,
-            customWords: words, cleanScreenText: clean, mode: settings.mode, direction: direction) : nil
+            customWords: words, cleanScreenText: clean, mode: settings.mode, direction: direction,
+            enabled: settings.enabledLanguages) : nil
         if let identity, let hit = await ocrCache.value(for: identity) {
             try Task.checkCancellation()
             return hit
         }
         let result = try await ocr.recognize(data, source: settings.source, customWords: words,
-            cleanScreenText: clean, mode: settings.mode, direction: direction)
+            cleanScreenText: clean, mode: settings.mode, direction: direction, enabled: settings.enabledLanguages)
         try Task.checkCancellation()
         if let identity { await ocrCache.insert(result, for: identity, generation: generation) }
         return result
@@ -54,6 +55,15 @@ struct TranslationPipeline {
               onPartial: APIClient.PartialHandler? = nil) async throws -> TranslationResult {
         let started = Date()
         let clean = try TextPreparation.validated(text)
+        var selected = selected
+        if let origin {
+            // 自动识别 says so when the text is in a language that is off or
+            // not supported, instead of sending it.
+            if selected.source == .automatic, selected.mode != .visual {
+                try LanguageIdentification.check(clean, origin: origin, enabled: selected.enabledLanguages)
+            }
+            selected = selected.forAI(text: clean, blocks: readingBlocks)
+        }
         let resolution = origin.map { selected.resolvingTarget(for: clean, origin: $0) }
         let settings = resolution?.settings ?? selected
         _ = try TextPreparation.instructions(settings: settings)
@@ -144,12 +154,63 @@ struct TranslationPipeline {
             result.requestSeconds = Date().timeIntervalSince(requestStarted)
             return result
         }
-        let recognized = try await recognize(data, settings: settings, direction: direction)
+        let read = try await readScreenshot(data, settings: settings, key: key, direction: direction)
         let recognitionSeconds = Date().timeIntervalSince(started)
-        var result = try await recognizedText(recognized, settings: settings, key: key, onPartial: onPartial)
+        var result = try await recognizedText(read.result, settings: settings, key: key, proofread: read.proofread, onPartial: onPartial)
         result.recognitionSeconds = recognitionSeconds
         result.elapsed = Date().timeIntervalSince(started)
         return result
+    }
+
+    /// The AI part reads a screenshot one way, in the app and from 操作按钮:
+    /// with the second look at numbers, amounts and dates, the language check,
+    /// and 看图校对 when the reading is poor and a key is given. The layout is
+    /// chosen afterwards from what was read.
+    func readScreenshot(_ data: Data, settings: AppSettings, key: String?, direction: OCRTextDirection = .automatic,
+                        cleanScreenText: Bool? = nil) async throws -> (result: OCRResult, proofread: Int?) {
+        var reading = settings; reading.mode = .professional
+        var recognized = try await recognize(data, settings: reading, direction: direction, cleanScreenText: cleanScreenText)
+        try await probeLanguage(data, recognized: recognized, settings: settings)
+        var proofread: Int?
+        if let key, settings.visualProofread, recognized.lowConfidence,
+           let checked = try await proofreadOCR(data, recognized: recognized, settings: settings, key: key) {
+            recognized = checked.result; proofread = checked.fixes
+        }
+        return (recognized, proofread)
+    }
+
+    /// A screenshot the enabled languages could not read well gets a second
+    /// look with every language Vision knows. When that finds a language that
+    /// is off or not supported, 读屏 says so instead of translating garbage.
+    func probeLanguage(_ data: Data, recognized: OCRResult, settings: AppSettings) async throws {
+        guard settings.source == .automatic, settings.mode != .visual,
+              LanguageIdentification.shouldProbe(recognized.text, lowConfidence: recognized.lowConfidence,
+                                                 enabled: settings.enabledLanguages) else { return }
+        let text: String
+        do { text = try await ocr.probe(data) }
+        catch is CancellationError { throw CancellationError() }
+        catch { return }
+        guard let found = LanguageIdentification.identify(text, origin: .external) else { return }
+        // What the first reading could handle goes ahead as read.
+        if case .supported(let language) = found, LanguageIdentification.covers(language, enabled: settings.enabledLanguages) { return }
+        try LanguageIdentification.check(text, origin: .external, enabled: settings.enabledLanguages)
+    }
+
+    /// 看图校对. Nil when it could not run: no picture model, a long
+    /// screenshot, a failed request. The translation then goes ahead as read.
+    private func proofreadOCR(_ data: Data, recognized: OCRResult, settings: AppSettings,
+                           key: String) async throws -> (result: OCRResult, fixes: Int)? {
+        let lines = recognized.lines.map(\.text)
+        guard OCRProofreading.canCheck(lines) else { return nil }
+        do {
+            let image = try await ImagePreparation.vision(data).overview
+            let reply = try await client.ask(OCRProofreading.input(lines), instructions: OCRProofreading.instructions,
+                                             settings: settings, apiKey: key, timeout: 25, imageJPEG: image)
+            try Task.checkCancellation()
+            let fixes = OCRProofreading.corrections(reply, lines: lines)
+            return (fixes.isEmpty ? recognized : recognized.reviewing(fixes), fixes.count)
+        } catch is CancellationError { throw CancellationError() }
+        catch { return nil }
     }
 
     /// Opens the connection to the AI provider without sending the key or any content.
@@ -176,14 +237,18 @@ struct TranslationPipeline {
     }
 
     func recognizedText(_ recognized: OCRResult, settings: AppSettings, key: String, forceRefresh: Bool = false,
+                        proofread: Int? = nil,
                         onPartial: APIClient.PartialHandler? = nil) async throws -> TranslationResult {
         var uncertain = recognized.lowConfidence
         #if DEBUG
         if DebugFixtures.enabled && ProcessInfo.processInfo.arguments.contains("--fixture-uncertain") { uncertain = true }
         #endif
+        let note: String?
+        if let proofread, proofread > 0 { note = "部分文字不清晰，已让 AI 对照截图校正 \(proofread) 处，仍可核对原文。" }
+        else { note = uncertain ? "部分文字不清晰，可核对原文，或点“让 AI 看图”重试。" : nil }
         var result = try await text(recognized.text, settings: settings, key: key,
             source: recognized.languages,
-            initialWarning: uncertain ? "部分文字不清晰，可核对原文，或用识图模式重试。" : nil,
+            initialWarning: note,
             fromImageText: settings.cleanScreenText,
             readingBlocks: Self.sendsBlocks(settings) && !recognized.blocks.isEmpty ? recognized.blocks : nil,
             forceRefresh: forceRefresh,

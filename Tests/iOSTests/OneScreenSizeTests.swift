@@ -51,7 +51,9 @@ final class OneScreenSizeTests: XCTestCase {
         }
     }
 
-    /// The smallest phone iOS 18 runs on is too short for either page, so they scroll there.
+    /// The smallest phone iOS 18 runs on is too short for the settings page,
+    /// which scrolls there. Since 2.0 the translation page keeps one recent
+    /// row on so short a screen and still fits.
     func testThePagesScrollOnAPhoneTooShortForThem() throws {
         let phone = Phone(name: "SE-375x667", width: 375, height: 667, top: 20, bottom: 0)
         for page in [0, 1] {
@@ -59,8 +61,12 @@ final class OneScreenSizeTests: XCTestCase {
                 let window = try show(phone, page: page, store: store)
                 defer { window.isHidden = true; window.rootViewController = nil }
                 let scroll = try pageScroll(in: window)
-                XCTAssertGreaterThan(scroll.contentSize.height, room(of: scroll) + 1, "\(phone.name) page \(page)")
-                attach(picture(of: window), "1.3.2-size-\(phone.name)-page\(page)")
+                if page == 0 {
+                    XCTAssertEqual(scroll.contentSize.height, room(of: scroll), accuracy: 0.5, "\(phone.name) page \(page)")
+                } else {
+                    XCTAssertGreaterThan(scroll.contentSize.height, room(of: scroll) + 1, "\(phone.name) page \(page)")
+                }
+                attach(picture(of: window), "2.0-size-\(phone.name)-page\(page)")
             }
         }
     }

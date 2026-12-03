@@ -1,0 +1,35 @@
+{
+  "file": "Screenreader-iOS-v2.0.0-build39-unsigned.ipa",
+  "version": "2.0.0",
+  "build": "39",
+  "bundleIdentifier": "com.raydon.ScreenTranslate",
+  "bundleName": "Screenreader",
+  "cameraUsageDescription": "拍摄需要翻译的文字或图片；确认照片后立即开始翻译。",
+  "internalPromptPreview": "Removed",
+  "localizedDisplayNames": {
+    "en": "Screenreader",
+    "zh-Hans": "读屏"
+  },
+  "minimumOSVersion": "18.0",
+  "platform": "iphoneos",
+  "architecture": "arm64",
+  "signature": "Unsigned: codesign confirms all bundled Mach-O objects are not signed",
+  "embeddedProvisioningProfile": false,
+  "debugAndSimulationCode": "Excluded",
+  "debugSymbolsAndLocalBuildPaths": "Stripped and verified absent",
+  "appIntents": [
+    "ImageScreenshotIntent",
+    "QuickDocumentIntent",
+    "RecognizeScreenshotTextIntent",
+    "TranslateScreenshotDocumentIntent",
+    "TranslateScreenshotIntent",
+    "TranslateTextIntent"
+  ],
+  "dictionaries": {
+    "en-zh.sqlite": "ed6d3707d33ff106b9fbb02a07b7f3573fb8c615ec46853710840692209ba256",
+    "ja-zh.sqlite": "ee4c992a0d75622c57e39c31aee4802d92deb907ec1c7d401d2a06e10657b7cf"
+  },
+  "zipCRC": "Valid",
+  "bytes": 10204141,
+  "sha256": "dfbf922e15580d33aa4df14dc24bda6b72e844ddd783e73e29883f7e224489f3"
+}

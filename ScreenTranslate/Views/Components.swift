@@ -142,9 +142,12 @@ struct ResultContent: View {
         return { onReview(.init(result: result, blockID: $0)) }
     }
     var sourceImageData: Data? = nil
-    /// 原图直译 is an optional module: without it the result is text only.
+    /// Since 2.0 the translation on the picture has a page of its own (识图);
+    /// a result shows it inline only where a caller asks for it.
+    var allowsImageOverlay = false
+    @State private var lookingUp = false
     private var hasImageTranslation: Bool {
-        theme.settings.imageOverlay && sourceImageData != nil && !ImageTranslationLayout.items(in: result).isEmpty
+        allowsImageOverlay && sourceImageData != nil && !ImageTranslationLayout.items(in: result).isEmpty
     }
     var body: some View {
         let overlayAvailable = hasImageTranslation
@@ -159,6 +162,11 @@ struct ResultContent: View {
                 }
                 if JapaneseFurigana.isJapanese(target: result.target), let store {
                     FuriganaToggleButton(store: store)
+                }
+                if !result.original.isEmpty, !DictionaryService.shared.store.languages.isEmpty {
+                    Button { lookingUp = true } label: {
+                        Image(systemName: "character.book.closed").font(.system(size: 17)).frame(width: 44, height: 44)
+                    }.foregroundStyle(.secondary).accessibilityLabel("在原文里查词").accessibilityIdentifier("lookUpWords")
                 }
                 Button {
                     UIPasteboard.general.string = result.translated; copied = true; copyCount += 1
@@ -297,6 +305,11 @@ struct ResultContent: View {
             guard !Task.isCancelled else { return }
             copied = false
         }
+        .sheet(isPresented: $lookingUp) {
+            DictionaryLookupSheet(text: result.original, store: store ?? .shared)
+                .presentationDetents([.medium, .large]).presentationDragIndicator(.visible)
+                .environment(\.appTheme, theme)
+        }
         .sheet(isPresented: $showInformation) {
             TranslationInformationView(result: result)
                 .presentationDetents([.medium, .large]).presentationDragIndicator(.visible)
@@ -361,7 +374,7 @@ private struct TranslationInformationView: View {
                         Text(note).font(.subheadline).foregroundStyle(.secondary)
                             .accessibilityIdentifier("targetNoteInformation")
                     }
-                    LabeledContent("模式", value: result.mode?.title ?? "翻译")
+                    LabeledContent("模式", value: result.displayMode)
                     LabeledContent(hasReviews ? "初次翻译引擎" : "引擎", value: result.engine)
                     if result.usedCache == true { Label("复用译文", systemImage: "checkmark.circle") }
                 } header: { Text("翻译").sectionTitle() }
@@ -431,7 +444,7 @@ struct RecentResultView: View {
                                 VStack(alignment: .leading, spacing: 8) {
                                     Text(result.translated).font(.body).lineLimit(2)
                                     HStack(spacing: 6) {
-                                        Text("\(result.mode?.title ?? "翻译") · \(result.target)")
+                                        Text("\(result.displayMode) · \(result.target)")
                                         Spacer()
                                         Text(result.date, style: .time)
                                     }.font(.caption).foregroundStyle(.secondary)

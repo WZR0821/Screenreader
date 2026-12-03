@@ -2,31 +2,20 @@ import SwiftUI
 import PhotosUI
 import UniformTypeIdentifiers
 
-/// The height of the text editor. Left to itself it is as tall as its text,
-/// from `standard` up to `most`. It takes the height it is offered instead:
-/// more when the page has height to spare, and down to `least` when the page
-/// would not fit on the screen otherwise.
-private struct EditorHeight: Layout {
-    var least: CGFloat, standard: CGFloat, most: CGFloat
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let text = subviews.first?.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil)) ?? .zero
-        let height = proposal.height ?? max(text.height, standard)
-        return CGSize(width: proposal.width ?? text.width, height: min(max(height, least), max(most, standard)))
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        subviews.first?.place(at: bounds.origin, anchor: .topLeading,
-                              proposal: ProposedViewSize(width: bounds.width, height: nil))
-    }
-}
-
+/// The translation page: 快速, AI and 识图 share the languages and the input,
+/// and each shows its result its own way. 快速 translates on the phone as
+/// the reader types; AI opens the translation page; 识图 opens the picture
+/// with the translation on it.
 struct TranslationView: View {
     @Environment(\.appTheme) private var theme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var typeSize
     @ObservedObject var store: SettingsStore
+    @ObservedObject private var router = AppRouter.shared
     @StateObject private var model: TranslationViewModel
+    @StateObject private var quick: QuickTranslator
+    @StateObject private var imageModule: ImageModuleModel
+    @State private var module: AppModule
     @State private var photo: PhotosPickerItem?
     @State private var showCamera = false
     @State private var cameraDenied = false
@@ -34,13 +23,15 @@ struct TranslationView: View {
     @State private var cameraResult: Result<Data, Error>?
     @State private var showRecent = false
     @State private var showTranslationReader = false
+    @State private var showImagePage = false
     @State private var historySelectionID: UUID?
     @State private var blockReview: TranslationReviewSelection?
-    @State private var retryVisualRequested = false
+    @State private var dictionaryWord: String?
+    @State private var wordEntry: DictionaryEntry?
     @State private var swapAngle = 0.0
     @State private var swapCount = 0
+    @State private var quickCopied = 0
     @FocusState private var editing: Bool
-    @ScaledMetric(relativeTo: .body) private var minimumEditorHeight = 100
     @ScaledMetric(relativeTo: .body) private var inputFontSize = 20
 
     private var sourceLanguage: Binding<SourceLanguage> {
@@ -51,12 +42,6 @@ struct TranslationView: View {
     }
     private var hasInput: Bool { model.imageData != nil || !model.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     private var hasContent: Bool { model.imageData != nil || !model.text.isEmpty }
-    private var visualMode: Bool { store.settings.mode == .visual }
-    private var translationMode: Binding<TranslationMode> {
-        Binding(get: { store.settings.mode }, set: {
-            do { try store.updateMode($0) } catch { model.error = error.localizedDescription }
-        })
-    }
 
     init(store: SettingsStore) {
         self.store = store
@@ -67,28 +52,44 @@ struct TranslationView: View {
         }
         #endif
         _model = StateObject(wrappedValue: model)
+        _quick = StateObject(wrappedValue: QuickTranslator(store: store))
+        _imageModule = StateObject(wrappedValue: ImageModuleModel(store: store, pipeline: model.pipeline))
+        // 自动 opens on AI once a key is saved, and on 快速 before that.
+        let hasKey = !store.apiKey(for: store.settings.activeID).isEmpty
+        var opening = store.settings.defaultModule.resolved(hasAIKey: hasKey)
+        #if DEBUG
+        if let argument = ProcessInfo.processInfo.arguments.first(where: { $0.hasPrefix("--fixture-module=") }),
+           let value = AppModule(rawValue: String(argument.dropFirst("--fixture-module=".count))) { opening = value }
+        #endif
+        _module = State(initialValue: opening)
     }
 
     var body: some View {
-        NavigationStack {
-            ScrollViewReader { dashboard in
-            OneScreenPage(identifier: "translationScroll") { _ in dashboardContent }
+        NavigationStack { presented }
+    }
+
+    private var page: some View {
+        ScrollViewReader { dashboard in
+            OneScreenPage(identifier: "translationScroll") { size in dashboardContent(size) }
                 .scrollDismissesKeyboard(.interactively).background(Theme.background)
                 .onChange(of: model.error) { _, error in
                     if error != nil { DispatchQueue.main.async { dashboard.scrollTo("translation-error", anchor: .center) } }
                 }
+        }
+        .navigationTitle("翻译").navigationBarTitleDisplayMode(typeSize.isAccessibilitySize ? .inline : .large)
+        .toolbar {
+            if blockReview == nil && !showRecent && !model.showReview {
+                ToolbarItemGroup(placement: .keyboard) { Spacer(); Button("完成") { editing = false } }
             }
-            .navigationTitle("翻译").navigationBarTitleDisplayMode(typeSize.isAccessibilitySize ? .inline : .large)
-            .toolbar {
-                if blockReview == nil && !showRecent && !model.showReview {
-                    ToolbarItemGroup(placement: .keyboard) { Spacer(); Button("完成") { editing = false } }
-                }
-            }
-            .navigationDestination(isPresented: $showTranslationReader) { translatedPage }
-            .navigationDestination(item: $historySelectionID) { RecentResultDetailView(store: store, resultID: $0) }
+        }
+        .navigationDestination(isPresented: $showTranslationReader) { translatedPage }
+        .navigationDestination(item: $historySelectionID) { RecentResultDetailView(store: store, resultID: $0) }
+        .navigationDestination(item: $dictionaryWord) { DictionaryWordPage(word: $0, store: store) }
+    }
+
+    private var observing: some View {
+        page
             .onChange(of: model.result?.id) { _, id in
-                // Opening the reader is a user action. A background completion must
-                // never interrupt history, settings, or a sheet the user is viewing.
                 if id == nil && !model.busy { showTranslationReader = false }
             }
             .onChange(of: model.busy) { _, busy in
@@ -97,31 +98,54 @@ struct TranslationView: View {
             .onChange(of: photo) { _, item in
                 if let item { editing = false; model.loadPhoto(item); photo = nil }
             }
+            .onChange(of: model.imageData) { _, data in imageArrived(data) }
+            .onChange(of: module) { old, new in moduleChanged(from: old, to: new) }
             .onChange(of: store.settings.source) { _, _ in model.resetRecognition() }
             .onChange(of: store.settings.glossary) { _, _ in model.resetRecognition() }
             .onChange(of: store.settings.cleanScreenText) { _, _ in model.resetRecognition() }
+    }
+
+    private var observingSettings: some View {
+        observing
             .onChange(of: store.settings.target) { _, _ in model.invalidateTranslation() }
             .onChange(of: store.settings.smartTarget) { _, _ in model.invalidateTranslation() }
             .onChange(of: store.settings.languagePriority) { _, _ in model.invalidateTranslation() }
-            .onChange(of: store.settings.mode) { _, _ in
-                model.modeChanged()
-                if retryVisualRequested { retryVisualRequested = false; startTranslation() }
-            }
-            .onChange(of: store.settings.quickEngine) { _, _ in model.invalidateTranslation() }
+            .onChange(of: store.settings.enabledLanguages) { _, _ in model.invalidateTranslation() }
             .onChange(of: store.history) { _, _ in model.refreshReviewedResult() }
+            .onChange(of: router.pendingImage, initial: true) { _, data in
+                guard let data else { return }
+                router.pendingImage = nil
+                module = .image; openImagePage(data)
+            }
+    }
+
+    private var working: some View {
+        observingSettings
+            // 快速: translate once typing pauses.
+            .task(id: QuickInput(text: model.text, module: module, settings: store.settings, image: model.imageData != nil)) {
+                await quickAfterPause()
+            }
+            // A result kept unchanged for a few seconds goes into the history.
+            .task(id: quick.result?.id) { await recordQuickAfterRest() }
+            .task(id: SingleWord(text: model.text)) { await lookUpSingleWord() }
+            .onDisappear { quick.recordIfNeeded() }
+            .quickTranslationHost(quick)
+    }
+
+    private var presented: some View {
+        working
             .sheet(isPresented: $model.showReview) {
                 if let data = model.imageData, let recognized = model.recognizedOCR {
                     OCRReviewView(items: recognized.reviewItems, imageData: data, apply: model.applyReview)
                         .readerSheet()
                 }
             }
-            .sheet(item: $model.systemRequest) { request in
-                SystemTranslationView(request: request, completed: { model.completeSystem($0, outcome: $1) }, cancel: model.cancel)
-                    .presentationDragIndicator(.visible)
-                    .presentationCornerRadius(28)
-            }
             .fullScreenCover(isPresented: $showCamera, onDismiss: finishCamera) {
                 CameraCaptureView { result in cameraResult = result; showCamera = false }.ignoresSafeArea()
+            }
+            .fullScreenCover(isPresented: $showImagePage) {
+                ImageModulePage(model: imageModule, store: store)
+                    .environment(\.appTheme, theme).tint(theme.accent)
             }
             .alert("需要相机权限", isPresented: $cameraDenied) {
                 Button("前往设置") {
@@ -136,135 +160,391 @@ struct TranslationView: View {
                     try model.applyBlockReview(updated, expected: expected)
                 }.readerSheet()
             }
+    }
+
+    private func moduleChanged(from old: AppModule, to new: AppModule) {
+        quick.recordIfNeeded()
+        if new != .quick { quick.reset() }
+        if old == .quick, new == .ai { model.invalidateTranslation() }
+    }
+
+    private func quickAfterPause() async {
+        guard module == .quick else { return }
+        try? await Task.sleep(for: .milliseconds(300))
+        guard !Task.isCancelled else { return }
+        quick.request(model.text, settings: store.settings, origin: model.imageData == nil ? .keyboard : .external)
+    }
+
+    private func recordQuickAfterRest() async {
+        guard quick.result != nil else { return }
+        try? await Task.sleep(for: .seconds(3))
+        guard !Task.isCancelled else { return }
+        quick.recordIfNeeded()
+    }
+
+    // MARK: Page
+
+    /// One screen: the input card takes whatever height the recent
+    /// translations leave; they keep one line each, and a short screen
+    /// shows one.
+    private func dashboardContent(_ size: CGSize) -> some View {
+        let recentCount = size.height < 600 || typeSize.isAccessibilitySize ? 1 : 2
+        return FillStack {
+            moduleControls
+            inputCard.padding(.top, 10).stretch(.infinity).squeezes()
+            if let error = model.error, module == .ai {
+                VStack(alignment: .leading, spacing: 8) {
+                    ErrorBanner(message: error)
+                    if let language = model.enableSuggestion { enableButton(language) { model.translate() } }
+                }.id("translation-error").padding(.top, 12)
+            }
+            if module == .ai, model.imageData != nil, !model.busy {
+                // 看图讲解: the model looks at the picture itself. Always there
+                // for a picture, and suggested when the text was hard to read.
+                Button { lookAtPicture() } label: {
+                    Label(canAskToLook ? "文字不清晰？让 AI 看图" : "让 AI 看图讲解", systemImage: "eye")
+                }.font(.subheadline).frame(minHeight: 40).padding(.top, 2)
+                    .accessibilityHint("会把压缩后的图片发给 AI 模型").accessibilityIdentifier("retryVisualMode")
+            }
+            recentHeader.padding(.top, 6)
+            if recentResults(recentCount).isEmpty { recentEmpty } else { recentList(recentCount) }
+        }.padding(.horizontal, 20).padding(.top, 4).padding(.bottom, 10)
+    }
+
+    private var moduleControls: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Picker("模块", selection: $module) {
+                ForEach(AppModule.allCases) { Text($0.title).tag($0) }
+            }.pickerStyle(.segmented).accessibilityIdentifier("translationModePicker")
+                .accessibilityHint(module.detail)
+            Text(module.detail).font(.caption).foregroundStyle(.secondary).padding(.horizontal, 4)
+                .lineLimit(1).minimumScaleFactor(0.8).accessibilityIdentifier("moduleDetail")
+        }.disabled(model.busy)
+    }
+
+    private var inputCard: some View {
+        VStack(spacing: 0) {
+            languageControls
+            Divider().padding(.horizontal, 16)
+            switch module {
+            case .quick: quickBody
+            case .ai: aiBody
+            case .image: imageBody
+            }
+        }
+        .background(Theme.card, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).strokeBorder(.primary.opacity(0.04)))
+        .accessibilityElement(children: .contain).accessibilityIdentifier("translationInputPanel")
+    }
+
+    // MARK: 快速
+
+    private var quickBody: some View {
+        VStack(spacing: 0) {
+            inputHeader.padding(.horizontal, 20).padding(.top, 8)
+            if model.preview != nil { imageStrip.padding(.horizontal, 20).padding(.bottom, 6) }
+            editor(placeholder: model.imageData == nil ? "输入或粘贴文字，停一下就出译文" : "正在识别图片里的文字…")
+                .frame(minHeight: 64, idealHeight: 120, maxHeight: .infinity)
+                .padding(.horizontal, 15)
+            Divider().padding(.horizontal, 16)
+            quickOutput
+                .frame(minHeight: 64, idealHeight: 110, maxHeight: .infinity)
+                .padding(.horizontal, 20).padding(.vertical, 8)
+            if let wordEntry, module == .quick { wordRow(wordEntry).padding(.horizontal, 16) }
+            HStack(spacing: 4) {
+                compactImports
+                Spacer(minLength: 4)
+                Button {
+                    UIPasteboard.general.string = quick.output; quickCopied += 1; quick.recordIfNeeded()
+                } label: { Image(systemName: "doc.on.doc").frame(width: 40, height: 40) }
+                    .disabled(quick.output.isEmpty).accessibilityLabel("复制译文").accessibilityIdentifier("quickCopy")
+                    .sensoryFeedback(.success, trigger: quickCopied)
+                if model.imageData != nil {
+                    Button { openImagePage(model.imageData) } label: { Image(systemName: "photo.on.rectangle").frame(width: 40, height: 40) }
+                        .accessibilityLabel("在原图上看").accessibilityIdentifier("quickToImage")
+                }
+                Button { retranslateWithAI() } label: {
+                    Label("AI 重译", systemImage: "sparkles").font(.subheadline.weight(.medium))
+                        .padding(.horizontal, 10).frame(minHeight: 34)
+                        .background(theme.accent.opacity(0.12), in: Capsule())
+                }.disabled(!hasInput).accessibilityIdentifier("quickToAI")
+            }.buttonStyle(.plain).foregroundStyle(theme.accent)
+                .padding(.horizontal, 12).padding(.bottom, 8)
         }
     }
 
-    /// The page fills one screen exactly: the input area and the recent
-    /// translations share whatever height a taller phone leaves over. On a
-    /// shorter one the recent translations drop to one line of text, then the
-    /// editor gives up some of its height, before the page would scroll.
-    private var dashboardContent: some View {
-        FillStack {
-            if !typeSize.isAccessibilitySize { modeControls }
-            VStack(spacing: 0) {
-                if typeSize.isAccessibilitySize { expandedInput }
-                languageControls
-                Divider().padding(.horizontal, 20)
-                if typeSize.isAccessibilitySize {
-                    modeControls.padding(.horizontal, 16).padding(.vertical, 12)
-                } else {
-                    expandedInput
+    @ViewBuilder private var quickOutput: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            switch quick.status {
+            case .idle:
+                Text(model.busy ? model.phase.title : "译文直接出现在这里").font(.body).foregroundStyle(.tertiary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            case .translating where quick.output.isEmpty:
+                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            case .needsDownload(let pair):
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("系统翻译需要先下载“\(pair)”的语言包，之后可离线使用。").font(.subheadline).foregroundStyle(.secondary)
+                    Button("下载语言包") { quick.download() }.buttonStyle(.bordered).accessibilityIdentifier("quickDownload")
+                }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            case .notice(let message):
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(message).font(.subheadline).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("quickNotice")
+                    if let language = quick.enableSuggestion {
+                        enableButton(language) { quick.reset() }
+                    }
+                }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            default:
+                ScrollView {
+                    Text(quick.output).font(.system(size: inputFontSize)).lineSpacing(5)
+                        .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                        .accessibilityIdentifier("quickOutput")
                 }
-                composerActions
-            }.background(Theme.card, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).strokeBorder(.primary.opacity(0.04)))
-                .accessibilityElement(children: .contain).accessibilityIdentifier("translationInputPanel")
-                .padding(.top, 12)
-                .stretch(160).squeezes()
-            if let error = model.error { ErrorBanner(message: error).id("translation-error").padding(.top, 16) }
-            if model.imageData != nil, !visualMode, store.settings.translationService == .api,
-               model.result?.uncertainOCR == true || model.ocrWarning != nil || model.error == TranslationError.noText.localizedDescription {
-                Button("用识图模式重试") {
-                    retryVisualRequested = true; translationMode.wrappedValue = .visual
-                }.frame(minHeight: 44).padding(.top, 8).accessibilityIdentifier("retryVisualMode")
             }
-            recentHeader.padding(.top, 8)
-            if recentResults.isEmpty {
-                recentEmpty.stretch(.infinity)
+            if let note = quick.result?.targetNote, quick.status == .done {
+                Label(note, systemImage: "arrow.triangle.branch").font(.caption2).foregroundStyle(.secondary).lineLimit(2)
+            }
+            if let warning = model.ocrWarning { Text(warning).font(.caption).foregroundStyle(.orange).lineLimit(2) }
+        }
+    }
+
+    // MARK: AI
+
+    private var aiBody: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            inputHeader
+            if model.preview != nil { imageStrip }
+            editor(placeholder: model.imageData == nil ? "输入或粘贴文字…" : "识别图片或输入文字…")
+                .frame(minHeight: 90, idealHeight: 200, maxHeight: .infinity)
+                .padding(.horizontal, -5)
+            if let warning = model.ocrWarning { Text(warning).font(.caption).foregroundStyle(.orange) }
+            if model.imageData != nil {
+                HStack(spacing: 8) {
+                    Picker("文字方向", selection: $model.textDirection) {
+                        ForEach(OCRTextDirection.allCases) { Text($0.title).tag($0) }
+                    }.pickerStyle(.segmented).disabled(model.busy).accessibilityIdentifier("textDirectionPicker")
+                    Button(model.recognizedOCR?.reviewItems.isEmpty == false ? "复核 \(model.recognizedOCR?.reviewItems.count ?? 0) 处" : "核对文字") {
+                        editing = false; model.requestReview()
+                    }.font(.subheadline).frame(minHeight: 40).disabled(model.busy).accessibilityIdentifier("recognizeOnly")
+                }
+            }
+            if let wordEntry, module == .ai { wordRow(wordEntry) }
+            if model.busy {
+                TranslationProgressContent(model: model)
+                if model.isTranslating {
+                    Button("查看进度") { editing = false; showTranslationReader = true }
+                        .frame(maxWidth: .infinity, minHeight: 40).accessibilityIdentifier("resumeTranslation")
+                }
             } else {
-                recentList.stretch(40 * CGFloat(recentResults.count)).shrinks()
+                HStack(spacing: 4) {
+                    compactImports
+                    Spacer(minLength: 8)
+                    translateButton
+                }
             }
-        }.padding(.horizontal, 20).padding(.top, 4).padding(.bottom, 12)
+        }.padding(.horizontal, 20).padding(.top, 8).padding(.bottom, 12)
     }
 
-    private var composerActions: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            if !model.busy { importActions }
-            translationControls
-        }.padding(.horizontal, 16).padding(.bottom, 16)
+    private var translateButton: some View {
+        let opensResult = model.result != nil
+        return Button {
+            if opensResult { editing = false; showTranslationReader = true } else { startTranslation() }
+        } label: {
+            HStack(spacing: 6) {
+                Text(opensResult ? "查看译文" : (model.imageData != nil && model.text.isEmpty ? "识字并翻译" : "翻译"))
+                Image(systemName: opensResult ? "doc.text" : "arrow.right").accessibilityHidden(true)
+            }.font(.subheadline.weight(.semibold))
+                .foregroundStyle(hasInput ? theme.onAccent : Color.secondary)
+                .padding(.horizontal, 6).frame(minHeight: 22)
+        }.buttonStyle(.borderedProminent).controlSize(.large).buttonBorderShape(.capsule).tint(theme.accent)
+            .disabled(!hasInput).accessibilityIdentifier("translateButton")
     }
 
-    private var translatedPage: some View {
-        LiveTranslationReader(model: model, store: store,
-            editSource: {
-                if model.busy { model.cancel() }
-                editing = false; showTranslationReader = false
-            },
-            review: { blockReview = $0 },
-            retryVisual: { retryVisualRequested = true; translationMode.wrappedValue = .visual })
+    private var canAskToLook: Bool {
+        model.result?.mode != .visual && (model.result?.uncertainOCR == true || model.ocrWarning != nil
+            || model.error == TranslationError.noText.localizedDescription)
     }
 
-    private var recentResults: [TranslationResult] {
-        Array(store.history.prefix(2))
+    // MARK: 识图
+
+    private var imageBody: some View {
+        VStack(spacing: 14) {
+            Spacer(minLength: 0)
+            Image(systemName: "photo.on.rectangle.angled").font(.system(size: 40)).foregroundStyle(.tertiary).accessibilityHidden(true)
+            Text("选好图片后直接进入原图页，译文盖在原文的位置上。").font(.subheadline).foregroundStyle(.secondary)
+                .multilineTextAlignment(.center).padding(.horizontal, 24)
+            let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 10))
+            layout {
+                PhotosPicker(selection: $photo, matching: .images) { largeAction("照片", image: "photo") }
+                    .accessibilityLabel("选择照片").accessibilityIdentifier("choosePhoto")
+                Button { openCamera() } label: { largeAction("拍照", image: "camera") }
+                    .disabled(cameraStarting).accessibilityIdentifier("takePhoto")
+                ClipboardPasteButton(imagesOnly: true, compact: false, tint: UIColor(theme.accent)) { providers in
+                    model.paste(providers, imagesOnly: true)
+                }.frame(maxWidth: .infinity, minHeight: 56)
+            }.buttonStyle(.plain).padding(.horizontal, 16)
+            if let data = model.imageData {
+                Button { openImagePage(data) } label: { Label("在原图上翻译当前图片", systemImage: "arrow.right.circle") }
+                    .font(.subheadline).accessibilityIdentifier("openCurrentImage")
+            } else if imageModule.result != nil {
+                Button { showImagePage = true } label: { Label("回到上次的原图", systemImage: "arrow.uturn.backward") }
+                    .font(.subheadline).accessibilityIdentifier("reopenImageModule")
+            }
+            Spacer(minLength: 0)
+        }.frame(minHeight: 180, idealHeight: 260, maxHeight: .infinity).padding(.vertical, 12)
+            .disabled(model.busy)
     }
+
+    private func largeAction(_ title: String, image: String) -> some View {
+        VStack(spacing: 6) {
+            Image(systemName: image).font(.system(size: 22))
+            Text(title).font(.subheadline.weight(.medium))
+        }.foregroundStyle(theme.accent).frame(maxWidth: .infinity, minHeight: 56)
+            .background(Theme.background, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .contentShape(Rectangle())
+    }
+
+    // MARK: Shared pieces
+
+    private var inputHeader: some View {
+        HStack(spacing: 10) {
+            Text("原文").font(.caption.weight(.medium)).foregroundStyle(.secondary)
+            Spacer()
+            if !model.text.isEmpty {
+                Text("\(model.text.count) / 16000").font(.caption2.monospacedDigit())
+                    .foregroundStyle(model.text.count > 16000 ? Color.orange : Color.secondary)
+            }
+            if hasContent {
+                Button { model.clear(); quick.reset(); photo = nil } label: {
+                    Image(systemName: "xmark.circle.fill").font(.system(size: 18)).frame(width: 32, height: 32)
+                        .frame(minWidth: 44, minHeight: 44)
+                }.foregroundStyle(.tertiary).buttonStyle(.plain).disabled(model.busy)
+                    .padding(.vertical, -10)
+                    .accessibilityLabel("清空原文").accessibilityIdentifier("clearInputButton")
+            }
+        }.frame(minHeight: 24)
+    }
+
+    private var imageStrip: some View {
+        HStack(spacing: 10) {
+            if let preview = model.preview {
+                Image(uiImage: preview).resizable().scaledToFill().frame(width: 44, height: 44)
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous)).accessibilityLabel("已选图片")
+            }
+            Text(model.busy ? model.phase.title : (model.text.isEmpty ? "已选图片" : "已识别图片文字，可修改"))
+                .font(.caption).foregroundStyle(.secondary)
+            Spacer()
+        }
+    }
+
+    private func editor(placeholder: String) -> some View {
+        ZStack(alignment: .topLeading) {
+            if model.text.isEmpty {
+                Text(placeholder).font(.system(size: inputFontSize)).foregroundStyle(.tertiary)
+                    .padding(.top, 8).padding(.leading, 5).allowsHitTesting(false)
+            }
+            TextEditor(text: $model.text).font(.system(size: inputFontSize)).lineSpacing(5)
+                .textInputAutocapitalization(.sentences).autocorrectionDisabled()
+                .scrollContentBackground(.hidden).focused($editing).disabled(model.busy)
+                .accessibilityLabel("原文").accessibilityIdentifier("sourceEditor")
+        }
+    }
+
+    /// Photo, camera and paste as small buttons, leaving the height to the text.
+    private var compactImports: some View {
+        HStack(spacing: 2) {
+            PhotosPicker(selection: $photo, matching: .images) {
+                Image(systemName: "photo").frame(width: 40, height: 40)
+            }.accessibilityLabel("选择照片").accessibilityIdentifier("choosePhoto")
+            Button { openCamera() } label: { Image(systemName: "camera").frame(width: 40, height: 40) }
+                .disabled(cameraStarting).accessibilityLabel("拍照").accessibilityIdentifier("takePhoto")
+            ClipboardPasteButton(imagesOnly: false, compact: true, tint: UIColor(theme.accent)) { providers in
+                editing = false; model.paste(providers)
+            }.frame(width: 44, height: 40)
+        }.font(.system(size: 17)).buttonStyle(.plain).foregroundStyle(theme.accent).disabled(model.busy)
+    }
+
+    private func wordRow(_ entry: DictionaryEntry) -> some View {
+        Button { editing = false; dictionaryWord = model.text.trimmingCharacters(in: .whitespacesAndNewlines) } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "character.book.closed").foregroundStyle(theme.accent)
+                Text(entry.headword).font(.subheadline.weight(.semibold))
+                if let reading = entry.reading, entry.language == .japanese { Text(reading).font(.caption).foregroundStyle(.secondary) }
+                Text(entry.summary).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.tertiary)
+            }.padding(.horizontal, 10).frame(minHeight: 36)
+                .background(Theme.background, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        }.buttonStyle(.plain).accessibilityIdentifier("singleWordEntry")
+    }
+
+    private func enableButton(_ language: TargetLanguage, then: @escaping () -> Void) -> some View {
+        Button("开启\(language.title)并翻译") {
+            do { try store.change { $0.enabledLanguages.append(language) } } catch { model.error = error.localizedDescription; return }
+            then()
+        }.buttonStyle(.borderedProminent).controlSize(.small).accessibilityIdentifier("enableLanguageButton")
+    }
+
+    // MARK: Recent
+
+    private func recentResults(_ count: Int) -> [TranslationResult] { Array(store.history.prefix(count)) }
 
     private var recentHeader: some View {
-        let layout = typeSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
-            : AnyLayout(HStackLayout())
-        return layout {
-            Text("最近翻译").font(.title3.weight(.semibold))
-            if !typeSize.isAccessibilitySize { Spacer() }
+        HStack {
+            Text("最近翻译").font(.headline)
+            Spacer()
             Button("查看全部") { editing = false; store.refreshRecent(); showRecent = true }
-                .font(.subheadline).frame(minHeight: 44).accessibilityLabel("查看全部翻译记录")
+                .font(.subheadline).frame(minHeight: 40).accessibilityLabel("查看全部翻译记录")
                 .accessibilityIdentifier("dashboardAllHistory")
         }
     }
 
     private var recentEmpty: some View {
-        VStack(spacing: 4) {
-            Image(systemName: "clock").font(.title2).foregroundStyle(.tertiary).padding(.bottom, 4).accessibilityHidden(true)
-            Text(store.settings.saveRecentResult ? "还没有翻译记录" : "翻译记录已关闭").font(.subheadline)
-            Text(store.settings.saveRecentResult ? "翻译完成后，可在这里继续阅读。" : "可在设置的“缓存与记录”中开启。").font(.footnote)
-        }
-        .foregroundStyle(.secondary).multilineTextAlignment(.center)
-        .padding(.horizontal, 16).padding(.vertical, 16)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-        .accessibilityElement(children: .combine).accessibilityIdentifier("recentTranslationsEmpty")
+        Text(store.settings.saveRecentResult ? "还没有翻译记录" : "翻译记录已关闭，可在设置的“缓存与记录”中开启。")
+            .font(.footnote).foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .background(Theme.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .accessibilityIdentifier("recentTranslationsEmpty")
     }
 
-    private var recentList: some View {
-        FillStack {
-            ForEach(Array(recentResults.enumerated()), id: \.element.id) { offset, result in
-                if offset > 0 { Divider().padding(.horizontal, 16) }
+    private func recentList(_ count: Int) -> some View {
+        VStack(spacing: 0) {
+            ForEach(Array(recentResults(count).enumerated()), id: \.element.id) { offset, result in
+                if offset > 0 { Divider().padding(.horizontal, 14) }
                 Button {
                     editing = false
                     if result.id == model.result?.id { showTranslationReader = true }
                     else { historySelectionID = result.id }
                 } label: {
-                    HStack(spacing: 12) {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text(result.translated).font(.body).foregroundStyle(.primary).lineLimit(2)
-                            Text(result.target + " · " + result.date.formatted(date: .omitted, time: .shortened))
-                                .font(.caption).foregroundStyle(.secondary)
-                        }.frame(maxWidth: .infinity, alignment: .leading)
-                        Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
-                    }
-                    .padding(.horizontal, 16).padding(.vertical, 10)
-                    // The row takes whatever height the page hands it.
-                    .frame(maxHeight: .infinity)
-                    .contentShape(Rectangle())
-                }.buttonStyle(.plain).accessibilityIdentifier("dashboardResult-" + result.id.uuidString)
-                    .stretch(40).shrinks()
+                    HStack(spacing: 10) {
+                        Text(result.translated).font(.subheadline).foregroundStyle(.primary).lineLimit(1)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        Text(result.date.formatted(date: .omitted, time: .shortened))
+                            .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    }.padding(.horizontal, 14).frame(minHeight: 42).contentShape(Rectangle())
+                }.buttonStyle(.plain)
+                    .accessibilityLabel(result.translated + "，" + result.displayMode)
+                    .accessibilityIdentifier("dashboardResult-" + result.id.uuidString)
             }
-        }.background(Theme.card, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        }.background(Theme.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
+
+    // MARK: Languages
 
     private var languageControls: some View {
         let layout = typeSize.isAccessibilitySize
             ? AnyLayout(VStackLayout(spacing: 0))
             : AnyLayout(HStackLayout(spacing: 2))
-        // 语言优先级: text already in the target language goes elsewhere. Show
-        // where before the request is sent; the menus keep the saved choice.
-        let resolution = model.targetResolution(store.settings)
+        let resolution = module == .image ? TargetResolution(settings: store.settings, requested: store.settings.target)
+            : model.targetResolution(store.settings)
         let switched = resolution.switched
         let source = switched ? resolution.requested.title : store.settings.source.title
         let target = resolution.settings.target.title
+        let enabled = store.settings.enabledLanguages
         return layout {
             Menu {
                 Text(switched ? "自动识别到\(source)" : "原文语言")
-                ForEach(SourceLanguage.allCases) { language in
+                ForEach(SourceLanguage.allCases.filter { $0 == .automatic || $0 == store.settings.source || $0.targetLanguage.map(enabled.contains) == true }) { language in
                     Button { sourceLanguage.wrappedValue = language } label: {
                         if language == store.settings.source { Label(language.title, systemImage: "checkmark") }
                         else { Text(language.title) }
@@ -273,7 +553,6 @@ struct TranslationView: View {
             } label: {
                 languageLabel(source, caption: switched ? "自动识别到" : "原文语言", highlighted: switched)
             }.buttonStyle(.plain)
-                // The label keeps the saved choice; the value is what this text gets.
                 .accessibilityLabel("原文语言：\(store.settings.source.title)" + (switched ? "，识别到\(source)" : ""))
                 .accessibilityValue(source).accessibilityIdentifier("sourceLanguagePicker")
             Button {
@@ -295,7 +574,7 @@ struct TranslationView: View {
                 .sensoryFeedback(.selection, trigger: swapCount)
             Menu {
                 Text(switched ? "原文已是\(source)，按语言优先级译为\(target)" : "目标语言")
-                ForEach(TargetLanguage.allCases) { language in
+                ForEach(TargetLanguage.allCases.filter { enabled.contains($0) || $0 == store.settings.target }) { language in
                     Button { targetLanguage.wrappedValue = language } label: {
                         if language == store.settings.target { Label(language.title, systemImage: "checkmark") }
                         else { Text(language.title) }
@@ -306,13 +585,12 @@ struct TranslationView: View {
             }.buttonStyle(.plain)
                 .accessibilityLabel("目标语言：\(store.settings.target.title)" + (switched ? "，这段文字按语言优先级译为\(target)" : ""))
                 .accessibilityValue(target).accessibilityIdentifier("targetLanguagePicker")
-        }.padding(.horizontal, 12).padding(.vertical, 10).tint(theme.accent)
+        }.padding(.horizontal, 12).padding(.vertical, 6).tint(theme.accent)
             .disabled(model.busy)
     }
 
-    /// `highlighted` marks a language the app worked out, not the saved choice.
     private func languageLabel(_ title: String, caption: String, highlighted: Bool = false) -> some View {
-        VStack(spacing: 4) {
+        VStack(spacing: 2) {
             Text(caption).font(.caption2)
                 .foregroundStyle(highlighted ? AnyShapeStyle(theme.accent) : AnyShapeStyle(.secondary))
                 .contentTransition(.opacity)
@@ -327,151 +605,65 @@ struct TranslationView: View {
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: title)
     }
 
-    private var modeControls: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if store.settings.translationService == .api {
-                Picker("模式", selection: translationMode) {
-                    ForEach(store.settings.allowedModes) { Text($0.title).tag($0) }
-                }.pickerStyle(.segmented).accessibilityIdentifier("translationModePicker")
-                    .accessibilityHint(store.settings.mode.detail)
-            } else {
-                HStack {
-                    Text("快速翻译").font(.subheadline.weight(.medium))
-                    Spacer()
-                    Text("系统翻译").font(.caption).foregroundStyle(.secondary)
-                }.frame(minHeight: 32).accessibilityIdentifier("systemServiceSummary")
-            }
-            Text(modeDescription).font(.caption).foregroundStyle(.secondary)
-                .padding(.horizontal, 4).fixedSize(horizontal: false, vertical: true)
-        }.disabled(model.busy)
+    // MARK: Actions
+
+    private var translatedPage: some View {
+        LiveTranslationReader(model: model, store: store,
+            editSource: {
+                if model.busy { model.cancel() }
+                editing = false; showTranslationReader = false
+            },
+            review: { blockReview = $0 },
+            retryVisual: { lookAtPicture() })
     }
 
-    private var modeDescription: String {
-        switch store.settings.mode {
-        case .quick: return store.settings.quickEngine == .system ? "在本机翻译，首次使用需准备语言包" : "日常短句与消息，快速获取译文"
-        case .professional: return "保留段落、列表与表格，支持逐段核对"
-        case .visual: return "理解画面与图片文字 · 拍照确认后立即上传翻译"
-        }
-    }
-
-    private var expandedInput: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 10) {
-                Text(visualMode ? "图片" : "原文").font(.caption.weight(.medium)).foregroundStyle(.secondary)
-                Spacer()
-                if !model.text.isEmpty {
-                    Text("\(model.text.count) / 16000").font(.caption2.monospacedDigit())
-                        .foregroundStyle(model.text.count > 16000 ? Color.orange : Color.secondary)
-                }
-                if hasContent {
-                    Button { model.clear(); photo = nil } label: {
-                        Image(systemName: "xmark.circle.fill").font(.system(size: 18)).frame(width: 32, height: 32)
-                            .frame(minWidth: 44, minHeight: 44)
-                    }.foregroundStyle(.tertiary).buttonStyle(.plain).disabled(model.busy)
-                        // The button keeps its 44-point target without making the row
-                        // taller, so the editor does not jump when text first appears.
-                        .padding(.vertical, -10)
-                        .accessibilityLabel("清空原文").accessibilityIdentifier("clearInputButton")
-                }
-            }.frame(minHeight: 24)
-            if let preview = model.preview {
-                Image(uiImage: preview).resizable().scaledToFit().frame(maxHeight: 180)
-                    .frame(maxWidth: .infinity).clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .accessibilityLabel("已选图片")
-            }
-            if visualMode && model.imageData == nil {
-                VStack(spacing: 12) {
-                    Image(systemName: "viewfinder").font(.largeTitle).foregroundStyle(.tertiary).accessibilityHidden(true)
-                    Text("拍照、选择照片或粘贴图片开始翻译。").font(.subheadline).foregroundStyle(.secondary)
-                }.frame(maxWidth: .infinity, minHeight: minimumEditorHeight, maxHeight: .infinity, alignment: .center)
-                    .multilineTextAlignment(.center)
-            }
-            if !visualMode {
-                EditorHeight(least: minimumEditorHeight * 0.64, standard: minimumEditorHeight, most: 260) {
-                    Text(model.text.isEmpty ? " " : model.text + "\n")
-                        .font(.system(size: inputFontSize)).lineSpacing(5)
-                        .frame(maxWidth: .infinity, alignment: .leading).fixedSize(horizontal: false, vertical: true)
-                        .padding(.vertical, 8).padding(.horizontal, 5).hidden().accessibilityHidden(true)
-                }
-                    .overlay(alignment: .topLeading) {
-                        ZStack(alignment: .topLeading) {
-                            if model.text.isEmpty {
-                                Text(model.imageData == nil ? "输入或粘贴文字…" : "识别图片或输入文字…")
-                                    .font(.system(size: inputFontSize)).foregroundStyle(.tertiary)
-                                    .padding(.top, 8).padding(.leading, 5).allowsHitTesting(false)
-                            }
-                            TextEditor(text: $model.text).font(.system(size: inputFontSize)).lineSpacing(5)
-                                .textInputAutocapitalization(.sentences).autocorrectionDisabled()
-                                .scrollContentBackground(.hidden).focused($editing).disabled(model.busy)
-                                .scrollDisabled(!editing)
-                                .accessibilityLabel("原文").accessibilityIdentifier("sourceEditor")
-                        }
-                    }
-            if let warning = model.ocrWarning { Text(warning).font(.caption).foregroundStyle(.orange) }
-            if model.imageData != nil {
-                Picker("文字方向", selection: $model.textDirection) {
-                    ForEach(OCRTextDirection.allCases) { Text($0.title).tag($0) }
-                }.pickerStyle(.segmented).disabled(model.busy).accessibilityIdentifier("textDirectionPicker")
-                Button(model.recognizedOCR?.reviewItems.isEmpty == false ? "复核 \(model.recognizedOCR?.reviewItems.count ?? 0) 处文字" : "核对识别文字") { editing = false; model.requestReview() }
-                    .font(.subheadline).frame(minHeight: 44).disabled(model.busy).accessibilityIdentifier("recognizeOnly")
-            }
-            }
-        }.padding(.horizontal, 20).padding(.top, 10).padding(.bottom, 12)
-    }
-
-    private var importActions: some View {
-        let layout = typeSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
-        return layout {
-                PhotosPicker(selection: $photo, matching: .images) {
-                    inputAction("照片", image: "photo")
-                }.accessibilityLabel("选择照片").accessibilityIdentifier("choosePhoto")
-                Button { openCamera() } label: { inputAction("拍照", image: "camera") }
-                    .disabled(cameraStarting).accessibilityIdentifier("takePhoto")
-                ClipboardPasteButton(imagesOnly: visualMode, tint: UIColor(theme.accent)) { providers in
-                    editing = false; model.paste(providers)
-                }.frame(maxWidth: .infinity, minHeight: 44)
-            }.font(.body).tint(theme.accent).buttonStyle(.plain).disabled(model.busy)
-    }
-
-    private func inputAction(_ title: String, image: String) -> some View {
-        Label(title, systemImage: image).foregroundStyle(theme.accent).frame(maxWidth: .infinity, minHeight: 44)
-            .background(Theme.background, in: Capsule())
-            .contentShape(Rectangle())
-    }
-
-    private var translationControls: some View {
-        Group {
-            if model.busy {
-                TranslationProgressContent(model: model)
-                if model.isTranslating {
-                    Button("查看进度") { editing = false; showTranslationReader = true }
-                        .frame(maxWidth: .infinity, minHeight: 44).accessibilityIdentifier("resumeTranslation")
-                }
-            } else {
-                // After 原图直译 is turned on, a plain-text quick result is
-                // translated again so it can be placed on the screenshot.
-                let opensResult = model.result != nil && !model.needsImageTranslation(store.settings)
-                Button {
-                    if opensResult { editing = false; showTranslationReader = true }
-                    else { startTranslation() }
-                } label: {
-                    HStack(spacing: 8) {
-                        Text(opensResult ? "查看译文" : (visualMode ? "翻译图片" : (model.imageData != nil && model.text.isEmpty ? "识字并翻译" : "翻译")))
-                        Image(systemName: opensResult ? "doc.text" : "arrow.right").accessibilityHidden(true)
-                    }.font(.subheadline.weight(.semibold))
-                        .foregroundStyle(hasInput && (!visualMode || model.imageData != nil) ? theme.onAccent : Color.secondary)
-                        .frame(maxWidth: .infinity, minHeight: 22)
-                }.buttonStyle(.borderedProminent).controlSize(.large).buttonBorderShape(.roundedRectangle(radius: 16)).tint(theme.accent)
-                    .disabled(!hasInput || (visualMode && model.imageData == nil)).accessibilityIdentifier("translateButton")
+    private func imageArrived(_ data: Data?) {
+        guard let data else { return }
+        // The loading job finishes in the same turn; act once it has.
+        DispatchQueue.main.async {
+            guard model.imageData == data else { return }
+            switch module {
+            case .image: openImagePage(data)
+            case .quick: if model.text.isEmpty { model.recognizeForQuick() }
+            case .ai: break
             }
         }
     }
 
-    private func startTranslation() {
+    private func openImagePage(_ data: Data?) {
+        guard let data else { return }
         editing = false
-        model.translate()
+        quick.recordIfNeeded()
+        imageModule.open(data, direction: model.textDirection)
+        showImagePage = true
+    }
+
+    private func startTranslation(visual: Bool? = nil) {
+        editing = false
+        model.translate(visual: visual)
         if model.busy || model.result != nil { showTranslationReader = true }
+    }
+
+    private func lookAtPicture() {
+        model.invalidateTranslation()
+        startTranslation(visual: true)
+    }
+
+    private func retranslateWithAI() {
+        quick.recordIfNeeded()
+        module = .ai
+        model.invalidateTranslation()
+        startTranslation(visual: false)
+    }
+
+    private func lookUpSingleWord() async {
+        let word = SingleWord(text: model.text)
+        guard word.isWord, module != .image else { wordEntry = nil; return }
+        try? await Task.sleep(for: .milliseconds(250))
+        guard !Task.isCancelled else { return }
+        let found = await DictionaryService.shared.lookup(word.value)
+        guard !Task.isCancelled else { return }
+        wordEntry = found.first
     }
 
     private func openCamera() {
@@ -490,8 +682,10 @@ struct TranslationView: View {
     private func finishCamera() {
         guard let captured = cameraResult else { return }
         cameraResult = nil
-        do { try model.acceptImage(captured.get()); startTranslation() }
-        catch { model.error = error.localizedDescription }
+        do {
+            try model.acceptImage(captured.get())
+            if module == .ai { startTranslation() }
+        } catch { model.error = error.localizedDescription }
     }
 
     private func updateLanguages(source: SourceLanguage, target: TargetLanguage) {
@@ -499,21 +693,49 @@ struct TranslationView: View {
     }
 }
 
+/// What 快速 translates; a change starts a new translation after a pause.
+private struct QuickInput: Equatable {
+    var text: String
+    var module: AppModule
+    var source: SourceLanguage, target: TargetLanguage
+    var priority: [TargetLanguage], smart: Bool, enabled: [TargetLanguage]
+    var image: Bool
+    init(text: String, module: AppModule, settings: AppSettings, image: Bool) {
+        self.text = text; self.module = module; source = settings.source; target = settings.target
+        priority = settings.languagePriority; smart = settings.smartTarget; enabled = settings.enabledLanguages
+        self.image = image
+    }
+}
+
+/// Input that is one word: the page shows its dictionary entry.
+private struct SingleWord: Equatable {
+    var value: String
+    init(text: String) { value = text.trimmingCharacters(in: .whitespacesAndNewlines) }
+    var isWord: Bool {
+        guard !value.isEmpty, value.count <= 24, !value.contains(where: { $0.isWhitespace }) else { return false }
+        if DictionaryStore.isJapaneseOrKanji(value) {
+            return value.count <= 12 && value.allSatisfy { DictionaryStore.isJapaneseOrKanji(String($0)) }
+        }
+        return value.allSatisfy { $0.isLetter || $0 == "-" || $0 == "'" } && value.contains(where: \.isASCII)
+    }
+}
+
 /// The system paste control keeps user-initiated clipboard access while allowing
 /// the same neutral surface as the photo and camera tools.
 private struct ClipboardPasteButton: UIViewRepresentable {
     let imagesOnly: Bool
+    var compact = false
     let tint: UIColor
     let receive: ([NSItemProvider]) -> Void
 
     func makeUIView(context: Context) -> PasteReceiverView { PasteReceiverView() }
     func updateUIView(_ view: PasteReceiverView, context: Context) {
         view.receive = receive
-        view.configure(imagesOnly: imagesOnly, tint: tint)
+        view.configure(imagesOnly: imagesOnly, compact: compact, tint: tint)
     }
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: PasteReceiverView, context: Context) -> CGSize? {
         let size = uiView.control?.sizeThatFits(CGSize(width: proposal.width ?? 120, height: .greatestFiniteMagnitude)) ?? .zero
-        return CGSize(width: proposal.width ?? max(100, size.width), height: max(44, size.height))
+        return CGSize(width: proposal.width ?? max(compact ? 44 : 100, size.width), height: max(compact ? 40 : 44, size.height))
     }
 }
 
@@ -521,21 +743,24 @@ private final class PasteReceiverView: UIView {
     var receive: (([NSItemProvider]) -> Void)?
     private(set) var control: UIPasteControl?
     private var imagesOnly: Bool?
+    private var compact: Bool?
     private var foreground: UIColor?
 
-    func configure(imagesOnly: Bool, tint: UIColor) {
+    func configure(imagesOnly: Bool, compact: Bool, tint: UIColor) {
         if self.imagesOnly != imagesOnly {
             self.imagesOnly = imagesOnly
             pasteConfiguration = UIPasteConfiguration(acceptableTypeIdentifiers:
                 imagesOnly ? [UTType.image.identifier] : [UTType.image.identifier, UTType.text.identifier])
         }
-        guard control == nil || foreground != tint else { return }
-        foreground = tint
+        guard control == nil || foreground != tint || self.compact != compact else { return }
+        foreground = tint; self.compact = compact
         control?.removeFromSuperview()
         let configuration = UIPasteControl.Configuration()
-        configuration.displayMode = .iconAndLabel
-        configuration.cornerStyle = .capsule
-        configuration.baseBackgroundColor = .systemGroupedBackground
+        configuration.displayMode = compact ? .iconOnly : .iconAndLabel
+        configuration.cornerStyle = compact ? .medium : .capsule
+        // The system draws a clear background as a dark square; the card's own
+        // colour makes the compact button sit like the icons beside it.
+        configuration.baseBackgroundColor = compact ? .secondarySystemGroupedBackground : .systemGroupedBackground
         configuration.baseForegroundColor = tint
         let control = UIPasteControl(configuration: configuration)
         control.target = self
@@ -552,7 +777,6 @@ private final class PasteReceiverView: UIView {
 
     override func paste(itemProviders: [NSItemProvider]) { receive?(itemProviders) }
 }
-
 
 /// Text arriving from a streamed reply. It has not passed the layout, number
 /// and language checks yet, so it is labelled and replaced when they finish.
@@ -602,6 +826,7 @@ private struct LiveTranslationReader: View {
                             } description: {
                                 Text(error)
                             } actions: {
+                                if let language = model.enableSuggestion { enableButton(language) }
                                 retryButton
                             }.padding(.top, 24)
                         } else {
@@ -611,7 +836,6 @@ private struct LiveTranslationReader: View {
                             }
                         }
                     }
-                    // While a reply streams in, the earlier result would only compete with it.
                     if let result = model.result, !(model.busy && !model.streamingText.isEmpty) {
                         ResultContent(result: result, store: store, compactHeading: true,
                             isWorking: model.busy,
@@ -619,9 +843,10 @@ private struct LiveTranslationReader: View {
                             sourceImageData: model.imageData)
                             .id("reader-start")
                     }
-                    if model.imageData != nil, store.settings.mode != .visual, store.settings.translationService == .api,
+                    if model.imageData != nil, !model.busy, model.result?.mode != .visual,
                        model.result?.uncertainOCR == true || model.ocrWarning != nil || model.error == TranslationError.noText.localizedDescription {
-                        Button("用识图模式重试", action: retryVisual).frame(minHeight: 44).accessibilityIdentifier("retryVisualMode")
+                        Button(action: retryVisual) { Label("让 AI 看图", systemImage: "eye") }
+                            .frame(minHeight: 44).accessibilityIdentifier("retryVisualMode")
                     }
                 }.padding(.horizontal, 20).padding(.vertical, 16)
             }.accessibilityIdentifier("translationReaderScroll").background(Theme.canvas)
@@ -635,6 +860,13 @@ private struct LiveTranslationReader: View {
                 }
             }
             .environment(\.appTheme, AppTheme(settings: store.settings))
+    }
+
+    private func enableButton(_ language: TargetLanguage) -> some View {
+        Button("开启\(language.title)并翻译") {
+            try? store.change { $0.enabledLanguages.append(language) }
+            model.translate()
+        }.buttonStyle(.bordered).accessibilityIdentifier("enableLanguageButton")
     }
 
     private var retryButton: some View {

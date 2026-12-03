@@ -71,8 +71,11 @@ final class Release120IntegrationTests: XCTestCase {
         XCTAssertEqual(repeated.usedCache, true)
         let stats = await pipeline.ocrCache.statistics()
         XCTAssertEqual(stats.count, 1); XCTAssertEqual(stats.hits, 1)
+        // The AI part reads screenshots with the second look (2.0), so 识字 and
+        // a translation into another language share one reading.
         settings.target = .japanese
-        let changedTarget = try await pipeline.recognize(image, settings: settings)
+        var reading = settings; reading.mode = .professional
+        let changedTarget = try await pipeline.recognize(image, settings: reading)
         XCTAssertTrue(changedTarget.usedCache)
         XCTAssertFalse(changedTarget.blocks.isEmpty)
         settings.target = .simplifiedChinese; settings.cacheTranslations = false

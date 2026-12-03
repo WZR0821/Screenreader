@@ -13,7 +13,7 @@ struct SystemTranslationRequest: Identifiable {
     /// Set when 语言优先级 changed the target; shown with the result.
     var targetNote: String? = nil
     var source: Locale.Language? {
-        settings.source == .automatic ? nil : Locale.Language(identifier: settings.source.rawValue)
+        settings.source.targetLanguage.map { Locale.Language(identifier: $0.languageCode) }
     }
     var target: Locale.Language {
         Locale.Language(identifier: settings.target.languageCode)

@@ -18,11 +18,13 @@ actor OCRCache {
     }
 
     static func key(data: Data, source: SourceLanguage, customWords: [String], cleanScreenText: Bool,
-                    mode: TranslationMode, direction: OCRTextDirection) throws -> String {
+                    mode: TranslationMode, direction: OCRTextDirection,
+                    enabled: [TargetLanguage] = TargetLanguage.defaultEnabled) throws -> String {
         let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
-        let options = try encoder.encode(["revision": "OCR-1.2.0", "source": source.rawValue,
+        let options = try encoder.encode(["revision": "OCR-2.0.0", "source": source.rawValue,
             "words": String(decoding: try encoder.encode(customWords), as: UTF8.self),
-            "clean": String(cleanScreenText), "mode": mode.rawValue, "direction": direction.rawValue])
+            "clean": String(cleanScreenText), "mode": mode.rawValue, "direction": direction.rawValue,
+            "enabled": enabled.map(\.rawValue).joined(separator: ",")])
         var hash = SHA256(); hash.update(data: data); hash.update(data: options)
         return hash.finalize().map { String(format: "%02x", $0) }.joined()
     }

@@ -15,17 +15,27 @@ struct ScreenTranslateApp: App {
     }
 }
 
-/// The two tabs, with the user's theme applied.
+/// The three tabs, with the user's theme applied.
 struct RootView: View {
     @ObservedObject var store: SettingsStore
-    @State var selection = 0
+    @ObservedObject private var router = AppRouter.shared
+
+    init(store: SettingsStore) { self.store = store }
+
+    /// For tests: 0 is 翻译, 1 is 设置, 2 is 词典.
+    init(store: SettingsStore, selection: Int) {
+        self.store = store
+        AppRouter.shared.tab = selection == 1 ? .settings : (selection == 2 ? .dictionary : .translate)
+    }
 
     var body: some View {
-        TabView(selection: $selection) {
+        TabView(selection: $router.tab) {
             TranslationView(store: store)
-                .tabItem { Label("翻译", systemImage: "character.bubble.fill") }.tag(0)
+                .tabItem { Label("翻译", systemImage: "character.bubble.fill") }.tag(AppRouter.Tab.translate)
+            DictionaryTabView(store: store)
+                .tabItem { Label("词典", systemImage: "character.book.closed.fill") }.tag(AppRouter.Tab.dictionary)
             SettingsView(store: store)
-                .tabItem { Label("设置", systemImage: "gearshape.fill") }.tag(1)
+                .tabItem { Label("设置", systemImage: "gearshape.fill") }.tag(AppRouter.Tab.settings)
         }
         .environment(\.appTheme, AppTheme(settings: store.settings))
         .tint(AppTheme(settings: store.settings).accent)

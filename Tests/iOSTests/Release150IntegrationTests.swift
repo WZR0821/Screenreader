@@ -31,6 +31,9 @@ final class Release150IntegrationTests: XCTestCase {
         let keychain = KeychainStore(service: suite)
         let store = SettingsStore(defaults: defaults, directory: directory, keychain: keychain)
         var settings = AppSettings(); settings.provider = .custom; settings.target = .simplifiedChinese; settings.mode = .quick
+        // 1.5's quick screen layout is 2.0's concise AI layout. Left on 自动,
+        // the timeline's many paragraphs would choose the detailed one.
+        settings.aiLayout = .concise
         settings.cacheTranslations = false; settings.smartTarget = false
         settings.configuration.baseURL = "https://mock.test/v1"; settings.configuration.model = suite
         try store.save(settings, keys: [AIProvider.custom.rawValue: "fixture-key"])

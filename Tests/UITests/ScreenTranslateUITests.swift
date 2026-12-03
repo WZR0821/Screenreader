@@ -77,8 +77,8 @@ final class ScreenTranslateUITests: XCTestCase {
 
     @MainActor func testJapaneseVisualMenuHasSectionsAndReadableOriginal() {
         launch(extra: ["--fixture-image", "--fixture-japanese"])
-        app.segmentedControls["translationModePicker"].buttons["识图"].tap()
-        app.buttons["translateButton"].tap()
+        // 2.0: 看图讲解 is 让 AI 看图 in the AI part.
+        app.revealForNavigation(app.buttons["retryVisualMode"]); app.buttons["retryVisualMode"].tap()
         XCTAssertTrue(app.staticTexts["translationResult"].waitForExistence(timeout: 30))
         XCTAssertEqual(app.staticTexts["translationResult"].label, "文字大意")
         attach("日语识图App首屏-1.9")
@@ -107,7 +107,7 @@ final class ScreenTranslateUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "蓝色杯子")).firstMatch.waitForExistence(timeout: 15))
         XCTAssertFalse(app.textViews["sourceEditor"].exists)
         app.buttons["editTranslationSource"].tap()
-        XCTAssertTrue(app.segmentedControls["translationModePicker"].buttons["识图"].isSelected)
+        XCTAssertTrue(app.segmentedControls["translationModePicker"].buttons["AI"].isSelected)
         attach("识图重试结果-1.8")
     }
     @MainActor func testAuthenticationFailureIsVisibleAndRetryRemainsAvailable() {
@@ -298,20 +298,16 @@ final class ScreenTranslateUITests: XCTestCase {
 
     @MainActor func testVisualModeShowsDisclosureAndProducesSeparateOverview() {
         launch(extra: ["--fixture-image"])
-        let picker = app.segmentedControls["translationModePicker"]
-        XCTAssertTrue(picker.waitForExistence(timeout: 5))
-        picker.buttons["识图"].tap()
-        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS '上传'")).firstMatch.exists)
-        XCTAssertFalse(app.textViews["sourceEditor"].exists)
-        attach("看图模式与上传说明")
-        app.buttons["translateButton"].tap()
+        let look = app.buttons["retryVisualMode"]
+        XCTAssertTrue(look.waitForExistence(timeout: 5))
+        attach("让AI看图入口-2.0")
+        app.revealForNavigation(look); look.tap()
         XCTAssertTrue(app.staticTexts["translationResult"].waitForExistence(timeout: 10))
         XCTAssertTrue(app.staticTexts["translationParagraph-1"].label.contains("画面大意"))
         attach("看图理解结果")
     }
     @MainActor func testProfessionalModeKeepsBlocksAndSavedDefault() {
-        launch()
-        app.segmentedControls["translationModePicker"].buttons["专业"].tap()
+        launch(extra: ["--fixture-detailed"])
         translate("Title\n\nDescription\n\nPrice: 1200")
         XCTAssertTrue(app.staticTexts["translationResult"].waitForExistence(timeout: 10))
         XCTAssertTrue(app.staticTexts["translationResult"].label.contains("第1块"))
@@ -319,53 +315,46 @@ final class ScreenTranslateUITests: XCTestCase {
         attach("专业模式分段译文")
         app.tabBars.buttons["设置"].tap()
         openSettings("basicSettingsLink")
-        XCTAssertTrue(app.buttons["defaultModePicker"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["defaultModePicker"].label.contains("专业"))
+        let layout = app.buttons["aiLayoutPicker"]
+        for _ in 0..<4 where !layout.isHittable { app.swipeUp() }
+        XCTAssertTrue(layout.label.contains("总是精细"), layout.label)
         let ask = app.switches["askModeInShortcutsToggle"]
-        for _ in 0..<3 where !ask.isHittable { app.swipeUp() }
+        for _ in 0..<4 where !ask.isHittable { app.swipeUp() }
         ask.tap()
-        attach("默认模式与每次询问")
+        attach("排版精细度与每次询问")
     }
 
-    @MainActor func testSystemEngineShowsSimulatorBoundaryInsteadOfCallingAPI() {
+    /// 2.0: 快速 is the system translation on the phone. It never calls the
+    /// AI service, so an API failure does not reach it.
+    @MainActor func testQuickTranslatesOnThePhoneWithoutCallingTheAPI() {
         launch(error: true)
-        app.tabBars.buttons["设置"].tap()
-        openSettings("basicSettingsLink")
-        app.segmentedControls["translationServicePicker"].buttons["系统翻译"].tap()
-        attach("系统翻译服务设置")
-        app.tabBars.buttons["翻译"].tap()
-        XCTAssertFalse(app.segmentedControls["translationModePicker"].exists)
-        XCTAssertTrue(app.staticTexts["系统翻译"].exists)
-        translate("Hello")
-        let error = app.staticTexts.containing(NSPredicate(format: "label CONTAINS '真机'")).firstMatch
-        XCTAssertTrue(error.waitForExistence(timeout: 5))
+        app.segmentedControls["translationModePicker"].buttons["快速"].tap()
+        let editor = app.textViews["sourceEditor"]
+        editor.tap(); editor.typeText("Hello")
+        let output = app.staticTexts["quickOutput"]
+        XCTAssertTrue(output.waitForExistence(timeout: 5))
+        XCTAssertTrue(output.label.contains("Hello"))
         XCTAssertFalse(app.staticTexts.containing(NSPredicate(format: "label CONTAINS '401'")).firstMatch.exists)
-        attach("系统机翻入口与边界")
+        attach("快速边输边出-2.0")
     }
 
     @MainActor func testVisualModeRequiresImageAndCanSwitchBack() {
         launch()
         app.segmentedControls["translationModePicker"].buttons["识图"].tap()
-        XCTAssertFalse(app.buttons["translateButton"].isEnabled)
+        XCTAssertFalse(app.buttons["translateButton"].exists)
         XCTAssertFalse(app.textViews["sourceEditor"].exists)
         XCTAssertTrue(app.buttons["choosePhoto"].exists)
-        attach("识图模式首页")
+        attach("识图模块首页")
         app.segmentedControls["translationModePicker"].buttons["快速"].tap()
         XCTAssertTrue(app.textViews["sourceEditor"].exists)
-        attach("快速模式首页")
+        attach("快速模块首页")
     }
 
     @MainActor func testServiceRestrictionsAndAppearanceSelection() {
         launch()
-        app.segmentedControls["translationModePicker"].buttons["专业"].tap()
         app.tabBars.buttons["设置"].tap()
         openSettings("basicSettingsLink")
-        app.segmentedControls["translationServicePicker"].buttons["系统翻译"].tap()
-        XCTAssertEqual(app.buttons["defaultModePicker"].label.contains("快速"), true)
-        app.tabBars.buttons["翻译"].tap()
-        XCTAssertFalse(app.segmentedControls["translationModePicker"].exists)
-        app.tabBars.buttons["设置"].tap()
-        app.segmentedControls["translationServicePicker"].buttons["AI 翻译"].tap()
+        XCTAssertTrue(app.buttons["defaultModulePicker"].waitForExistence(timeout: 5))
         app.navigationBars.buttons.firstMatch.tap()
         openSettings("appearanceSettingsLink")
         app.segmentedControls["appearancePicker"].buttons["浅色"].tap()
@@ -373,7 +362,7 @@ final class ScreenTranslateUITests: XCTestCase {
         XCTAssertEqual(app.buttons["accent-terracotta"].value as? String, "已选")
         attach("纸白陶土配色")
         app.tabBars.buttons["翻译"].tap()
-        XCTAssertTrue(app.segmentedControls["translationModePicker"].buttons["专业"].exists)
+        XCTAssertTrue(app.segmentedControls["translationModePicker"].buttons["AI"].exists)
         let editor = app.textViews["sourceEditor"]
         editor.tap(); editor.typeText("A quiet place to read.")
         if app.buttons["完成"].exists { app.buttons["完成"].tap() }

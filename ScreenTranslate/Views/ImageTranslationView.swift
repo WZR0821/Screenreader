@@ -335,7 +335,7 @@ enum ImageOverlayTypography {
     }
 }
 
-private struct ZoomedTranslationImage: UIViewRepresentable {
+struct ZoomedTranslationImage: UIViewRepresentable {
     let image: UIImage
     let pixels: ImageOverlayPalette.Pixels?
     let items: [ImageTranslationLayout.Item]
@@ -357,6 +357,7 @@ final class TranslationZoomScrollView: UIScrollView, UIScrollViewDelegate {
     let canvas = ImageTranslationCanvasView()
     var ratio: CGFloat = 1
     private var lastWidth: CGFloat = 0
+    private var lastRatio: CGFloat = 0
     override init(frame: CGRect) {
         super.init(frame: frame); delegate = self
         minimumZoomScale = 1; maximumZoomScale = 5
@@ -368,8 +369,8 @@ final class TranslationZoomScrollView: UIScrollView, UIScrollViewDelegate {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     override func layoutSubviews() {
         super.layoutSubviews()
-        guard bounds.width > 0, lastWidth != bounds.width else { return }
-        lastWidth = bounds.width; setZoomScale(1, animated: false)
+        guard bounds.width > 0, lastWidth != bounds.width || lastRatio != ratio else { return }
+        lastWidth = bounds.width; lastRatio = ratio; setZoomScale(1, animated: false)
         canvas.frame = CGRect(x: 0, y: 0, width: bounds.width, height: bounds.width * ratio)
         contentSize = canvas.bounds.size
     }

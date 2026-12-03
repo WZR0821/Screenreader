@@ -37,10 +37,13 @@ final class TranslationViewModel: ObservableObject {
     @Published private(set) var phaseStartedAt = Date()
     @Published private(set) var result: TranslationResult?
     @Published var error: String?
+    /// A language that is off and would let this text be translated.
+    @Published private(set) var enableSuggestion: TargetLanguage?
     @Published private(set) var imageData: Data?
     @Published private(set) var ocrWarning: String?
     @Published private(set) var startedAt = Date()
-    @Published var systemRequest: SystemTranslationRequest?
+    /// The last AI request looked at the picture (看图讲解); 重新翻译 does so again.
+    private var lastVisual = false
     private var job: Task<Void, Never>?
     private var jobID = UUID()
     private var textCameFromOCR = false
@@ -76,9 +79,8 @@ final class TranslationViewModel: ObservableObject {
         }
     }
 
-    func paste(_ providers: [NSItemProvider]) {
+    func paste(_ providers: [NSItemProvider], imagesOnly: Bool = false) {
         guard !busy else { return }
-        let imagesOnly = store.settings.mode == .visual
         begin(.loading)
         let id = jobID
         job = Task {
@@ -111,7 +113,7 @@ final class TranslationViewModel: ObservableObject {
                 kCGImageSourceThumbnailMaxPixelSize: 900
               ] as CFDictionary) else { throw TranslationError.invalidImage }
         recognizedOCR = nil; textCameFromOCR = false
-        reviewedSourceBlocks = nil
+        reviewedSourceBlocks = nil; lastVisual = false
         preview = UIImage(cgImage: image)
         imageData = data
         result = nil
@@ -129,33 +131,41 @@ final class TranslationViewModel: ObservableObject {
         let direction = textDirection
         job = Task {
             do {
-                let recognized = try await pipeline.recognize(data, settings: snapshot, direction: direction, cleanScreenText: false)
+                // 识字 in the AI part reads as its translation does, without 看图校对.
+                let recognized = try await pipeline.readScreenshot(data, settings: snapshot, key: nil, direction: direction,
+                                                                   cleanScreenText: false).result
                 try Task.checkCancellation()
                 guard id == jobID else { return }
                 text = recognized.text
                 textCameFromOCR = true; recognizedOCR = recognized
                 ocrWarning = recognized.lowConfidence ? "部分文字可能识别不准确，请核对后翻译。" : nil
                 showReview = !recognized.reviewItems.isEmpty
-            } catch is CancellationError {} catch { if id == jobID { self.error = error.localizedDescription } }
+            } catch is CancellationError {} catch {
+                if id == jobID { self.error = error.localizedDescription; enableSuggestion = (error as? TranslationError)?.disabledLanguage }
+            }
             if id == jobID { phase = .idle }
         }
     }
 
-    func translate(forceRefresh: Bool = false) {
+    /// The AI part. `visual` is 让 AI 看图 (看图讲解): the model looks at the
+    /// picture itself instead of the text read from it.
+    func translate(forceRefresh: Bool = false, visual: Bool? = nil) {
         guard !busy else { return }
-        if store.settings.mode == .visual && imageData == nil {
+        let looks = visual ?? lastVisual
+        if looks && imageData == nil {
             error = TranslationError.imageRequired.localizedDescription; return
         }
-        if store.settings.mode == .quick && store.settings.quickEngine == .system {
-            translateWithSystem(forceRefresh: forceRefresh); return
-        }
-        let snapshot: (AppSettings, String)
+        var snapshot: (AppSettings, String)
         do {
-            if imageData == nil || (store.settings.imageMode != .visual && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) {
+            if imageData == nil || (!looks && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) {
                 _ = try TextPreparation.validated(text)
             }
             snapshot = try store.credentials()
         } catch { self.error = error.localizedDescription; return }
+        // 看图讲解 is a request, not a saved mode; everything else is laid out
+        // by 排版精细度 once the text is known.
+        if looks { snapshot.0.mode = .visual } else if snapshot.0.mode == .visual { snapshot.0.mode = .quick }
+        lastVisual = looks
         let input = text
         let image = imageData
         let direction = textDirection
@@ -185,17 +195,18 @@ final class TranslationViewModel: ObservableObject {
                 } else if input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, let image {
                     // Connect to the provider while OCR runs.
                     pipeline.warmUp(snapshot.0)
-                    let recognized = try await pipeline.recognize(image, settings: snapshot.0, direction: direction)
+                    let read = try await pipeline.readScreenshot(image, settings: snapshot.0, key: snapshot.1, direction: direction)
+                    let recognized = read.result
                     let recognitionSeconds = Date().timeIntervalSince(started)
                     try Task.checkCancellation()
                     guard id == jobID else { return }
                     text = recognized.text
                     recognizedOCR = recognized
                     textCameFromOCR = true
-                    ocrWarning = recognized.lowConfidence ? "部分文字需要复核。" : nil
+                    ocrWarning = recognized.lowConfidence && read.proofread == nil ? "部分文字需要复核。" : nil
                     phase = .translating
                     translated = try await pipeline.recognizedText(recognized, settings: snapshot.0, key: snapshot.1,
-                        forceRefresh: forceRefresh, onPartial: partial)
+                        forceRefresh: forceRefresh, proofread: read.proofread, onPartial: partial)
                     translated.recognitionSeconds = recognitionSeconds
                     translated.refinementSeconds = recognized.refinementSeconds
                 } else if let recognized = recognizedOCR, recognized.text == input {
@@ -211,11 +222,14 @@ final class TranslationViewModel: ObservableObject {
                 try Task.checkCancellation()
                 guard id == jobID else { return }
                 translated.elapsed = Date().timeIntervalSince(started)
+                translated.module = .ai
                 do { try store.record(translated) }
                 catch { translated.warning = [translated.warning, "译文已生成，但翻译记录保存失败。"].compactMap { $0 }.joined(separator: "\n") }
                 if snapshot.0.imageOverlay { lastOverlayAttempt = translated.id }
                 result = translated
-            } catch is CancellationError {} catch { if id == jobID { self.error = error.localizedDescription } }
+            } catch is CancellationError {} catch {
+                if id == jobID { self.error = error.localizedDescription; enableSuggestion = (error as? TranslationError)?.disabledLanguage }
+            }
             if id == jobID { phase = .idle }
         }
     }
@@ -224,120 +238,7 @@ final class TranslationViewModel: ObservableObject {
         job?.cancel()
         jobID = UUID()
         phase = .idle
-        systemRequest = nil
         showReview = false
-    }
-
-    private func translateWithSystem(forceRefresh: Bool) {
-        #if targetEnvironment(simulator)
-        error = TranslationError.systemUnavailable.localizedDescription
-        return
-        #else
-        let selected = store.settings
-        let input = text
-        let image = imageData
-        begin(image != nil && input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? .recognizing : .translating, retainingResult: true)
-        let id = jobID
-        job = Task {
-            do {
-                var clean = input
-                var warning = ocrWarning
-                var recognitionSeconds: TimeInterval?
-                if clean.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, let image {
-                    let start = Date()
-                    let recognized = try await pipeline.recognize(image, settings: selected, direction: textDirection)
-                    clean = recognized.text
-                    recognizedOCR = recognized; textCameFromOCR = true
-                    recognitionSeconds = Date().timeIntervalSince(start)
-                    warning = recognized.lowConfidence ? "部分识字不清晰，请核对原文。" : nil
-                }
-                clean = try TextPreparation.validated(clean)
-                try Task.checkCancellation()
-                guard id == jobID else { return }
-                text = clean; phase = .translating
-                // Apple cannot translate a language into itself, so text already
-                // in the target language needs the next one in the priority order.
-                let resolution = selected.resolvingTarget(for: clean, origin: image == nil ? .keyboard : .external)
-                let snapshot = resolution.settings
-                let blocks = systemSourceBlocks(for: clean)
-                let generation = await pipeline.cache.generationToken()
-                let identity = try TranslationCache.key(text: clean, settings: snapshot, apiKey: "",
-                    readingBlocks: blocks, fromImageText: false, engine: "AppleTranslation")
-                if snapshot.cacheTranslations, !forceRefresh, let hit = await pipeline.cache.value(for: identity) {
-                    try Task.checkCancellation()
-                    guard id == jobID else { return }
-                    finishSystem(id: id, text: clean, translated: hit.text, settings: snapshot,
-                        warning: warning, recognitionSeconds: recognitionSeconds, usedCache: true, blocks: hit.blocks,
-                        targetNote: resolution.note)
-                    return
-                }
-                // Apple rejects a language translated into itself. Respect an
-                // explicitly selected identical pair without calling any service.
-                if snapshot.source.targetLanguage == snapshot.target {
-                    finishSystem(id: id, text: clean, translated: clean, settings: snapshot,
-                                 warning: warning, recognitionSeconds: recognitionSeconds, cacheGeneration: generation,
-                                 blocks: blocks?.map { source in var block = source; block.original = source.text; return block },
-                                 targetNote: resolution.note)
-                } else {
-                    systemRequest = .init(id: id, text: clean, settings: snapshot, started: startedAt,
-                                          warning: warning, recognitionSeconds: recognitionSeconds, cacheGeneration: generation,
-                                          readingBlocks: blocks, targetNote: resolution.note)
-                }
-            } catch is CancellationError {} catch {
-                if id == jobID { self.error = error.localizedDescription; phase = .idle }
-            }
-        }
-        #endif
-    }
-
-    func completeSystem(_ id: UUID, outcome: Result<SystemTranslationOutput, Error>) {
-        guard let request = systemRequest, id == jobID, id == request.id else { return }
-        switch outcome {
-        case .success(let translated):
-            finishSystem(id: id, text: request.text, translated: translated.text, settings: request.settings,
-                         warning: request.warning, recognitionSeconds: request.recognitionSeconds,
-                         preparationSeconds: translated.preparationSeconds, translationSeconds: translated.translationSeconds,
-                         cacheGeneration: request.cacheGeneration, blocks: translated.blocks,
-                         targetNote: request.targetNote)
-        case .failure(let failure):
-            systemRequest = nil; phase = .idle
-            error = failure is CancellationError ? "系统翻译已取消，可以重试。"
-                : "系统翻译未完成：\(failure.localizedDescription)。请重试或切换 AI 翻译。"
-        }
-    }
-
-    private func finishSystem(id: UUID, text: String, translated: String, settings: AppSettings,
-                              warning: String?, recognitionSeconds: TimeInterval?, usedCache: Bool = false,
-                              preparationSeconds: TimeInterval = 0, translationSeconds: TimeInterval = 0, cacheGeneration: Int = 0,
-                              blocks: [ReadingBlock]? = nil, targetNote: String? = nil) {
-        guard id == jobID else { return }
-        var value = TranslationResult(original: text, translated: TranslationFormatting.normalized(translated),
-            sourceLanguages: settings.source == .automatic ? LanguageDetector.describe(text) : settings.source.title,
-            target: settings.target.title, engine: "系统翻译", elapsed: Date().timeIntervalSince(startedAt), warning: warning)
-        guard !value.translated.isEmpty else {
-            systemRequest = nil; phase = .idle; error = TranslationError.emptyResponse.localizedDescription; return
-        }
-        value.mode = .quick; value.recognitionSeconds = recognitionSeconds
-        value.blocks = blocks
-        value.refinementSeconds = recognitionSeconds == nil ? nil : recognizedOCR?.refinementSeconds
-        value.uncertainOCR = recognizedOCR?.lowConfidence
-        value.usedCache = usedCache
-        value.targetNote = targetNote
-        value.preparationSeconds = preparationSeconds; value.requestSeconds = translationSeconds
-        if settings.cacheTranslations, !usedCache,
-           let identity = try? TranslationCache.key(text: text, settings: settings, apiKey: "",
-                readingBlocks: systemSourceBlocks(for: text), fromImageText: false, engine: "AppleTranslation") {
-            let output = TranslationOutput(text: value.translated, warning: nil, blocks: blocks)
-            Task { await pipeline.cache.insert(output, for: identity, generation: cacheGeneration) }
-        }
-        do { try store.record(value) } catch { value.warning = "译文已生成，但翻译记录保存失败。" }
-        result = value; systemRequest = nil; phase = .idle
-    }
-
-    private func systemSourceBlocks(for text: String) -> [ReadingBlock]? {
-        if let reviewedSourceBlocks, !reviewedSourceBlocks.isEmpty { return reviewedSourceBlocks }
-        guard let recognizedOCR, recognizedOCR.text == text, !recognizedOCR.blocks.isEmpty else { return nil }
-        return recognizedOCR.blocks
     }
 
     /// What the main button would translate the current text into. The page
@@ -345,7 +246,6 @@ final class TranslationViewModel: ObservableObject {
     /// 识图 reads the picture only once it is sent: the page shows the saved
     /// target, and the result says if the text in the picture changed it.
     func targetResolution(_ settings: AppSettings) -> TargetResolution {
-        guard settings.mode != .visual else { return TargetResolution(settings: settings, requested: settings.target) }
         return settings.resolvingTarget(for: text, origin: imageData == nil ? .keyboard : .external)
     }
 
@@ -353,7 +253,37 @@ final class TranslationViewModel: ObservableObject {
         cancel()
         recognizedOCR = nil; textCameFromOCR = false
         reviewedSourceBlocks = nil
-        text = ""; imageData = nil; preview = nil; result = nil; error = nil; ocrWarning = nil
+        text = ""; imageData = nil; preview = nil; result = nil; error = nil; ocrWarning = nil; lastVisual = false
+    }
+
+    /// The text and picture of this page, handed to another part: 快速 → AI keeps both.
+    func adopt(text value: String, image: Data?) {
+        cancel()
+        if let image, image != imageData { try? acceptImage(image) }
+        if image == nil { imageData = nil; preview = nil; recognizedOCR = nil }
+        text = value
+        textCameFromOCR = image != nil
+    }
+
+    /// Reads the picture once, for 快速: one pass, no second look.
+    func recognizeForQuick() {
+        guard let data = imageData, !busy else { return }
+        begin(.recognizing)
+        let id = jobID
+        var snapshot = store.settings; snapshot.mode = .quick
+        let direction = textDirection
+        job = Task {
+            do {
+                let recognized = try await pipeline.recognize(data, settings: snapshot, direction: direction, cleanScreenText: snapshot.cleanScreenText)
+                try Task.checkCancellation()
+                guard id == jobID else { return }
+                guard !recognized.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw TranslationError.noText }
+                text = recognized.text
+                textCameFromOCR = true; recognizedOCR = recognized
+                ocrWarning = recognized.lowConfidence ? "部分文字可能识别不准确，可以核对，或用 AI 翻译。" : nil
+            } catch is CancellationError {} catch { if id == jobID { self.error = error.localizedDescription } }
+            if id == jobID { phase = .idle }
+        }
     }
 
     func invalidateTranslation() {
@@ -437,7 +367,7 @@ final class TranslationViewModel: ObservableObject {
 
     private func begin(_ stage: Phase, retainingResult: Bool = false) {
         cancel()
-        error = nil
+        error = nil; enableSuggestion = nil
         if !retainingResult { result = nil }
         startedAt = Date()
         isTranslating = retainingResult

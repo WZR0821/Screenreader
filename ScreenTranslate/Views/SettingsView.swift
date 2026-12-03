@@ -26,11 +26,13 @@ struct SettingsView: View {
             OneScreenPage(identifier: "settingsAccessibleScroll") { size in
                 // The margin the system gives a grouped list at this width.
                 let margin: CGFloat = size.width >= 400 ? 20 : 16
+                // 2.0: the brand card gave its room to the 语言 and 词典 rows;
+                // the name and version stay at the foot of the page.
                 FillStack {
-                    brand
                     Group {
                         groupTitle("翻译与阅读")
                         overviewLink("翻译偏好", value: "\(store.settings.source.title) → \(store.settings.target.title)", icon: "character.bubble.fill", color: .blue, id: "basicSettingsLink", position: .first, edge: margin) { basicSettings }
+                        overviewLink("语言", value: "已开启 \(store.settings.enabledLanguages.count) 种", icon: "globe", color: .teal, id: "languagesSettingsLink", position: .middle, edge: margin) { LanguagesSettingsView(store: store) }
                         overviewLink("外观与阅读", icon: "textformat.size", color: .indigo, id: "displaySettingsLink", position: .last, edge: margin) { displaySettings }
                     }
                     Group {
@@ -41,6 +43,7 @@ struct SettingsView: View {
                     Group {
                         groupTitle("数据与帮助")
                         overviewLink("缓存与记录", value: store.settings.saveRecentResult ? "\(store.history.count) 条" : "已关闭", icon: "clock.fill", color: .orange, id: "dataSettingsLink", position: .first, edge: margin) { dataSettings }
+                        overviewLink("词典", value: "生词 \(DictionaryService.shared.wordbook.count) 个", icon: "character.book.closed.fill", color: .brown, id: "dictionarySettingsLink", position: .middle, edge: margin) { DictionarySettingsView() }
                         overviewLink("操作按钮", icon: "button.programmable", color: .gray, id: "fullScreenShortcutLink", position: .middle, edge: margin) { ShortcutGuideContent() }
                         overviewLink("使用说明", icon: "questionmark", color: .blue, id: "usageGuideLink", position: .last, edge: margin) { UsageGuideView() }
                     }
@@ -51,21 +54,6 @@ struct SettingsView: View {
             .background(Theme.background)
             .navigationTitle("设置").navigationBarTitleDisplayMode(.large)
         }
-    }
-
-    private var brand: some View {
-        HStack(spacing: 14) {
-            Image("BrandMark").resizable().frame(width: 56, height: 56)
-                .clipShape(RoundedRectangle(cornerRadius: 12.5, style: .continuous)).accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 2) {
-                Text("读屏").font(.title2.weight(.semibold))
-                Text("截图与文字翻译").font(.subheadline).foregroundStyle(.secondary)
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 16).padding(.vertical, 12)
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .accessibilityElement(children: .combine)
     }
 
     private func groupTitle(_ title: String) -> some View {
@@ -213,62 +201,75 @@ struct SettingsView: View {
     }
 
     private var basicSettings: some View {
-        Form {
-            Section {
-                Picker("翻译服务", selection: Binding(get: { store.settings.translationService }, set: { service in
-                    do { try store.updateQuickEngine(service); error = nil }
-                    catch { self.error = error.localizedDescription }
-                })) {
-                    ForEach(TranslationService.allCases) { Text($0.title).tag($0) }
-                }.pickerStyle(.segmented).accessibilityIdentifier("translationServicePicker")
-                NavigationLink { LanguagePacksView(source: store.settings.source, target: store.settings.target) } label: {
-                    Label("本机语言包", systemImage: "arrow.down.circle")
-                }.accessibilityIdentifier("languagePacksLink")
-            } header: { Text("翻译引擎").sectionTitle() } footer: {
-                Text("系统翻译仅用于 App 内快速模式。操作按钮使用 API；专业和识图模式也需要 API。")
-            }
-
+        let enabled = store.settings.enabledLanguages
+        return Form {
             Section {
                 Picker("原文语言", selection: setting(\.source)) {
-                    ForEach(SourceLanguage.allCases) { Text($0.title).tag($0) }
+                    ForEach(SourceLanguage.allCases.filter { $0 == .automatic || $0 == store.settings.source || $0.targetLanguage.map(enabled.contains) == true }) { Text($0.title).tag($0) }
                 }.accessibilityIdentifier("settingsSourceLanguagePicker")
                 Picker("目标语言", selection: setting(\.target)) {
-                    ForEach(TargetLanguage.allCases) { Text($0.title).tag($0) }
+                    ForEach(TargetLanguage.allCases.filter { enabled.contains($0) || $0 == store.settings.target }) { Text($0.title).tag($0) }
                 }.accessibilityIdentifier("settingsTargetLanguagePicker")
                 NavigationLink { LanguagePriorityView(store: store) } label: {
                     LabeledContent("语言优先级", value: store.settings.smartTarget
                         ? store.settings.languagePriority.map(\.title).joined(separator: " › ") : "关闭")
                 }.accessibilityIdentifier("languagePriorityLink")
+                NavigationLink { LanguagesSettingsView(store: store) } label: {
+                    LabeledContent("开启的语言", value: enabled.map(\.title).joined(separator: "、"))
+                }.accessibilityIdentifier("languagesLink")
+            } header: { Text("语言").sectionTitle() } footer: {
+                Text("自动识别到原文已经是目标语言时，按语言优先级改译成另一种语言。识别到没开启或暂不支持的语言时，读屏会说明，不会发出请求。")
+            }
+            Section {
+                Picker("打开时显示", selection: setting(\.defaultModule)) {
+                    ForEach(DefaultModule.allCases) { Text($0.title).tag($0) }
+                }.accessibilityIdentifier("defaultModulePicker")
+            } header: { Text("默认模块").sectionTitle() } footer: {
+                Text("“自动”在填好 AI 大模型后打开 AI，没填时打开快速。翻译页上可以随时切换。")
+            }
+            Section {
+                NavigationLink { LanguagePacksView(source: store.settings.source, target: store.settings.target, languages: store.settings.enabledLanguages) } label: {
+                    Label("本机语言包", systemImage: "arrow.down.circle")
+                }.accessibilityIdentifier("languagePacksLink")
+            } header: { Text("快速").sectionTitle() } footer: {
+                Text("快速用苹果的系统翻译，在本机翻译、不联网，边输边出。语言包第一次使用时按系统提示下载。")
+            }
+            Section {
+                Picker("排版精细度", selection: setting(\.aiLayout)) {
+                    ForEach(AILayoutPreference.allCases) { Text($0.title).tag($0) }
+                }.accessibilityIdentifier("aiLayoutPicker")
                 Picker("表达风格", selection: setting(\.tone)) {
                     ForEach(TranslationTone.allCases) { Text($0.title).tag($0) }
-                }.disabled(store.settings.translationService == .system)
-            } header: { Text("语言与表达").sectionTitle() } footer: {
-                Text("支持中文、英语和日语。自动识别可处理混合语言，原文语言也用于辅助识字。自动识别到原文已经是目标语言时，按语言优先级改译成另一种语言。")
-            }
-            Section {
-                Picker("默认模式", selection: setting(\.mode)) {
-                    ForEach(store.settings.allowedModes) { Text($0.title).tag($0) }
-                }.accessibilityIdentifier("defaultModePicker")
+                }
+                Toggle("识字不清时看图校对", isOn: setting(\.visualProofread))
+                    .accessibilityIdentifier("visualProofreadToggle")
                 Toggle("过滤屏幕控件", isOn: setting(\.cleanScreenText))
                     .accessibilityIdentifier("cleanScreenTextToggle")
-                Toggle("原图直译", isOn: setting(\.imageOverlay))
-                    .accessibilityIdentifier("imageOverlayToggle")
-            } header: { Text("模式与识字").sectionTitle() } footer: {
-                Text("快速模式完整简译；专业模式保留段落、列表及价格关系；识图模式解释文字与画面。也可在翻译页切换。截图按行编号送去翻译，译文按截图的行紧凑排列，按“对照原文”可看原文。原图直译把截图译文叠在原文位置。")
+            } header: { Text("AI").sectionTitle() } footer: {
+                Text("自动：有表格、价格或多段正文时用精细排版，聊天和短句用简洁排版。看图校对只在本机识字没把握时，把截图和识字结果交给能看图的模型核对，会多用一次额度。")
             }
             Section {
-                Toggle("每次运行时选择模式", isOn: setting(\.askModeInShortcuts))
-                    .accessibilityIdentifier("askModeInShortcutsToggle").disabled(store.settings.translationService == .system)
-            } header: { Text("操作按钮").sectionTitle() }
-            if store.settings.translationService == .api {
-                Section {
-                    TextField("例如：checkout → payment", text: $glossary, axis: .vertical)
-                        .lineLimit(3...7).focused($editing).accessibilityIdentifier("glossaryField")
-                    Text("\(glossary.count) / 4000 字符").font(.caption.monospacedDigit())
-                        .foregroundStyle(glossary.count > 4_000 ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
-                } header: { Text("术语表").sectionTitle() } footer: {
-                    Text("收起键盘或离开本页时自动保存。")
-                }
+                Picker("翻译引擎", selection: setting(\.imageEngine)) {
+                    ForEach(ImageEngine.allCases) { Text($0.title).tag($0) }
+                }.accessibilityIdentifier("imageEnginePicker")
+            } header: { Text("识图").sectionTitle() } footer: {
+                Text("识图把译文盖在原图上。选 AI 大模型时，没填模型或请求失败会改用系统翻译，并在页面上注明。")
+            }
+            Section {
+                Toggle("每次运行时选择翻译方式", isOn: setting(\.askModeInShortcuts))
+                    .accessibilityIdentifier("askModeInShortcutsToggle")
+                Toggle("全文窗口附带原图直译", isOn: setting(\.imageOverlay))
+                    .accessibilityIdentifier("imageOverlayToggle")
+            } header: { Text("操作按钮").sectionTitle() } footer: {
+                Text("“读屏全文”用 AI 翻译并在系统窗口里显示。开启附带原图直译后，窗口里也能看译文盖在截图上的样子，打开会慢一点。")
+            }
+            Section {
+                TextField("例如：checkout → payment", text: $glossary, axis: .vertical)
+                    .lineLimit(3...7).focused($editing).accessibilityIdentifier("glossaryField")
+                Text("\(glossary.count) / 4000 字符").font(.caption.monospacedDigit())
+                    .foregroundStyle(glossary.count > 4_000 ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
+            } header: { Text("术语表").sectionTitle() } footer: {
+                Text("AI 和识图使用。收起键盘或离开本页时自动保存。")
             }
         }
         .settingsList()

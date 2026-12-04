@@ -14,7 +14,8 @@ struct ImageOverlayPalette: Equatable, Sendable {
         let id = UUID()
         let width: Int
         let height: Int
-        fileprivate let bytes: [UInt8]
+        /// RGBX, row-major, top row first.
+        let bytes: [UInt8]
 
         /// Colours only need a few pixels per stroke, so long screenshots are
         /// reduced to about `maximumPixels` to bound memory.

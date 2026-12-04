@@ -324,10 +324,12 @@ final class ReasoningTests: XCTestCase {
         let visual = body(.deepSeek, model: "deepseek-flash", style: .chatCompletions, reasoning: nil, mode: .visual)
         XCTAssertEqual(visual["reasoning_effort"] as? String, "low")
         XCTAssertEqual(body(.openAI, model: "gpt-6-luna", style: .responses, reasoning: nil)["reasoning"] as? [String: String], ["effort": "none"])
-        // Quick mode lowers Claude's effort since 1.3.3 (see Release133Tests).
-        let claude = body(.claude, model: "claude-sonnet-5-5", reasoning: nil, mode: .professional)
+        // Quick mode lowers Claude's effort since 1.3.3 (see Release133Tests);
+        // 2.3 does the same for 精细, and 看图讲解 keeps the model's default.
+        let claude = body(.claude, model: "claude-sonnet-5-5", reasoning: nil, mode: .visual)
         XCTAssertEqual(claude.count, 2)
         XCTAssertEqual(claude["max_tokens"] as? Int, 8192)
+        XCTAssertEqual(body(.claude, model: "claude-sonnet-5-5", reasoning: nil, mode: .professional)["output_config"] as? [String: String], ["effort": "low"])
         XCTAssertEqual(body(.custom, model: "x", style: .chatCompletions, reasoning: nil).count, 1)
     }
 

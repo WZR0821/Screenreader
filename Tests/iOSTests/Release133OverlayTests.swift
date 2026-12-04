@@ -118,12 +118,24 @@ import CoreText
         XCTAssertEqual(shrunk.first?.midX ?? 0, local.text.midX, accuracy: 1.9)
     }
 
+    /// The canvas, picture and translation together, over one tile's frame.
+    private static func composite(_ canvas: UIView, _ tile: UIView) -> UIView {
+        canvas.subviews.forEach { $0.setNeedsDisplay(); $0.layer.displayIfNeeded() }
+        let image = UIGraphicsImageRenderer(bounds: tile.frame).image { canvas.layer.render(in: $0.cgContext) }
+        let view = UIImageView(image: image); view.frame = CGRect(origin: .zero, size: tile.frame.size)
+        return view
+    }
+
+    /// 2.3: the source text is lifted off the picture and the translation is
+    /// drawn on the rebuilt background in the screenshot's text colour; the
+    /// tile itself stays transparent.
     func testTilesTakeTheirColoursFromTheScreenshot() throws {
         let (data, result) = Self.fixture()
         let prepared = try XCTUnwrap(SourceImagePresentation.prepare(data))
         let image = try XCTUnwrap(UIImage(data: prepared.data))
         let pixels = try XCTUnwrap(ImageOverlayPalette.Pixels(data: prepared.data))
         let canvas = ImageTranslationCanvasView(frame: CGRect(x: 0, y: 0, width: 360, height: 600))
+        canvas.immediate = true   // read the picture now, as when sharing
         let items = ImageTranslationLayout.items(in: result)
         canvas.configure(image: image, pixels: pixels, items: items, original: false, reader: .init(), target: "中文", enabled: true) { _ in }
         canvas.layoutIfNeeded()
@@ -133,33 +145,43 @@ import CoreText
             let palette = try XCTUnwrap(tile.palette, tile.item.id)
             Self.assertClose(palette.background, Self.navy, within: 0.03)
             Self.assertClose(palette.ink, .hex(0xffffff), within: 0.08)
-            var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
-            let resolved = tile.backgroundColor?.getRed(&red, green: &green, blue: &blue, alpha: &alpha) ?? false
-            XCTAssertTrue(resolved)
-            Self.assertClose(ThemeRGB(red: red, green: green, blue: blue), palette.background, within: 0.002)
-            let shares = Self.shares(tile)
+            XCTAssertTrue(tile.erased, tile.item.id)
+            XCTAssertEqual(tile.backgroundColor, .clear)
+            let shares = Self.shares(Self.composite(canvas, tile))
             XCTAssertGreaterThan(shares.navy, 0.6, "\(tile.item.id) keeps the screenshot's background")
-            XCTAssertGreaterThan(shares.light, 0.01, "\(tile.item.id) draws the translation in the screenshot's text colour")
+            // 2.3: the tile also covers the room the translation may run on
+            // into, so the text is a smaller part of it.
+            XCTAssertGreaterThan(shares.light, 0.005, "\(tile.item.id) draws the translation in the screenshot's text colour")
         }
         let attachment = XCTAttachment(image: UIGraphicsImageRenderer(bounds: canvas.bounds).image { canvas.layer.render(in: $0.cgContext) })
-        attachment.name = "1.3.3-原图直译取色与行位"; attachment.lifetime = .keepAlways; add(attachment)
+        attachment.name = "2.3-识图抹字取色与行位"; attachment.lifetime = .keepAlways; add(attachment)
+        // The white source strokes are gone where no translation was drawn:
+        // the paragraph's third source line runs past its shorter translation.
+        canvas.subviews.compactMap { $0 as? ImageTranslationTile }.forEach { $0.isHidden = true }
+        let bare = UIGraphicsImageRenderer(bounds: CGRect(x: 30, y: 195, width: 300, height: 30)).image { canvas.layer.render(in: $0.cgContext) }
+        let shares = Self.shares(UIImageView(image: bare).sized(CGSize(width: 300, height: 30)))
+        XCTAssertGreaterThan(shares.navy, 0.97, "No ghost of the source text is left")
 
         // Until the screenshot has been read, labels use the system colours.
         canvas.configure(image: image, pixels: nil, items: items, original: false, reader: .init(), target: "中文", enabled: true) { _ in }
-        XCTAssertTrue(tiles.allSatisfy { $0.palette == nil })
+        let unread = canvas.subviews.compactMap { $0 as? ImageTranslationTile }
+        XCTAssertEqual(unread.count, 2)
+        XCTAssertTrue(unread.allSatisfy { $0.palette == nil && !$0.erased })
     }
 
     func testQuickLookPageUsesTheSameColoursAndLinePositions() async throws {
         let (data, value) = Self.fixture()
         let prepared = try XCTUnwrap(SourceImagePresentation.prepare(data))
         let html = String(decoding: TranslationDocument.html(value, image: prepared), as: UTF8.self)
-        let pattern = try NSRegularExpression(pattern: #"background:rgb\((\d+),(\d+),(\d+)\);color:rgb\((\d+),(\d+),(\d+)\)"#)
+        // 2.3: the lifted text rides over the screenshot as a transparent PNG
+        // and the labels are transparent, in the screenshot's text colour.
+        XCTAssertTrue(html.contains("class=\"image-patch\""))
+        let pattern = try NSRegularExpression(pattern: #"background:transparent;color:rgb\((\d+),(\d+),(\d+)\)"#)
         let matches = pattern.matches(in: html, range: NSRange(html.startIndex..., in: html))
         XCTAssertEqual(matches.count, 2)
         for match in matches {
-            let rgb = (1...6).map { Int((html as NSString).substring(with: match.range(at: $0))) ?? -1 }
-            XCTAssertLessThanOrEqual(abs(rgb[0] - 30) + abs(rgb[1] - 58) + abs(rgb[2] - 138), 12)
-            XCTAssertGreaterThanOrEqual(rgb[3...5].min() ?? 0, 225)
+            let rgb = (1...3).map { Int((html as NSString).substring(with: match.range(at: $0))) ?? -1 }
+            XCTAssertGreaterThanOrEqual(rgb.min() ?? 0, 225)
         }
         let canvasSize = CGSize(width: 360, height: 360 * Double(prepared.height) / Double(prepared.width))
         let paragraph = ImageTranslationLayout.placement(of: ImageTranslationLayout.items(in: value)[1], in: canvasSize)
@@ -209,8 +231,8 @@ import CoreText
 
     func testQuickLookOverflowHasFullSizeTargetAndOpensTheWholeTranslationFirst() async throws {
         let (data, _) = Self.fixture()
-        // 120 characters; at the smallest size, 8 points, fewer than 60 fit here.
-        var title = ReadingBlock(id: 1, text: String(repeating: "早餐菜单每天早上七点开始供应。", count: 8), kind: .heading,
+        // 600 characters: more than fit even with the room around the title (2.3).
+        var title = ReadingBlock(id: 1, text: String(repeating: "早餐菜单每天早上七点开始供应。", count: 40), kind: .heading,
                                  original: "Breakfast", sourceBox: .init(x: 0.3, y: 0.88, width: 0.4, height: 0.04))
         title.sourceLineHeight = 0.04; title.sourceLineCount = 1
         let value = TranslationResult(original: "Breakfast", translated: title.text, sourceLanguages: "英语", target: "中文",
@@ -248,4 +270,8 @@ import CoreText
     let loaded: () -> Void
     init(loaded: @escaping () -> Void) { self.loaded = loaded }
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { loaded() }
+}
+
+private extension UIView {
+    func sized(_ size: CGSize) -> Self { frame = CGRect(origin: .zero, size: size); return self }
 }

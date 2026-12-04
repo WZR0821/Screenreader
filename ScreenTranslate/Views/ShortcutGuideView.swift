@@ -5,6 +5,9 @@ import SwiftUI
 /// Laid out like the system Settings: values in rows, explanations in footers.
 struct ShortcutGuideContent: View {
     @ObservedObject var store: SettingsStore = .shared
+    @State private var notificationsDenied = false
+    @State private var bannersAllowed = true
+    @State private var saveError: String?
 
     private struct Card: Identifiable {
         let id: String
@@ -28,10 +31,13 @@ struct ShortcutGuideContent: View {
     }
 
     private func detail(_ module: AppModule) -> String {
+        let notify = store.settings.actionNotification
         switch module {
-        case .quick: return "快速：在本机识字，用系统翻译，弹窗看原文和译文。最快，不花额度。"
-        case .ai: return "AI：用 AI 大模型翻译，弹窗看全文，保留段落和表格。最准确。"
-        case .image: return "识图：打开读屏，译文盖在截图原来的位置上。看得最清楚。"
+        case .quick: return notify ? "快速：在本机识字，用系统翻译，译文以通知显示。最快，不花额度。"
+            : "快速：在本机识字，用系统翻译，弹窗看原文和译文。最快，不花额度。"
+        case .ai: return notify ? "AI：用 AI 大模型翻译，译文以通知显示，点开在读屏里看段落和表格。最准确。"
+            : "AI：用 AI 大模型翻译，弹窗看全文，保留段落和表格。最准确。"
+        case .image: return "识图：打开读屏，擦掉截图上的原文，把译文写在原来的位置上。看得最清楚。"
         }
     }
 
@@ -49,7 +55,18 @@ struct ShortcutGuideContent: View {
             } header: {
                 Text("读屏 · 跟着 App 走").sectionTitle()
             } footer: {
-                Text((action.note ?? detail(action.module)) + "\n在读屏的翻译页选快速、AI 或识图，按操作按钮就用哪一个，不用换快捷指令。推荐绑到操作按钮。")
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(action.note ?? detail(action.module))
+                    Text("在读屏的翻译页选快速、AI 或识图，按操作按钮就用哪一个，不用换快捷指令。推荐绑到操作按钮。")
+                }
+            }
+            Section {
+                Toggle("用通知显示结果", isOn: notificationBinding)
+                    .accessibilityIdentifier("actionNotificationToggle")
+            } header: {
+                Text("结果显示").sectionTitle()
+            } footer: {
+                Text(notificationFooter)
             }
             Section {
                 ForEach(cards) { card in
@@ -69,7 +86,7 @@ struct ShortcutGuideContent: View {
             } header: {
                 Text("单独的快捷指令").sectionTitle()
             } footer: {
-                Text("这三个各管一种用法，不跟着 App 走，可以绑到“轻点背面”（设置 → 辅助功能 → 触控 → 轻点背面）或放进控制中心。已经在用的不用重装，更新 App 后照常能用。")
+                Text("这三个各管一种用法，不跟着 App 走，可以绑到“轻\u{2060}点\u{2060}背\u{2060}面”（设置 → 辅助功能 → 触控 → 轻点背面）或放进控制中心。已经在用的不用重装，更新 App 后照常能用。")
             }
             Section {
                 Text("点“安装” → 选择“快捷指令” → “添加快捷指令” → “完成”。分享菜单里找不到“快捷指令”时，先存储到“文件”，再打开该文件。")
@@ -86,6 +103,10 @@ struct ShortcutGuideContent: View {
                 }
                 DisclosureGroup("原文、关闭与停止") {
                     Text("全文窗口按截图的行紧凑排列译文。按窗口里的“对照原文”，每一行译文上方会显示对应的原文，再按一下收起。窗口最下面写着这次各步用了多久。关闭键是系统画的，在窗口顶部（“完成”或“×”）。运行中要停下，用系统的停止方式（例如灵动岛里的停止键）。")
+                        .foregroundStyle(.secondary)
+                }
+                DisclosureGroup("灵动岛上的“读屏”什么时候收起？") {
+                    Text("运行中，读屏会把进行到哪一步（识别文字 → 翻译 → 排版）告诉快捷指令。结果用系统窗口显示时，快捷指令要等窗口关掉才算运行完，灵动岛上的“读屏”也会留到那时：这是 iOS 的规定，App 没法替你关掉它。想让它自己收起，开启上面的“用通知显示结果”：结果改用通知横幅，快捷指令随即结束，灵动岛跟着收起，横幅过几秒也会自己收起。")
                         .foregroundStyle(.secondary)
                 }
                 DisclosureGroup("AI 的排版") {
@@ -107,5 +128,47 @@ struct ShortcutGuideContent: View {
             } header: { Text("常见问题").sectionTitle() }
         }.settingsList()
             .navigationTitle("操作按钮").navigationBarTitleDisplayMode(.inline)
+            .task { bannersAllowed = await ResultNotifications.canShow() }
+            .alert("读屏不能发通知", isPresented: $notificationsDenied) {
+                Button("去设置") {
+                    if let url = URL(string: UIApplication.openNotificationSettingsURLString) { UIApplication.shared.open(url) }
+                }
+                Button("好", role: .cancel) {}
+            } message: {
+                Text("请在 iPhone“设置 › 通知 › 读屏”打开“允许通知”和“横幅”，并选“立即递送”，再回来开启。")
+            }
+            .alert("没能保存", isPresented: Binding(get: { saveError != nil }, set: { if !$0 { saveError = nil } })) {
+                Button("好", role: .cancel) {}
+            } message: { Text(saveError ?? "") }
+    }
+
+    /// 2.3: turning it on asks for notification permission first.
+    private var notificationBinding: Binding<Bool> {
+        Binding(get: { store.settings.actionNotification }, set: { on in
+            guard on else { saveNotification(false); return }
+            Task { @MainActor in
+                if await ResultNotifications.requestPermission() {
+                    bannersAllowed = true
+                    saveNotification(true)
+                } else {
+                    notificationsDenied = true
+                }
+            }
+        })
+    }
+
+    private func saveNotification(_ on: Bool) {
+        var value = store.settings
+        value.actionNotification = on
+        guard value != store.settings else { return }
+        do { try store.save(value, keys: [:]) } catch { saveError = error.localizedDescription }
+    }
+
+    private var notificationFooter: String {
+        guard store.settings.actionNotification else {
+            return "关闭时，快速和 AI 的结果在系统窗口里显示，关掉窗口后灵动岛上的“读屏”才收起。"
+        }
+        let base = "快速和 AI 的结果改用通知显示：横幅几秒后自己收起，灵动岛也随之收起；下拉或长按横幅看全文，点按打开读屏里的这条记录。识图照旧打开读屏。需要 2.3 版的“读屏”快捷指令：请用上面的安装按钮重新添加一次。"
+        return bannersAllowed ? base : base + "\n读屏现在弹不出横幅，按下会先改用窗口显示。请到 iPhone“设置 › 通知 › 读屏”打开“允许通知”和“横幅”，并选“立即递送”。"
     }
 }

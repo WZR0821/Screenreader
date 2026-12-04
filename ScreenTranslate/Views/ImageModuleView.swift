@@ -24,6 +24,9 @@ final class ImageModuleModel: ObservableObject {
     @Published var provisionalConfiguration: TranslationSession.Configuration?
     /// Says for a moment that the AI translation has replaced the first one.
     @Published private(set) var upgraded = false
+    /// 2.3: the lines found on the picture, marked on it until their
+    /// translation arrives (a transition instead of a blank wait).
+    @Published private(set) var recognizedBoxes: [OCRTextBox] = []
     private var provisionalJob: (id: UUID, text: String, blocks: [ReadingBlock], settings: AppSettings, note: String?)?
     private var provisionalSeconds: TimeInterval?
     private var job: Task<Void, Never>?
@@ -46,6 +49,7 @@ final class ImageModuleModel: ObservableObject {
         cancel()
         self.direction = direction
         self.data = data; image = nil; pixels = nil; result = nil; error = nil; notice = nil; enableSuggestion = nil
+        recognizedBoxes = []
         Task {
             let prepared = await Task.detached(priority: .userInitiated) { () -> (SourceImagePresentation?, ImageOverlayPalette.Pixels?) in
                 let presentation = SourceImagePresentation.prepare(data)
@@ -87,6 +91,8 @@ final class ImageModuleModel: ObservableObject {
                 guard id == jobID else { return }
                 guard !recognized.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw TranslationError.noText }
                 recognition = Date().timeIntervalSince(started)
+                recognizedBoxes = recognized.lines.map { OCRTextBox(x: $0.x, y: $0.y, width: $0.width, height: $0.height) }
+                    .filter(\.isValid)
                 stage = .translating
                 if useAI, let key {
                     startProvisional(recognized, settings: snapshot, id: id)
@@ -269,6 +275,7 @@ final class ImageModuleModel: ObservableObject {
         let width = min(image.size.width, 1_400)
         let size = CGSize(width: width, height: width * image.size.height / max(1, image.size.width))
         let canvas = ImageTranslationCanvasView(frame: CGRect(origin: .zero, size: size))
+        canvas.immediate = true
         canvas.configure(image: image, pixels: pixels, items: ImageTranslationLayout.items(in: result), original: false,
                          reader: store.settings.reader, target: result.target, enabled: false, tapped: { _ in })
         canvas.layoutIfNeeded()
@@ -306,7 +313,9 @@ struct ImageModulePage: View {
                     ZoomedTranslationImage(image: image, pixels: model.pixels,
                         items: model.result.map { ImageTranslationLayout.items(in: $0) } ?? [],
                         original: showsOriginal || model.result == nil, reader: store.settings.reader,
-                        target: model.result?.target ?? "", enabled: !model.busy) { item in
+                        target: model.result?.target ?? "", enabled: !model.busy,
+                        scanning: model.stage == .reading && model.result == nil,
+                        highlights: model.result == nil && model.stage == .translating ? model.recognizedBoxes : []) { item in
                         if let result = model.result { review = .init(result: result, blockID: item.blockID, imageItem: item) }
                     }
                     // The zoom view inside keeps its own identifier, imageTranslationZoom.
@@ -317,6 +326,8 @@ struct ImageModulePage: View {
                 }
             }
             .background(Theme.background.ignoresSafeArea())
+            // A light tap when the translation lands on the picture.
+            .sensoryFeedback(.impact(weight: .light), trigger: model.result?.translated) { old, new in old == nil && new != nil }
             .safeAreaInset(edge: .bottom) { bottomBar }
             .navigationTitle("识图").navigationBarTitleDisplayMode(.inline)
             .toolbar {

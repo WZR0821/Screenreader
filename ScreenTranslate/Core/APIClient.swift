@@ -191,6 +191,7 @@ struct APIClient {
             input = lines.requestText()
             instructions += "\n" + NumberedLines.instructions
         }
+        if settings.imageOverlay, layout != nil || lines != nil { instructions += "\n" + NumberedLines.overlayInstructions }
         let config = settings.configuration
         guard !config.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw TranslationError.missingModel
@@ -426,7 +427,13 @@ struct APIClient {
                 }
             }
         }
-        if settings.preferSpeed {
+        // 2.3: every translation, 简洁 and 精细 alike, asks for the least
+        // thinking a known model allows; only 看图讲解 keeps its default
+        // depth. 2.2 measured this on DeepSeek (12.8 s → 5.4 s for six
+        // screenshots, same quality); the other families behaved the same way
+        // for 简洁 since 1.3.3. An explicit choice on the model page still wins.
+        let translating = settings.mode != .visual
+        if translating {
             if settings.provider == .openAI {
                 let efforts = ["gpt-6-luna": "none", "gpt-6-sol": "none", "gpt-6.1-sol": "low", "gpt-6-astra": "low"]
                 if let effort = efforts[model] {
@@ -436,11 +443,11 @@ struct APIClient {
             }
         }
         let id = model.lowercased()
-        let quick = settings.preferSpeed
+        let quick = translating
         if quick, settings.provider == .claude, config.style == .anthropicMessages,
            ["claude-opus-5", "claude-sonnet-5", "claude-haiku-5", "claude-fable", "claude-mythos"].contains(where: { id.hasPrefix($0) }) {
             // The 5 series thinks adaptively by default (Sonnet 5.5 at high
-            // effort). Low effort keeps a quick translation short; thinking stays
+            // effort). Low effort keeps a translation short; thinking stays
             // available, which Anthropic recommends over turning it off.
             body["output_config"] = ["effort": "low"]
         }

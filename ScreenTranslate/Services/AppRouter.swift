@@ -23,4 +23,13 @@ final class AppRouter: ObservableObject {
         tab = .translate
         pendingImage = data
     }
+
+    /// 2.3: a result to open from its notification. Without one (the
+    /// history is off, or it was a notice) the translation page opens.
+    @Published var pendingResult: UUID?
+
+    func openResult(_ id: UUID?) {
+        tab = .translate
+        pendingResult = id
+    }
 }

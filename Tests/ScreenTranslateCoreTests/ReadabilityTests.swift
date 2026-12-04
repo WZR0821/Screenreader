@@ -186,7 +186,8 @@ final class ImageRequestTests: XCTestCase {
                         XCTAssertNil(root["reasoning_effort"])
                     }
                     else { XCTAssertNil(root["thinking"]) }
-                    if provider == .openAI && fast { XCTAssertEqual((root["reasoning"] as? [String: String])?["effort"], "none") }
+                    // 2.3: 简洁 and 精细 both ask for the least thinking.
+                    if provider == .openAI { XCTAssertEqual((root["reasoning"] as? [String: String])?["effort"], "none") }
                     else { XCTAssertNil(root["reasoning"]) }
                     return (200, Data((provider == .openAI ? #"{"output":[{"type":"message","content":[{"type":"output_text","text":"你好"}]}]}"# : #"{"choices":[{"message":{"content":"你好"}}]}"#).utf8))
                 }

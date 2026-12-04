@@ -530,6 +530,10 @@ struct AppSettings: Codable, Equatable {
     /// Since 2.0: the 读屏全文 window also shows the translation on the
     /// screenshot. Off by default. In the app 识图 has its own page.
     var imageOverlay: Bool = false
+    /// 2.3: the 读屏 shortcut (操作按钮) shows its result as a notification
+    /// banner that closes by itself (and the Dynamic Island with it) instead
+    /// of a window. Needs the 2.3 shortcut and notification permission.
+    var actionNotification: Bool = false
     /// Which part the translation page opened on before 2.2. Since 2.2 the
     /// page remembers the part last chosen (`lastModule`); this only decides
     /// the first opening.
@@ -593,7 +597,7 @@ struct AppSettings: Codable, Equatable {
         case activeProvider, providerList = "providers"
         case languagePriority, smartTarget
         case defaultModule, aiLayout, imageEngine, visualProofread, enabledLanguages, sourceLanguage
-        case lastModule, dictionaryModel
+        case lastModule, dictionaryModel, actionNotification
     }
 
     init(from decoder: Decoder) throws {
@@ -640,6 +644,7 @@ struct AppSettings: Codable, Equatable {
             ?? (mode == .quick ? legacyEngine : .api)
         askModeInShortcuts = try values.decodeIfPresent(Bool.self, forKey: .askModeInShortcuts) ?? false
         imageOverlay = try values.decodeIfPresent(Bool.self, forKey: .imageOverlay) ?? false
+        actionNotification = try values.decodeIfPresent(Bool.self, forKey: .actionNotification) ?? false
         historyLimit = try values.decodeIfPresent(Int.self, forKey: .historyLimit) ?? 30
         appearance = try values.decodeIfPresent(AppAppearance.self, forKey: .appearance) ?? .system
         accentTheme = try values.decodeIfPresent(AccentTheme.self, forKey: .accentTheme) ?? .blue
@@ -694,6 +699,7 @@ struct AppSettings: Codable, Equatable {
         try values.encode(cacheTranslations, forKey: .cacheTranslations)
         try values.encode(quickEngine, forKey: .quickEngine); try values.encode(askModeInShortcuts, forKey: .askModeInShortcuts)
         try values.encode(imageOverlay, forKey: .imageOverlay)
+        try values.encode(actionNotification, forKey: .actionNotification)
         try values.encode(preferSpeed, forKey: .preferSpeed); try values.encode(imageMode, forKey: .imageMode)
         try values.encode(translationService, forKey: .translationService); try values.encode(historyLimit, forKey: .historyLimit)
         try values.encode(appearance, forKey: .appearance); try values.encode(accentTheme, forKey: .accentTheme)
@@ -856,6 +862,8 @@ enum TranslationError: LocalizedError, Equatable {
     case modeUnavailable, incompleteTranslation
     case systemLanguageUnsupported, incompleteSystemTranslation
     case reviewUnavailable, reviewConflict, reviewColumns
+    /// 2.3: 用通知显示结果 is on but 读屏 may not show notifications.
+    case notificationsOff
     /// 自动识别 found a language 读屏 does not translate; carries its name.
     case unsupportedLanguage(String)
     /// 自动识别 found a language 读屏 translates but that is switched off.
@@ -889,6 +897,7 @@ enum TranslationError: LocalizedError, Equatable {
         case .timeout: return "翻译等待超时。请稍后重试，或选择响应更快的模型。"
         case .credentialUnavailable: return "无法访问安全存储。请解锁手机后重试，或重新保存 API Key。"
         case .persistence: return "无法保存设置或翻译记录，请检查设备的可用空间。"
+        case .notificationsOff: return "读屏现在不能发通知。请到 iPhone“设置 › 通知 › 读屏”打开“允许通知”，或在读屏“设置 › 操作按钮”关掉“用通知显示结果”。"
         case .incompleteLayout: return "译文没有完整对应原文段落或数字，请重试或更换模型。"
         case .imageRequired: return "让 AI 看图需要一张图片。请先拍照、选图或粘贴图片。"
         case .systemUnavailable: return "系统翻译需在真机的读屏 App 内使用，并按提示下载语言。此处未调用 API，请切换 AI API 后重试。"

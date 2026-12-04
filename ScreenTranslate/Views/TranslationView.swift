@@ -120,6 +120,12 @@ struct TranslationView: View {
             .onChange(of: store.settings.languagePriority) { _, _ in model.invalidateTranslation() }
             .onChange(of: store.settings.enabledLanguages) { _, _ in model.invalidateTranslation() }
             .onChange(of: store.history) { _, _ in model.refreshReviewedResult() }
+            .onChange(of: router.pendingResult, initial: true) { _, id in
+                guard let id else { return }
+                router.pendingResult = nil
+                store.refreshRecent()
+                if store.history.contains(where: { $0.id == id }) { historySelectionID = id }
+            }
             .onChange(of: router.pendingImage, initial: true) { _, data in
                 guard let data else { return }
                 router.pendingImage = nil

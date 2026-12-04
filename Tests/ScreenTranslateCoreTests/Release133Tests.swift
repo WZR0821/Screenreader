@@ -42,7 +42,8 @@ final class Release133Tests: XCTestCase {
             let quick = body(.claude, model: model)
             XCTAssertEqual(quick["output_config"] as? [String: String], ["effort": "low"], model)
             XCTAssertNil(quick["thinking"], "Thinking stays adaptive: \(model)")
-            XCTAssertEqual(body(.claude, model: model, mode: .professional).count, 2, "Professional mode sends no reasoning field: \(model)")
+            // 2.3: 精细 is a translation too and asks for low effort as well.
+            XCTAssertEqual(body(.claude, model: model, mode: .professional)["output_config"] as? [String: String], ["effort": "low"], model)
             XCTAssertEqual(body(.claude, model: model, mode: .visual).count, 2, model)
         }
         // Earlier models and endpoints that only look like Claude are left alone.
@@ -65,7 +66,9 @@ final class Release133Tests: XCTestCase {
         // Pro models cannot lower thinking that far; professional mode keeps the default.
         XCTAssertNil(effort("gemini-3.8-pro"))
         XCTAssertNil(effort("gemini-2.5-pro"))
-        XCTAssertNil(effort("gemini-3.8-flash", mode: .professional))
+        // 2.3: 精细 uses the lowest level too; 看图讲解 keeps the default.
+        XCTAssertEqual(effort("gemini-3.8-flash", mode: .professional), "minimal")
+        XCTAssertNil(effort("gemini-3.8-flash", mode: .visual))
         XCTAssertNil(effort("gemini-3.8-flash", provider: .custom))
     }
 

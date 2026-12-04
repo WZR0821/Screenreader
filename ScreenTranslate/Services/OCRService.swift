@@ -172,7 +172,9 @@ struct OCRService {
         // Every remaining first-pass line stays available for manual review.
         // 2.2: a phone reads in well under a second, and the old floor of 1.5
         // seconds of retries was most of the wait.
-        let refinementBudget = mode == .quick ? 0.8 : min(2, max(0.6, recognitionSeconds * 0.6))
+        // 2.3: the AI part's general retries stop sooner (at most 1.2 s, was
+        // 2 s); the four most critical lines are still read again regardless.
+        let refinementBudget = mode == .quick ? 0.8 : min(1.2, max(0.5, recognitionSeconds * 0.5))
         let rawText = OCRLayout.assemble(lines)
         var attempts = 0, recovered = 0
         let japaneseContext = language == .japanese || (language == .automatic && lines.filter { JapaneseText.kanaCount($0.text) >= 2 }.count >= 2)

@@ -31,7 +31,9 @@ struct SettingsView: View {
                 FillStack {
                     Group {
                         groupTitle("翻译与阅读")
-                        overviewLink("翻译偏好", value: "\(store.settings.source.title) → \(store.settings.target.title)", icon: "character.bubble.fill", color: .blue, id: "basicSettingsLink", position: .first, edge: margin) { basicSettings }
+                        // 2.3: 操作按钮 is how most translations start, so it leads the page.
+                        overviewLink("操作按钮", value: store.settings.actionModule(hasAIKey: hasAIKey).module.title, icon: "button.programmable", color: .gray, id: "fullScreenShortcutLink", position: .first, edge: margin) { ShortcutGuideContent() }
+                        overviewLink("翻译偏好", value: "\(store.settings.source.title) → \(store.settings.target.title)", icon: "character.bubble.fill", color: .blue, id: "basicSettingsLink", position: .middle, edge: margin) { basicSettings }
                         overviewLink("语言", value: "已开启 \(store.settings.enabledLanguages.count) 种", icon: "globe", color: .teal, id: "languagesSettingsLink", position: .middle, edge: margin) { LanguagesSettingsView(store: store) }
                         overviewLink("外观与阅读", icon: "textformat.size", color: .indigo, id: "displaySettingsLink", position: .last, edge: margin) { displaySettings }
                     }
@@ -44,7 +46,6 @@ struct SettingsView: View {
                         groupTitle("数据与帮助")
                         overviewLink("缓存与记录", value: store.settings.saveRecentResult ? "\(store.history.count) 条" : "已关闭", icon: "clock.fill", color: .orange, id: "dataSettingsLink", position: .first, edge: margin) { dataSettings }
                         overviewLink("词典", value: "生词 \(DictionaryService.shared.wordbook.count) 个", icon: "character.book.closed.fill", color: .brown, id: "dictionarySettingsLink", position: .middle, edge: margin) { DictionarySettingsView(store: store) }
-                        overviewLink("操作按钮", icon: "button.programmable", color: .gray, id: "fullScreenShortcutLink", position: .middle, edge: margin) { ShortcutGuideContent() }
                         overviewLink("使用说明", icon: "questionmark", color: .blue, id: "usageGuideLink", position: .last, edge: margin) { UsageGuideView() }
                     }
                     credit
@@ -237,6 +238,14 @@ struct SettingsView: View {
                 Text("翻译页记住上次选的模块，下次打开还是它。装好“读屏”快捷指令后，按操作按钮也用这个模块：快速走系统翻译，AI 走大模型，识图打开读屏看原图。")
             }
             Section {
+                Toggle("AI 每次运行时选择排版", isOn: setting(\.askModeInShortcuts))
+                    .accessibilityIdentifier("askModeInShortcutsToggle")
+                Toggle("全文窗口附带原图直译", isOn: setting(\.imageOverlay))
+                    .accessibilityIdentifier("imageOverlayToggle")
+            } header: { Text("操作按钮").sectionTitle() } footer: {
+                Text("按操作按钮走 AI 时，用大模型翻译并在系统窗口里显示（在“设置 › 操作按钮”可改成用通知显示）。开启附带原图直译后，窗口里也能看译文盖在截图上的样子，打开会慢一点。")
+            }
+            Section {
                 NavigationLink { LanguagePacksView(source: store.settings.source, target: store.settings.target, languages: store.settings.enabledLanguages) } label: {
                     Label("本机语言包", systemImage: "arrow.down.circle")
                 }.accessibilityIdentifier("languagePacksLink")
@@ -263,14 +272,6 @@ struct SettingsView: View {
                 }.accessibilityIdentifier("imageEnginePicker")
             } header: { Text("识图").sectionTitle() } footer: {
                 Text("识图把译文盖在原图上。选 AI 大模型时，没填模型或请求失败会改用系统翻译，并在页面上注明。")
-            }
-            Section {
-                Toggle("AI 每次运行时选择排版", isOn: setting(\.askModeInShortcuts))
-                    .accessibilityIdentifier("askModeInShortcutsToggle")
-                Toggle("全文窗口附带原图直译", isOn: setting(\.imageOverlay))
-                    .accessibilityIdentifier("imageOverlayToggle")
-            } header: { Text("操作按钮").sectionTitle() } footer: {
-                Text("按操作按钮走 AI 时，用大模型翻译并在系统窗口里显示。开启附带原图直译后，窗口里也能看译文盖在截图上的样子，打开会慢一点。")
             }
             Section {
                 TextField("例如：checkout → payment", text: $glossary, axis: .vertical)

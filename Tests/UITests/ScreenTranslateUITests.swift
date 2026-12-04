@@ -319,6 +319,8 @@ final class ScreenTranslateUITests: XCTestCase {
         for _ in 0..<4 where !layout.isHittable { app.swipeUp() }
         XCTAssertTrue(layout.label.contains("总是精细"), layout.label)
         let ask = app.switches["askModeInShortcutsToggle"]
+        // 2.3: the 操作按钮 switches sit above the AI section.
+        for _ in 0..<4 where !ask.isHittable { app.swipeDown() }
         for _ in 0..<4 where !ask.isHittable { app.swipeUp() }
         ask.tap()
         attach("排版精细度与每次询问")

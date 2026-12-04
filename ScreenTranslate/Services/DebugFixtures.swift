@@ -113,6 +113,60 @@ enum DebugFixtures {
         "［\(target.title)］" + text
     }
 
+    /// 2.3: the breakfast menu on the surfaces a real screen has — a gradient
+    /// banner, a photo, a cream card, a dark list, a tinted band and a red
+    /// button — for lifting the text off the picture (`--fixture-scene`, and
+    /// the Quick Look test).
+    @MainActor static func sceneImage() -> Data {
+        let format = UIGraphicsImageRendererFormat(); format.scale = 1
+        return UIGraphicsImageRenderer(size: CGSize(width: 900, height: 1800), format: format).pngData { context in
+            let cg = context.cgContext
+            UIColor(white: 0.97, alpha: 1).setFill(); context.fill(CGRect(x: 0, y: 0, width: 900, height: 1800))
+            func text(_ value: String, _ x: Double, _ y: Double, _ size: Double, _ color: UIColor, bold: Bool = false) {
+                let shadow = NSShadow(); shadow.shadowColor = UIColor(white: 0, alpha: color == .white ? 0.45 : 0)
+                shadow.shadowBlurRadius = 3; shadow.shadowOffset = CGSize(width: 0, height: 1)
+                (value as NSString).draw(at: CGPoint(x: x, y: y), withAttributes: [
+                    .font: bold ? UIFont.boldSystemFont(ofSize: size) : UIFont.systemFont(ofSize: size),
+                    .foregroundColor: color, .shadow: shadow])
+            }
+            let space = CGColorSpaceCreateDeviceRGB()
+            let banner = CGGradient(colorsSpace: space, colors: [UIColor(red: 0.13, green: 0.36, blue: 0.78, alpha: 1).cgColor,
+                                                                 UIColor(red: 0.55, green: 0.24, blue: 0.70, alpha: 1).cgColor] as CFArray, locations: nil)!
+            cg.saveGState(); cg.clip(to: CGRect(x: 0, y: 60, width: 900, height: 120))
+            cg.drawLinearGradient(banner, start: CGPoint(x: 0, y: 0), end: CGPoint(x: 900, y: 0), options: []); cg.restoreGState()
+            text("Breakfast menu", 50, 90, 48, .white, bold: true)
+            // A “photo”: warm blotches of light and shade.
+            var seed: UInt64 = 11
+            func next() -> CGFloat { seed = seed &* 6364136223846793005 &+ 1442695040888963407; return CGFloat(seed >> 40) / CGFloat(1 << 24) }
+            UIColor(red: 0.45, green: 0.30, blue: 0.20, alpha: 1).setFill(); context.fill(CGRect(x: 0, y: 180, width: 900, height: 120))
+            for _ in 0..<160 {
+                UIColor(red: 0.45 + 0.35 * next(), green: 0.28 + 0.25 * next(), blue: 0.15 + 0.15 * next(), alpha: 0.55).setFill()
+                let size = 20 + 50 * next()
+                UIBezierPath(ovalIn: CGRect(x: next() * 900 - 20, y: 180 + next() * 120 - size / 2, width: size, height: size)).fill()
+            }
+            text("Freshly made every morning.", 50, 200, 30, .white)
+            text("Served until noon.", 50, 240, 30, .white)
+            let cream = UIBezierPath(roundedRect: CGRect(x: 30, y: 360, width: 840, height: 100), cornerRadius: 14)
+            UIColor(red: 0.98, green: 0.93, blue: 0.84, alpha: 1).setFill(); cream.fill()
+            UIColor(red: 0.62, green: 0.42, blue: 0.28, alpha: 1).setStroke(); cream.lineWidth = 3; cream.stroke()
+            text("Drinks", 50, 380, 44, UIColor(red: 0.36, green: 0.22, blue: 0.12, alpha: 1), bold: true)
+            UIColor(red: 0.12, green: 0.13, blue: 0.16, alpha: 1).setFill()
+            UIBezierPath(roundedRect: CGRect(x: 30, y: 480, width: 840, height: 420), cornerRadius: 18).fill()
+            UIColor(white: 0.32, alpha: 1).setFill()
+            for y in [585.0, 695, 805] { context.fill(CGRect(x: 50, y: y, width: 800, height: 2)) }
+            text("Coffee", 50, 500, 32, .white); text("450 yen", 680, 500, 32, UIColor(red: 1, green: 0.78, blue: 0.35, alpha: 1))
+            text("Tea", 50, 610, 32, .white); text("Orange juice", 50, 720, 32, .white); text("Soda", 50, 830, 32, .white)
+            text("Quantity", 50, 960, 32, .darkGray); text("1", 760, 960, 32, .darkGray)
+            UIColor(red: 0.88, green: 0.93, blue: 0.99, alpha: 1).setFill(); context.fill(CGRect(x: 0, y: 1080, width: 900, height: 90))
+            text("Information", 50, 1100, 44, UIColor(red: 0.07, green: 0.22, blue: 0.45, alpha: 1), bold: true)
+            text("Order before 11:30.", 50, 1200, 30, .gray)
+            text("Offer ends on 2026/10/06.", 50, 1240, 30, .gray)
+            UIColor(red: 0.80, green: 0.10, blue: 0.14, alpha: 1).setFill()
+            UIBezierPath(roundedRect: CGRect(x: 30, y: 1500, width: 840, height: 84), cornerRadius: 42).fill()
+            text("Add to cart", 50, 1520, 34, .white, bold: true)
+        }
+    }
+
     @MainActor static func image() -> Data {
         if ProcessInfo.processInfo.arguments.contains("--fixture-review-table") {
             let format = UIGraphicsImageRendererFormat(); format.scale = 1
@@ -193,6 +247,7 @@ enum DebugFixtures {
                 bubble(["あと、駅前のカフェで少し早めに", "集まりませんか？"], y: 990, right: false)
             }
         }
+        if ProcessInfo.processInfo.arguments.contains("--fixture-scene") { return sceneImage() }
         if ProcessInfo.processInfo.arguments.contains("--fixture-layout") || ProcessInfo.processInfo.arguments.contains("--fixture-lines") {
             let format = UIGraphicsImageRendererFormat(); format.scale = 1
             return UIGraphicsImageRenderer(size: CGSize(width: 900, height: 1800), format: format).pngData { context in

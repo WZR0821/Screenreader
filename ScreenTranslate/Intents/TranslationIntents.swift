@@ -80,7 +80,9 @@ struct TranslateTextIntent: AppIntent {
     }
 }
 
-struct TranslateScreenshotDocumentIntent: AppIntent {
+/// 2.3: reports its steps (识字 → 翻译 → 排版), so the shortcut's progress
+/// moves while it runs instead of spinning without a sign of where it is.
+struct TranslateScreenshotDocumentIntent: AppIntent, ProgressReportingIntent {
     static let title: LocalizedStringResource = "翻译截图全文"
     static let description = IntentDescription("用 AI 翻译截图，显示全文译文；开启“全文窗口附带原图直译”后，也可在截图原位置看译文。在此操作后添加“快速查看”。")
     static let openAppWhenRun = false
@@ -93,21 +95,15 @@ struct TranslateScreenshotDocumentIntent: AppIntent {
 
     func perform() async throws -> some IntentResult & ReturnsValue<IntentFile> {
         do {
-            let run = SpeedLog.currentRun()
-            let store = await SettingsStore.shared
-            let chosen = try await ShortcutTranslationMode.resolve(mode, parameter: $mode, store: store)
-            let (result, _) = try await IntentTranslationWork.image(image.data, store: store, mode: chosen)
-            let settings = await store.settings
+            let work = try await IntentTranslationWork.action(image.data, mode: mode, parameter: $mode, progress: progress, route: "操作按钮 · AI")
+            let settings = work.settings
             // Without 原图直译 the document holds text only, which opens sooner.
-            let prepared = !settings.imageOverlay || ImageTranslationLayout.items(in: result).isEmpty ? nil
-                : try await PromptCancellation.value(of: Task.detached(priority: .userInitiated) { SourceImagePresentation.prepare(image.data) })
+            let prepared = !settings.imageOverlay || ImageTranslationLayout.items(in: work.result).isEmpty ? nil
+                : try await PromptCancellation.value(of: Task.detached(priority: .userInitiated) { [data = image.data] in
+                    SourceImagePresentation.prepare(data) })
             try Task.checkCancellation()
-            let record = SpeedRecord(route: "操作按钮 · AI", stages: [
-                ("识字", result.recognitionSeconds),
-                (result.proofreadText == nil ? "看图校对（同时进行）" : "看图校对", result.proofreadSeconds),
-                (result.usedCache == true ? "读取缓存" : "AI 翻译", result.requestSeconds)], total: Date().timeIntervalSince(run.start))
-            SpeedLog.add(record); SpeedLog.endRun()
-            let data = TranslationDocument.html(result, settings: settings, image: prepared, footer: record.summary)
+            let data = TranslationDocument.html(work.result, settings: settings, image: prepared, footer: work.record.summary)
+            progress.completedUnitCount = 3
             return .result(value: IntentFile(data: data, filename: "Screenreader.html", type: .html))
         } catch is CancellationError { throw CancellationError() }
         catch let error as TranslationError where error.isLanguageNotice {
@@ -120,9 +116,55 @@ struct TranslateScreenshotDocumentIntent: AppIntent {
     }
 }
 
+/// 2.3: the AI path of the 读屏 shortcut when 用通知显示结果 is on. The
+/// result goes into a notification banner, so the shortcut ends at once and
+/// the Dynamic Island closes with it.
+struct TranslateScreenshotNotificationIntent: AppIntent, ProgressReportingIntent {
+    static let title: LocalizedStringResource = "翻译截图并通知"
+    static let description = IntentDescription("用 AI 翻译截图，译文以通知显示：几秒后自己收起，下拉或长按通知看全文，点按打开读屏。")
+    static let openAppWhenRun = false
+    static let authenticationPolicy: IntentAuthenticationPolicy = .requiresAuthentication
+
+    @Parameter(title: "图片", supportedContentTypes: [.image])
+    var image: IntentFile
+    @Parameter(title: "模式", default: .saved) var mode: ShortcutTranslationMode
+    static var parameterSummary: some ParameterSummary { Summary("翻译\(\.$image)并通知") }
+
+    func perform() async throws -> some IntentResult {
+        do {
+            let work = try await IntentTranslationWork.action(image.data, mode: mode, parameter: $mode, progress: progress,
+                                                              route: "操作按钮 · AI · 通知")
+            try await ResultNotifications.post(work.result, saved: work.saved)
+            progress.completedUnitCount = 3
+            return .result()
+        } catch is CancellationError { throw CancellationError() }
+        catch let error as TranslationError where error.isLanguageNotice {
+            do { try await ResultNotifications.post(notice: error.localizedDescription) }
+            catch { throw IntentTranslationWork.displayError(error) }
+            return .result()
+        } catch {
+            throw IntentTranslationWork.displayError(error)
+        }
+    }
+}
+
+/// 2.3: which way the 读屏 shortcut shows its result — 窗口 or 通知. Falls
+/// back to 窗口 when notifications are off, so the result is never lost.
+struct ResultStyleIntent: AppIntent {
+    static let title: LocalizedStringResource = "读屏结果显示方式"
+    static let description = IntentDescription("返回“窗口”或“通知”：在读屏“设置 › 操作按钮”开启“用通知显示结果”且允许通知时为“通知”。“读屏”快捷指令按它决定弹窗还是发通知。")
+    static let openAppWhenRun = false
+
+    func perform() async throws -> some IntentResult & ReturnsValue<String> {
+        let wanted = await MainActor.run { SettingsStore.shared.settings.actionNotification }
+        let notify = wanted ? await ResultNotifications.canShow() : false
+        return .result(value: notify ? "通知" : "窗口")
+    }
+}
+
 /// 读屏快速, step one: the text of a screenshot, read on the phone. The
 /// system's 翻译文本 action translates it next, without an AI model.
-struct RecognizeScreenshotTextIntent: AppIntent {
+struct RecognizeScreenshotTextIntent: AppIntent, ProgressReportingIntent {
     static let title: LocalizedStringResource = "识别截图文字"
     static let description = IntentDescription("在本机识别截图里的文字，不联网。可接系统的“翻译文本”和读屏的“排版快速译文”。")
     static let openAppWhenRun = false
@@ -135,6 +177,8 @@ struct RecognizeScreenshotTextIntent: AppIntent {
     func perform() async throws -> some IntentResult & ReturnsValue<String> {
         do {
             let started = Date()
+            progress.totalUnitCount = 1; progress.completedUnitCount = 0
+            progress.localizedDescription = "正在识别文字"
             let settings = await SettingsStore.shared.settings
             var snapshot = settings; snapshot.mode = .quick
             let pipeline = TranslationPipeline()
@@ -143,6 +187,7 @@ struct RecognizeScreenshotTextIntent: AppIntent {
             // language only when almost nothing was read.
             try await pipeline.probeLanguage(image.data, recognized: recognized, settings: snapshot, light: true)
             SpeedLog.mark("识字", seconds: Date().timeIntervalSince(started))
+            progress.completedUnitCount = 1
             let text = recognized.text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty else { throw TranslationError.noText }
             if settings.source == .automatic {
@@ -166,6 +211,14 @@ struct QuickDocumentIntent: AppIntent {
     static var parameterSummary: some ParameterSummary { Summary("排版\(\.$translated)（原文\(\.$original)）") }
 
     func perform() async throws -> some IntentResult & ReturnsValue<IntentFile> {
+        let work = try await Self.finish(original: original, translated: translated, route: "操作按钮 · 快速")
+        let page = TranslationDocument.html(work.result, settings: work.settings, footer: work.record.summary)
+        return .result(value: IntentFile(data: page, filename: "Screenreader.html", type: .html))
+    }
+
+    /// The 快速 result from the source and the system translation, recorded
+    /// in the history and the speed log.
+    static func finish(original: String, translated: String, route: String) async throws -> IntentTranslationWork.Finished {
         let now = Date()
         let run = SpeedLog.currentRun(now: now)
         let store = await SettingsStore.shared
@@ -181,14 +234,32 @@ struct QuickDocumentIntent: AppIntent {
             target: target?.title ?? "译文", engine: "系统翻译", elapsed: now.timeIntervalSince(run.start), warning: note)
         result.mode = .quick; result.module = .quick
         let recognized = run.marks["识字"]
-        let record = SpeedRecord(route: "操作按钮 · 快速", stages: [("识字", recognized),
+        let record = SpeedRecord(route: route, stages: [("识字", recognized),
             ("系统翻译", recognized == nil ? nil : now.timeIntervalSince(run.lastStep))], total: Date().timeIntervalSince(run.start))
         result.recognitionSeconds = recognized
         let final = result
-        let page = TranslationDocument.html(final, settings: settings, footer: record.summary)
         SpeedLog.add(record); SpeedLog.endRun()
-        await MainActor.run { _ = try? store.record(final) }
-        return .result(value: IntentFile(data: page, filename: "Screenreader.html", type: .html))
+        let saved = await MainActor.run { store.settings.saveRecentResult && (try? store.record(final)) != nil }
+        return .init(result: final, settings: settings, record: record, saved: saved)
+    }
+}
+
+/// 2.3: 读屏快速's last step when 用通知显示结果 is on: the system
+/// translation as a notification banner instead of a window.
+struct QuickNotificationIntent: AppIntent {
+    static let title: LocalizedStringResource = "通知快速译文"
+    static let description = IntentDescription("把系统翻译的译文以通知显示：几秒后自己收起，下拉或长按通知看全文，点按打开读屏。")
+    static let openAppWhenRun = false
+
+    @Parameter(title: "原文") var original: String
+    @Parameter(title: "译文") var translated: String
+    static var parameterSummary: some ParameterSummary { Summary("通知\(\.$translated)（原文\(\.$original)）") }
+
+    func perform() async throws -> some IntentResult {
+        let work = try await QuickDocumentIntent.finish(original: original, translated: translated, route: "操作按钮 · 快速 · 通知")
+        do { try await ResultNotifications.post(work.result, saved: work.saved) }
+        catch { throw IntentTranslationWork.displayError(error) }
+        return .result()
     }
 }
 
@@ -236,6 +307,37 @@ struct ScreenTranslateShortcuts: AppShortcutsProvider {
 }
 
 enum IntentTranslationWork {
+    /// One finished run of the 读屏 shortcut, ready to show.
+    struct Finished {
+        var result: TranslationResult
+        var settings: AppSettings
+        var record: SpeedRecord
+        /// In the history, so a notification can open it.
+        var saved: Bool
+    }
+
+    /// The AI path of the 读屏 shortcut up to the result, reporting its
+    /// steps (识字 → 翻译 → 排版) as it goes (2.3).
+    static func action(_ data: Data, mode: ShortcutTranslationMode, parameter: IntentParameter<ShortcutTranslationMode>,
+                       progress: Progress, route: String) async throws -> Finished {
+        let run = SpeedLog.currentRun()
+        let store = await SettingsStore.shared
+        let chosen = try await ShortcutTranslationMode.resolve(mode, parameter: parameter, store: store)
+        progress.totalUnitCount = 3; progress.completedUnitCount = 0
+        progress.localizedDescription = "正在识别文字"
+        let (result, saved) = try await image(data, store: store, mode: chosen) {
+            progress.completedUnitCount = 1; progress.localizedDescription = "正在翻译"
+        }
+        progress.completedUnitCount = 2; progress.localizedDescription = "正在排版"
+        let settings = await store.settings
+        let record = SpeedRecord(route: route, stages: [
+            ("识字", result.recognitionSeconds),
+            (result.proofreadText == nil ? "看图校对（同时进行）" : "看图校对", result.proofreadSeconds),
+            (result.usedCache == true ? "读取缓存" : "AI 翻译", result.requestSeconds)], total: Date().timeIntervalSince(run.start))
+        SpeedLog.add(record); SpeedLog.endRun()
+        return Finished(result: result, settings: settings, record: record, saved: saved)
+    }
+
     static func displayError(_ error: Error) -> NSError {
         // Stop the shortcut with a readable error instead of sending an empty
         // success value to Quick Look, Copy, or another downstream action.
@@ -244,9 +346,10 @@ enum IntentTranslationWork {
     }
 
     static func image(_ data: Data, store: SettingsStore,
-                      pipeline: TranslationPipeline = TranslationPipeline(), mode: TranslationMode? = nil) async throws -> (TranslationResult, Bool) {
+                      pipeline: TranslationPipeline = TranslationPipeline(), mode: TranslationMode? = nil,
+                      recognized: (@Sendable () -> Void)? = nil) async throws -> (TranslationResult, Bool) {
         let (settings, key) = try await credentials(store: store, mode: mode)
-        let result = try await pipeline.image(data, settings: settings, key: key)
+        let result = try await pipeline.image(data, settings: settings, key: key, recognized: recognized)
         return try await record(result, store: store)
     }
 

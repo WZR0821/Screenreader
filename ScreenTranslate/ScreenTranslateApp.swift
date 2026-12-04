@@ -4,6 +4,8 @@ import SwiftUI
 struct ScreenTranslateApp: App {
     @StateObject private var store = SettingsStore.shared
     @Environment(\.scenePhase) private var scenePhase
+    /// 2.3: banners from the 读屏 shortcut, and opening them.
+    @UIApplicationDelegateAdaptor(NotificationRouting.self) private var notifications
 
     var body: some Scene {
         WindowGroup {

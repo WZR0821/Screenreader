@@ -24,7 +24,8 @@ final class Release110UITests: XCTestCase {
         XCTAssertFalse(app.staticTexts["预览模型指令（英文）"].exists)
         app.navigationBars.buttons.firstMatch.tap()
         app.revealForNavigation(app.buttons["basicSettingsLink"]); app.buttons["basicSettingsLink"].tap()
-        app.buttons["languagePacksLink"].tap()
+        // 2.3 moved the 操作按钮 switches up this page: 本机语言包 may be below the fold.
+        app.revealForNavigation(app.buttons["languagePacksLink"]); app.buttons["languagePacksLink"].tap()
         XCTAssertTrue(app.staticTexts["languagePackStatus"].waitForExistence(timeout: 3))
         XCTAssertTrue(app.staticTexts["languagePackStatus"].label.contains("请在 iPhone 真机检查"))
         XCTAssertTrue(app.buttons["languagePackTargetPicker"].label.contains("中文"))

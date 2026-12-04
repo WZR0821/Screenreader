@@ -16,6 +16,12 @@ struct NumberedLines {
     NUMBERED LINE PROTOCOL (takes precedence over the line-break advice above): every input line that starts with a tag such as [3] is one piece of the screen, in reading order; an untagged line continues the piece above it. Reply with the same tags in the same order, one per piece, written as "[n] translation", and nothing else: no introduction, no notes. Keep each translation under its own tag and never move words, names or numbers to another tag. When one sentence runs on into the next tag, translate it whole under the first tag and leave the following tag empty ("[n]" alone). Copy numbers, handles and names that need no translation under their tag.
     """
 
+    /// 2.3, 识图: the translation goes back onto the picture, so it should
+    /// fit there and suit what the picture shows.
+    static let overlayInstructions = """
+    PICTURE OVERLAY: each translation is drawn back onto the picture in place of its source piece. Read all the pieces together first to tell what the picture is (an app screen, a menu, a sign, a chat, a document) and choose the wording that fits that scene. Keep each translation about as long as its source; buttons, tabs, labels, prices and signs get the shortest natural wording.
+    """
+
     func requestText() -> String {
         source.enumerated().map { index, block in
             let lines = block.text.components(separatedBy: "\n").enumerated().map { offset, line in

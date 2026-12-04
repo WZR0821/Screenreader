@@ -116,63 +116,211 @@ struct ImageTranslationCanvas: UIViewRepresentable {
     }
 }
 
+/// The picture with its translation. 2.3 draws in four layers: the picture;
+/// the source text lifted off it (`ImageOverlayScene.patch`); while the
+/// picture is read, a light sweep and then a soft mark on every line found;
+/// and the translations, set straight onto the rebuilt background.
 final class ImageTranslationCanvasView: UIView {
     private let photo = UIImageView()
+    private let patch = UIImageView()
+    private let effects = ImageReadingEffectsView()
     private var tiles: [ImageTranslationTile] = []
     private var items: [ImageTranslationLayout.Item] = []
     private var pixels: ImageOverlayPalette.Pixels?
+    private var scene = ImageOverlayScene.empty
+    private var generation = 0
+    private var job: Task<Void, Never>?
+    private var original = false
     private var tapped: ((ImageTranslationLayout.Item) -> Void)?
     var overflowChanged: (([ImageTranslationLayout.Item]) -> Void)?
     private var overflowItems: [ImageTranslationLayout.Item] = []
+    /// Everything at once and without animation (sharing, the document, tests).
+    var immediate = false
+    private var animates: Bool { !immediate && window != nil }
+
     override init(frame: CGRect) {
         super.init(frame: frame)
-        addSubview(photo); clipsToBounds = true
+        addSubview(photo); addSubview(patch); addSubview(effects); clipsToBounds = true
         photo.contentMode = .scaleToFill; photo.isAccessibilityElement = false
+        patch.contentMode = .scaleToFill; patch.isUserInteractionEnabled = false; patch.isAccessibilityElement = false
+        effects.isUserInteractionEnabled = false
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    /// - Parameters:
+    ///   - scanning: the picture is being read; a light sweeps over it.
+    ///   - highlights: lines read so far, marked until their translation arrives.
     func configure(image: UIImage, pixels: ImageOverlayPalette.Pixels? = nil, items: [ImageTranslationLayout.Item], original: Bool,
-                   reader: ReaderPreferences, target: String, enabled: Bool, tapped: @escaping (ImageTranslationLayout.Item) -> Void) {
+                   reader: ReaderPreferences, target: String, enabled: Bool, scanning: Bool = false,
+                   highlights: [OCRTextBox] = [], tapped: @escaping (ImageTranslationLayout.Item) -> Void) {
         photo.image = image; self.tapped = tapped
-        let visibleItems = original ? [] : items
-        let rebuilt = self.items != visibleItems
-        if rebuilt {
-            tiles.forEach { $0.isHidden = true; $0.removeFromSuperview() }
-            self.items = visibleItems
-            tiles = visibleItems.map { item in
-                let tile = ImageTranslationTile(item: item)
-                tile.addTarget(self, action: #selector(selectTile(_:)), for: .touchUpInside)
-                addSubview(tile); return tile
-            }
-        }
-        if rebuilt || self.pixels != pixels {
-            self.pixels = pixels
-            // Read once per image and item; drawing never touches the pixels.
-            for tile in tiles {
-                tile.palette = pixels.flatMap { ImageOverlayPalette.sample($0, box: tile.item.box, line: tile.item.lineHeight,
-                                                                           vertical: tile.item.vertical) }
-            }
-        }
+        let toggled = self.original != original
+        self.original = original
+        if self.items != items || self.pixels != pixels { rebuild(items: items, pixels: pixels) }
         for tile in tiles {
-            tile.isHidden = original; tile.isEnabled = enabled
-            tile.isAccessibilityElement = !original
-            tile.accessibilityElementsHidden = original
+            tile.isEnabled = enabled
             tile.showFurigana = reader.showJapaneseFurigana && JapaneseFurigana.isJapanese(target: target)
         }
-        isAccessibilityElement = original
-        accessibilityElements = original ? [] : tiles
-        accessibilityLabel = original ? "原始图片" : nil
+        applyVisibility(animated: toggled && animates)
+        effects.update(scanning: scanning, highlights: tiles.isEmpty ? highlights : [], animated: animates)
         setNeedsLayout()
     }
+
+    private func rebuild(items: [ImageTranslationLayout.Item], pixels: ImageOverlayPalette.Pixels?) {
+        let previous = tiles
+        self.items = items; self.pixels = pixels
+        generation += 1; job?.cancel()
+        scene = .empty
+        tiles = items.map { item in
+            let tile = ImageTranslationTile(item: item)
+            tile.addTarget(self, action: #selector(selectTile(_:)), for: .touchUpInside)
+            tile.isHidden = true   // joins the view once shown (`setShown`)
+            return tile
+        }
+        // The previous translation (the system's first one, say) fades out
+        // while the next is read.
+        if animates, !previous.isEmpty {
+            UIView.animate(withDuration: 0.2, animations: { previous.forEach { $0.alpha = 0 } },
+                           completion: { _ in previous.forEach { $0.removeFromSuperview() } })
+        } else {
+            previous.forEach { $0.removeFromSuperview() }
+        }
+        guard !items.isEmpty else {
+            scene = .empty
+            fade(patch, to: nil)
+            return
+        }
+        if !immediate, pixels != nil {
+            // Reading the picture takes a moment on a long screenshot: do it
+            // off the main thread, then bring the translation in.
+            let id = generation
+            job = Task.detached(priority: .userInitiated) { [items, pixels] in
+                let scene = ImageOverlayScene.prepare(pixels: pixels, items: items)
+                guard !Task.isCancelled else { return }
+                await MainActor.run { [weak self] in
+                    guard let self, self.generation == id else { return }
+                    self.apply(scene, reveal: true)
+                }
+            }
+        } else {
+            apply(ImageOverlayScene.prepare(pixels: pixels, items: items), reveal: false)
+        }
+    }
+
+    private func apply(_ scene: ImageOverlayScene, reveal: Bool) {
+        self.scene = scene
+        let erased = scene.patch != nil
+        for (index, tile) in tiles.enumerated() where index < scene.surfaces.count {
+            tile.configure(surface: scene.surfaces[index], erased: erased && scene.surfaces[index]?.lifted == true,
+                           bold: scene.bold[index], unchanged: scene.unchanged[index], room: scene.rooms[index])
+        }
+        let image = scene.patch.map { UIImage(cgImage: $0) }
+        setNeedsLayout(); layoutIfNeeded()
+        // The translations are there now: VoiceOver reads the new page.
+        defer { if window != nil { UIAccessibility.post(notification: .layoutChanged, argument: nil) } }
+        guard reveal, animates else {
+            patch.image = image
+            for tile in tiles { tile.alpha = 1 }
+            applyVisibility(animated: false)
+            return
+        }
+        fade(patch, to: image)
+        effects.update(scanning: false, highlights: [], animated: true)
+        applyVisibility(animated: false)
+        // The translations come in line after line, top to bottom.
+        let reduce = UIAccessibility.isReduceMotionEnabled
+        let order = tiles.enumerated().sorted { $0.element.frame.minY < $1.element.frame.minY }
+        for (rank, entry) in order.enumerated() where !entry.element.isHidden {
+            let tile = entry.element
+            tile.alpha = 0
+            if !reduce { tile.transform = CGAffineTransform(scaleX: 0.97, y: 0.97).translatedBy(x: 0, y: 3) }
+            UIView.animate(withDuration: 0.32, delay: reduce ? 0 : min(Double(rank) * 0.018, 0.35),
+                           options: [.curveEaseOut, .allowUserInteraction]) {
+                tile.alpha = 1; tile.transform = .identity
+            }
+        }
+    }
+
+    private func fade(_ view: UIImageView, to image: UIImage?) {
+        guard animates, view.image !== image else { view.image = image; return }
+        UIView.transition(with: view, duration: 0.3, options: [.transitionCrossDissolve, .allowUserInteraction]) { view.image = image }
+    }
+
+    /// Whether item `index` shows now: 显示译文 and the picture read. A piece
+    /// the picture keeps as it is (a number, a name) shows as a clear tile:
+    /// nothing drawn, still there to tap for review and for VoiceOver.
+    /// Always asked of the current state:
+    /// an animation that ends after a newer translation arrived must not
+    /// hide it (2.3 fix: the 识图 result sometimes never appeared).
+    private func shows(_ index: Int) -> Bool {
+        !original && !scene.isEmpty
+    }
+
+    /// 查看原图 / 显示译文: the lifted text and the translations go together.
+    private func applyVisibility(animated: Bool) {
+        let patchAlpha: CGFloat = original ? 0 : 1
+        isAccessibilityElement = original
+        accessibilityLabel = original ? "原始图片" : nil
+        guard animated else {
+            patch.alpha = patchAlpha
+            for (index, tile) in tiles.enumerated() {
+                setShown(tile, shows(index))
+                if shows(index), tile.alpha == 0, tile.transform == .identity { tile.alpha = 1 }
+            }
+            accessibilityElements = original ? [] : tiles.filter { !$0.isHidden }
+            return
+        }
+        // The page switches at once, for VoiceOver and tests as much as for
+        // taps; only what is seen fades. Translations going away leave a
+        // picture of themselves behind, a bare layer outside the view and
+        // accessibility tree, that fades out; translations coming back fade in.
+        var ghosts: [CALayer] = []
+        for (index, tile) in tiles.enumerated() {
+            if shows(index) {
+                if tile.isHidden { tile.alpha = 0 }
+                setShown(tile, true)
+            } else {
+                if !tile.isHidden, tile.alpha > 0, tile.bounds.width > 0, tile.bounds.height > 0 {
+                    let picture = UIGraphicsImageRenderer(bounds: tile.bounds).image { tile.layer.render(in: $0.cgContext) }
+                    let ghost = CALayer()
+                    ghost.contents = picture.cgImage; ghost.contentsScale = picture.scale
+                    ghost.frame = tile.frame; ghost.opacity = Float(tile.alpha)
+                    layer.insertSublayer(ghost, above: tile.layer); ghosts.append(ghost)
+                }
+                setShown(tile, false)
+            }
+        }
+        accessibilityElements = original ? [] : tiles.filter { !$0.isHidden }
+        UIAccessibility.post(notification: .layoutChanged, argument: nil)
+        CATransaction.begin()
+        CATransaction.setAnimationDuration(0.25)
+        CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .easeInEaseOut))
+        CATransaction.setCompletionBlock { ghosts.forEach { $0.removeFromSuperlayer() } }
+        ghosts.forEach { $0.opacity = 0 }
+        CATransaction.commit()
+        UIView.animate(withDuration: 0.25, delay: 0, options: [.curveEaseInOut, .allowUserInteraction]) {
+            self.patch.alpha = patchAlpha
+            for tile in self.tiles where !tile.isHidden { tile.alpha = 1 }
+        }
+    }
+
+    /// A translation not shown leaves the view tree, as in 2.2: UI tests (and
+    /// some assistive tools) still list a hidden view that has an identifier.
+    private func setShown(_ tile: ImageTranslationTile, _ shown: Bool) {
+        tile.isHidden = !shown
+        tile.isAccessibilityElement = shown; tile.accessibilityElementsHidden = !shown
+        if shown, tile.superview !== self { addSubview(tile) }
+        if !shown, tile.superview === self { tile.removeFromSuperview() }
+    }
+
     override func layoutSubviews() {
-        super.layoutSubviews(); photo.frame = bounds
+        super.layoutSubviews()
+        photo.frame = bounds; patch.frame = bounds; effects.frame = bounds
+        layoutTiles()
         var overflow: [ImageTranslationLayout.Item] = []
-        for tile in tiles {
-            // Vision bounds hug the glyphs; the tile adds a margin in proportion
-            // to the source line that covers antialiased edges.
-            let placement = ImageTranslationLayout.placement(of: tile.item, in: bounds.size)
-            tile.frame = placement.tile; tile.placement = placement.local
-            if overflowChanged != nil, tile.fitted?.truncated == true { overflow.append(tile.item) }
+        for tile in tiles where !tile.isHidden {
+            // A piece kept as it is draws nothing, so it never needs opening.
+            if overflowChanged != nil, !tile.kept, tile.fitted?.truncated == true { overflow.append(tile.item) }
         }
         if overflowItems != overflow {
             overflowItems = overflow
@@ -183,31 +331,228 @@ final class ImageTranslationCanvasView: UIView {
             }
         }
     }
+
+    /// Vision bounds hug the glyphs; each tile adds a margin in proportion to
+    /// the source line and, since 2.3, the background its translation may run
+    /// on into. Lines set alike share one size and, down a list, one left
+    /// edge (`ImageOverlayTypography.harmonized`, `sharedLeftEdges`).
+    private func layoutTiles() {
+        let placements = tiles.map { ImageTranslationLayout.placement(of: $0.item, in: bounds.size, room: $0.room ?? .none) }
+        let lines = tiles.enumerated().map { index, tile -> ImageOverlayTypography.Kind? in
+            let placement = placements[index]
+            guard !tile.item.vertical, !(index < scene.unchanged.count && scene.unchanged[index]),
+                  let size = tile.naturalSize(at: placement.local) else { return nil }
+            return .init(line: placement.line, size: size, heading: tile.item.heading, background: tile.surface?.background,
+                         bold: tile.bold, left: placement.text.minX, leading: placement.alignment == .leading)
+        }
+        let sizes = ImageOverlayTypography.harmonized(lines)
+        let edges = ImageOverlayTypography.sharedLeftEdges(lines, tolerance: max(2, bounds.width * 0.012))
+        for (index, tile) in tiles.enumerated() {
+            let placement = edges[index].map { placements[index].starting(at: $0, in: bounds.size) } ?? placements[index]
+            tile.frame = placement.tile; tile.placement = placement.local
+            tile.preferredSize = sizes[index]
+        }
+        #if DEBUG
+        // UI tests read how each translation was set.
+        if DebugFixtures.enabled && ProcessInfo.processInfo.arguments.contains("--fixture-overlay-metrics") {
+            for (index, tile) in tiles.enumerated() {
+                tile.accessibilityValue = String(format: "line %.1f natural %.1f size %.1f bold %@ left %.1f",
+                    placements[index].line, lines[index]?.size ?? 0, tile.fitted?.fontSize ?? 0, tile.bold ? "yes" : "no",
+                    tile.frame.minX + (tile.placement?.text.minX ?? 0))
+            }
+        }
+        #endif
+    }
+
     @objc private func selectTile(_ tile: ImageTranslationTile) { tapped?(tile.item) }
+}
+
+/// While 识图 reads a picture: a soft band of light passes over it; once the
+/// lines are found, each gets a gently pulsing mark until its translation
+/// takes its place. With Reduce Motion the light only brightens and dims.
+final class ImageReadingEffectsView: UIView {
+    private let sweep = CAGradientLayer()
+    private var marks: [CAShapeLayer] = []
+    private var boxes: [OCRTextBox] = []
+    private var scanning = false
+    /// The size the moving sweep was set up for; it starts again when the
+    /// picture is laid out at another (first configured, the view has none).
+    private var sweptSize: CGSize = .zero
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isAccessibilityElement = false
+        sweep.startPoint = CGPoint(x: 0.5, y: 0); sweep.endPoint = CGPoint(x: 0.5, y: 1)
+        sweep.opacity = 0
+        layer.addSublayer(sweep)
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func update(scanning: Bool, highlights: [OCRTextBox], animated: Bool) {
+        if scanning != self.scanning {
+            self.scanning = scanning
+            scanning ? startSweep(animated: animated) : stopSweep(animated: animated)
+        }
+        guard highlights != boxes else { return }
+        boxes = highlights
+        let old = marks
+        marks = highlights.enumerated().map { index, _ in
+            let mark = CAShapeLayer()
+            mark.opacity = 0
+            layer.addSublayer(mark)
+            return mark
+        }
+        setNeedsLayout(); layoutIfNeeded()
+        for layer in old { fadeOut(layer, animated: animated) }
+        for (index, mark) in marks.enumerated() {
+            guard animated else { mark.opacity = 1; continue }
+            let appear = CABasicAnimation(keyPath: "opacity")
+            appear.fromValue = 0; appear.toValue = 1; appear.duration = 0.25
+            appear.beginTime = CACurrentMediaTime() + min(Double(index) * 0.012, 0.25); appear.fillMode = .backwards
+            mark.opacity = 1; mark.add(appear, forKey: "appear")
+            if !UIAccessibility.isReduceMotionEnabled {
+                let pulse = CABasicAnimation(keyPath: "opacity")
+                pulse.fromValue = 1; pulse.toValue = 0.45; pulse.duration = 0.9
+                pulse.autoreverses = true; pulse.repeatCount = .infinity
+                pulse.beginTime = CACurrentMediaTime() + 0.3; pulse.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                mark.add(pulse, forKey: "pulse")
+            }
+        }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let tint = tintColor ?? .systemBlue
+        let band = max(80, bounds.height * 0.16)
+        sweep.frame = scanning && UIAccessibility.isReduceMotionEnabled ? bounds : CGRect(x: 0, y: -band, width: bounds.width, height: band)
+        // A soft light with a thin bright leading line, feathered on both
+        // edges so it reads as light passing over the picture, not a block
+        // laid on it (a hard lower edge looked like a glitch on a coloured
+        // banner).
+        let line = Double(min(0.04, 2.5 / max(1, band)))
+        sweep.colors = [UIColor.clear, tint.withAlphaComponent(0.06), tint.withAlphaComponent(0.16),
+                        UIColor.white.withAlphaComponent(0.55), tint.withAlphaComponent(0.5), UIColor.clear].map(\.cgColor)
+        sweep.locations = [0, 0.5, 0.86, NSNumber(value: 0.96 - line), 0.96, 1]
+        for (mark, box) in zip(marks, boxes) {
+            let rect = CGRect(x: box.x * bounds.width, y: (1 - box.y - box.height) * bounds.height,
+                              width: box.width * bounds.width, height: box.height * bounds.height).insetBy(dx: -3, dy: -2)
+            mark.frame = bounds
+            let path = UIBezierPath(roundedRect: rect, cornerRadius: min(6, rect.height * 0.3)).cgPath
+            mark.path = path; mark.shadowPath = path
+            mark.fillColor = tint.withAlphaComponent(0.16).cgColor
+            mark.strokeColor = tint.withAlphaComponent(0.55).cgColor
+            mark.lineWidth = 1
+            mark.shadowColor = UIColor.white.cgColor; mark.shadowOpacity = 0.6; mark.shadowRadius = 3; mark.shadowOffset = .zero
+        }
+        // The sweep runs the height of the picture: started before the
+        // picture had its size, it starts again now.
+        if scanning, window != nil, !bounds.isEmpty, bounds.size != sweptSize { runSweep() }
+    }
+
+    override func tintColorDidChange() { super.tintColorDidChange(); setNeedsLayout() }
+
+    /// Set up before it was on screen, the sweep could not start moving then.
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil, scanning, sweep.animationKeys() == nil { startSweep(animated: true) }
+    }
+
+    private func startSweep(animated: Bool) {
+        sweep.removeAllAnimations()
+        sweep.opacity = 1
+        sweptSize = .zero
+        guard animated else { return }
+        setNeedsLayout(); layoutIfNeeded()
+        if window != nil, !bounds.isEmpty, sweptSize != bounds.size { runSweep() }
+    }
+
+    private func runSweep() {
+        sweptSize = bounds.size
+        sweep.removeAllAnimations()
+        if UIAccessibility.isReduceMotionEnabled {
+            sweep.frame = bounds
+            let glow = CABasicAnimation(keyPath: "opacity")
+            glow.fromValue = 0.2; glow.toValue = 0.6; glow.duration = 0.9; glow.autoreverses = true; glow.repeatCount = .infinity
+            sweep.add(glow, forKey: "glow")
+            return
+        }
+        let travel = CABasicAnimation(keyPath: "position.y")
+        travel.fromValue = -sweep.bounds.height / 2
+        travel.toValue = bounds.height + sweep.bounds.height / 2
+        travel.duration = 1.6; travel.repeatCount = .infinity
+        travel.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        sweep.add(travel, forKey: "travel")
+    }
+
+    private func stopSweep(animated: Bool) {
+        sweptSize = .zero
+        guard animated else { sweep.removeAllAnimations(); sweep.opacity = 0; return }
+        CATransaction.begin()
+        CATransaction.setCompletionBlock { [weak self] in
+            guard let self, !self.scanning else { return }
+            self.sweep.removeAllAnimations()
+        }
+        let out = CABasicAnimation(keyPath: "opacity")
+        out.fromValue = sweep.presentation()?.opacity ?? 1; out.toValue = 0; out.duration = 0.25
+        sweep.opacity = 0; sweep.add(out, forKey: "out")
+        CATransaction.commit()
+    }
+
+    private func fadeOut(_ layer: CALayer, animated: Bool) {
+        guard animated else { layer.removeFromSuperlayer(); return }
+        CATransaction.begin()
+        CATransaction.setCompletionBlock { layer.removeFromSuperlayer() }
+        let out = CABasicAnimation(keyPath: "opacity")
+        out.fromValue = layer.presentation()?.opacity ?? 1; out.toValue = 0; out.duration = 0.25
+        layer.opacity = 0; layer.add(out, forKey: "out")
+        CATransaction.commit()
+    }
 }
 
 final class ImageTranslationTile: UIControl {
     let item: ImageTranslationLayout.Item
-    var showFurigana = false { didSet { if oldValue != showFurigana { invalidateFit() } } }
+    var showFurigana = false { didSet { if oldValue != showFurigana { invalidateFit(natural: true) } } }
     /// Measured from the tile's own corner.
-    var placement: ImageTranslationLayout.Placement? { didSet { if oldValue != placement { invalidateFit() } } }
+    var placement: ImageTranslationLayout.Placement? { didSet { if oldValue != placement { invalidateFit(natural: true) } } }
     /// Colours of the screenshot under this item; nil until the image is read.
-    var palette: ImageOverlayPalette? {
-        didSet {
-            guard oldValue != palette else { return }
-            backgroundColor = palette.map { UIColor(rgb: $0.background) } ?? .systemBackground; invalidateFit()
-        }
-    }
+    private(set) var palette: ImageOverlayPalette?
+    private(set) var surface: ImageTextEraser.Surface?
+    /// The source text under this tile has been lifted off the picture, so
+    /// the tile itself stays transparent.
+    private(set) var erased = false
+    private(set) var bold = false
+    /// The translation is the source itself: the picture shows through.
+    private(set) var kept = false
+    private(set) var room: ImageOverlayRoom.Room?
+    /// The size shared with lines set alike (`layoutTiles`); nil keeps
+    /// this line's own.
+    var preferredSize: CGFloat? { didSet { if oldValue != preferredSize { invalidateFit(natural: false) } } }
     private var cachedFit: ImageOverlayTypography.Fitted?
-    private func invalidateFit() { cachedFit = nil; setNeedsDisplay() }
+    private var cachedNatural: (placement: ImageTranslationLayout.Placement, size: CGFloat?)?
+    private func invalidateFit(natural: Bool = true) {
+        cachedFit = nil
+        if natural { cachedNatural = nil }
+        setNeedsDisplay()
+    }
+    private func fit(_ placement: ImageTranslationLayout.Placement?, preferredSize: CGFloat?) -> ImageOverlayTypography.Fitted? {
+        guard let placement, placement.tile.width > 0, placement.tile.height > 0 else { return nil }
+        let ink = palette.map { UIColor(rgb: $0.ink) } ?? UIColor.label.resolvedColor(with: traitCollection)
+        return ImageOverlayTypography.fitted(item: item, placement: placement, color: ink,
+                                             annotations: showFurigana ? readings : [], bold: bold, preferredSize: preferredSize)
+    }
     var fitted: ImageOverlayTypography.Fitted? {
         if let cachedFit { return cachedFit }
-        guard let placement, bounds.width > 0, bounds.height > 0 else { return nil }
-        let ink = palette.map { UIColor(rgb: $0.ink) } ?? UIColor.label.resolvedColor(with: traitCollection)
-        let fit = ImageOverlayTypography.fitted(item: item, placement: placement, color: ink,
-                                                annotations: showFurigana ? readings : [])
+        let fit = fit(placement, preferredSize: preferredSize)
         cachedFit = fit
         return fit
+    }
+    /// The size this line fits at on its own at `placement` (measured from
+    /// the tile's corner).
+    func naturalSize(at placement: ImageTranslationLayout.Placement) -> CGFloat? {
+        if let cachedNatural, cachedNatural.placement == placement { return cachedNatural.size }
+        let size = fit(placement, preferredSize: nil)?.fontSize
+        cachedNatural = (placement, size)
+        return size
     }
     private lazy var readings = JapaneseFurigana.annotations(for: item.text)
     init(item: ImageTranslationLayout.Item) {
@@ -218,18 +563,52 @@ final class ImageTranslationTile: UIControl {
         accessibilityLabel = item.text
         accessibilityHint = "查看完整译文并核对原文"
         accessibilityIdentifier = "imageTranslationBlock-\(item.id)"
-        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (view: ImageTranslationTile, _: UITraitCollection) in view.invalidateFit() }
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (view: ImageTranslationTile, _: UITraitCollection) in view.invalidateFit(natural: true) }
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func configure(surface: ImageTextEraser.Surface?, erased: Bool, bold: Bool, unchanged: Bool, room: ImageOverlayRoom.Room) {
+        self.surface = surface; self.erased = erased; self.bold = bold; self.room = room; kept = unchanged
+        palette = surface.map { ImageOverlayPalette(background: $0.background, ink: $0.ink) }
+        // Without a rebuilt background the tile still covers the source text
+        // in the picture's own colour, as before 2.3.
+        backgroundColor = erased || kept ? .clear : (palette.map { UIColor(rgb: $0.background) } ?? .systemBackground)
+        invalidateFit(natural: true)
+    }
+
     override func draw(_ rect: CGRect) {
-        guard let context = UIGraphicsGetCurrentContext(), let fitted else { return }
-        context.saveGState(); context.textMatrix = .identity
-        // CoreText draws upwards from the bottom-left corner of the frame's path.
-        context.translateBy(x: fitted.rect.minX, y: fitted.rect.maxY); context.scaleBy(x: 1, y: -1)
-        CTFrameDraw(fitted.frame, context); context.restoreGState()
+        guard !kept, let context = UIGraphicsGetCurrentContext(), let fitted else { return }
+        func drawText() {
+            context.saveGState(); context.textMatrix = .identity
+            // CoreText draws upwards from the bottom-left corner of the frame's path.
+            context.translateBy(x: fitted.rect.minX, y: fitted.rect.maxY); context.scaleBy(x: 1, y: -1)
+            CTFrameDraw(fitted.frame, context); context.restoreGState()
+        }
+        if let surface, surface.busy {
+            // On a photo or a pattern: a soft halo in the background colour,
+            // as manga translators outline their text, keeps it readable. The
+            // glyphs are drawn once, inside two layers that each cast the
+            // halo, so the halo is strong without the strokes thickening.
+            let halo = UIColor(rgb: surface.background).withAlphaComponent(0.9).cgColor
+            let blur = max(2, fitted.fontSize * 0.28)
+            context.saveGState()
+            context.setShadow(offset: .zero, blur: blur, color: halo)
+            context.beginTransparencyLayer(auxiliaryInfo: nil)
+            context.setShadow(offset: .zero, blur: blur, color: halo)
+            context.beginTransparencyLayer(auxiliaryInfo: nil)
+            drawText()
+            context.endTransparencyLayer()
+            context.endTransparencyLayer()
+            context.restoreGState()
+        } else {
+            drawText()
+        }
         if fitted.truncated {
-            let height = min(14, bounds.height), width = min(22, bounds.width)
-            let badge = CGRect(x: bounds.maxX - width, y: bounds.maxY - height, width: width, height: height)
+            // At the end of the text, not of the tile: since 2.3 a tile also
+            // holds the background its text may run on into.
+            let area = fitted.rect.intersection(bounds).isNull ? bounds : fitted.rect.intersection(bounds)
+            let height = min(14, area.height), width = min(22, area.width)
+            let badge = CGRect(x: area.maxX - width, y: area.maxY - height, width: width, height: height)
             UIColor(rgb: .hex(0x244a80)).setFill()
             UIBezierPath(roundedRect: badge, cornerRadius: height / 3).fill()
             let diameter = min(3, width / 6, height / 3)
@@ -243,6 +622,126 @@ final class ImageTranslationTile: UIControl {
 }
 
 enum ImageOverlayTypography {
+    /// A translation of a few source lines that has as many sentences or
+    /// fewer: one sentence a line, as the source had it, instead of a break
+    /// in the middle of a word.
+    static func sentenceLines(_ text: String, rows: Int) -> String {
+        guard rows >= 2, !text.contains("\n") else { return text }
+        var pieces: [String] = [], current = ""
+        let characters = Array(text)
+        for (index, character) in characters.enumerated() {
+            current.append(character)
+            let next = index + 1 < characters.count ? characters[index + 1] : nil
+            let ends = "。！？".contains(character) || (".!?".contains(character) && (next == nil || next == " "))
+            if ends {
+                let piece = current.trimmingCharacters(in: .whitespaces)
+                if !piece.isEmpty { pieces.append(piece) }
+                current = ""
+            }
+        }
+        let rest = current.trimmingCharacters(in: .whitespaces)
+        if !rest.isEmpty { pieces.append(rest) }
+        guard pieces.count >= 2, pieces.count <= rows else { return text }
+        return pieces.joined(separator: "\n")
+    }
+
+    /// One translated line as `harmonized` sees it.
+    struct Kind: Equatable {
+        /// One source line across the reading direction.
+        var line: CGFloat
+        /// The size the translation fits at on its own.
+        var size: CGFloat
+        var heading: Bool
+        /// The rebuilt background under it; nil when nothing was lifted.
+        var background: ThemeRGB?
+        var bold: Bool
+        /// Where the source text starts, and whether it is set from there.
+        var left: CGFloat = 0
+        var leading = false
+    }
+
+    /// Lines set alike in the source keep one size in the translation, as a
+    /// text block does in manga translators, instead of each line taking
+    /// whatever its own box suggests. Alike: on the same background, in the
+    /// same weight, headings apart, boxes within 30% of each other in height
+    /// (“Orange juice” has descenders and a box a quarter taller than “Tea”,
+    /// in the same type). A line taken for a heading that is no taller and
+    /// no heavier than the plain lines beside it joins them: reading the
+    /// layout calls a short row of a list a heading now and then. The group
+    /// takes the largest size any of its lines fits at on its own — a
+    /// recognised box only ever cuts a line short, never makes it taller. A
+    /// line whose translation does not fit at that size still shrinks.
+    /// - Returns: per line, the size to set it at; nil keeps its own.
+    static func harmonized(_ lines: [Kind?]) -> [CGFloat?] {
+        var output = [CGFloat?](repeating: nil, count: lines.count)
+        for group in groups(lines) where group.count >= 2 {
+            let size = group.compactMap { lines[$0]?.size }.max()
+            for index in group { output[index] = size }
+        }
+        return output
+    }
+
+    /// Left-aligned lines of one group that start within `tolerance` of each
+    /// other start at one edge, the middle of theirs: a recognised box starts
+    /// a point or two off the ink, which shows down a list.
+    static func sharedLeftEdges(_ lines: [Kind?], tolerance: CGFloat) -> [CGFloat?] {
+        var output = [CGFloat?](repeating: nil, count: lines.count)
+        for group in groups(lines) {
+            let starts = group.filter { lines[$0]?.leading == true }.sorted { lines[$0]!.left < lines[$1]!.left }
+            var first = 0
+            while first < starts.count {
+                var last = first
+                while last + 1 < starts.count, lines[starts[last + 1]]!.left - lines[starts[first]]!.left <= tolerance { last += 1 }
+                let cluster = starts[first...last]
+                if cluster.count >= 2 {
+                    let lefts = cluster.map { lines[$0]!.left }.sorted()
+                    for index in cluster { output[index] = lefts[lefts.count / 2] }
+                }
+                first = last + 1
+            }
+        }
+        return output
+    }
+
+    /// The lines set alike, as `harmonized` describes.
+    static func groups(_ lines: [Kind?]) -> [[Int]] {
+        func alike(_ a: ThemeRGB?, _ b: ThemeRGB?) -> Bool {
+            guard let a, let b else { return a == nil && b == nil }
+            return max(abs(a.red - b.red), abs(a.green - b.green), abs(a.blue - b.blue)) <= 0.1
+        }
+        func middle(_ group: [Int]) -> CGFloat {
+            let values = group.compactMap { lines[$0]?.line }.sorted()
+            return values[values.count / 2]
+        }
+        var groups: [[Int]] = []
+        var remaining = lines.indices.filter { lines[$0].map { $0.line > 0 && $0.size > 0 } ?? false }
+            .sorted { lines[$0]!.line < lines[$1]!.line }
+        while let first = remaining.first, let lead = lines[first] {
+            let group = remaining.filter { index in
+                guard index != first else { return true }
+                guard let line = lines[index] else { return false }
+                return line.line <= lead.line * 1.3 && line.heading == lead.heading && line.bold == lead.bold
+                    && alike(line.background, lead.background)
+            }
+            remaining.removeAll { group.contains($0) }
+            groups.append(group)
+        }
+        for position in groups.indices {
+            let group = groups[position]
+            guard let first = group.first, let lead = lines[first], lead.heading else { continue }
+            let size = middle(group)
+            if let target = groups.indices.first(where: { other in
+                guard other != position, let head = groups[other].first, let plain = lines[head], !plain.heading else { return false }
+                return plain.bold == lead.bold && alike(plain.background, lead.background)
+                    && abs(size / middle(groups[other]) - 1) <= 0.12
+            }) {
+                groups[target] += group
+                groups[position] = []
+            }
+        }
+        return groups.filter { !$0.isEmpty }
+    }
+
     struct Fitted {
         let frame: CTFrame
         /// Where the frame's path sits, in the tile's own top-left coordinates.
@@ -252,12 +751,30 @@ enum ImageOverlayTypography {
         /// makes room for furigana.
         let lineHeight: CGFloat?
         let truncated: Bool
+        /// The text as laid out: one sentence a line where `sentenceLines`
+        /// applied. `frame`'s string ranges count in it.
+        var text = ""
     }
 
-    /// - Parameter placement: measured from the tile's own corner (`Placement.local`).
+    /// - Parameters:
+    ///   - placement: measured from the tile's own corner (`Placement.local`).
+    ///   - bold: the source line is heavier than the rest of the picture.
+    ///   - preferredSize: the size the other lines of this size were set at.
     static func fitted(item: ImageTranslationLayout.Item, placement: ImageTranslationLayout.Placement, color: UIColor,
-                       annotations: [JapaneseFurigana.Annotation] = []) -> Fitted {
-        let text = placement.text, length = (item.text as NSString).length
+                       annotations: [JapaneseFurigana.Annotation] = [], bold: Bool? = nil,
+                       preferredSize: CGFloat? = nil) -> Fitted {
+        // The weight read off the picture decides; without it, headings are semibold.
+        let semibold = bold ?? item.heading
+        var item = item
+        let plain = item.text
+        // One sentence to a line only where the lines sit on the source lines;
+        // the other ways of setting it wrap freely (a short first sentence on
+        // a line of its own would only cost room there).
+        if annotations.isEmpty, !item.vertical, !placement.single, placement.rows >= 2 {
+            item.text = sentenceLines(item.text, rows: placement.rows)
+        }
+        let text = placement.text
+        var length = (item.text as NSString).length
         let alignment: NSTextAlignment
         switch placement.alignment { case .leading: alignment = .natural; case .center: alignment = .center; case .trailing: alignment = .right }
         let progression: CFDictionary? = item.vertical
@@ -265,7 +782,7 @@ enum ImageOverlayTypography {
         func frame(_ fontSize: CGFloat, lineHeight: CGFloat?, size: CGSize) -> CTFrame {
             var reader = ReaderPreferences(); reader.customFontSize = 12; reader.customLineSpacing = 0
             let value = NSMutableAttributedString(attributedString: RubyTextLayout.attributed(item.text, annotations: annotations,
-                reader: reader, scale: Double(fontSize / 12), heading: false, semibold: item.heading, alignment: alignment))
+                reader: reader, scale: Double(fontSize / 12), heading: false, semibold: semibold, alignment: alignment))
             let all = NSRange(location: 0, length: value.length)
             value.addAttribute(.foregroundColor, value: color, range: all)
             if let lineHeight {
@@ -290,38 +807,96 @@ enum ImageOverlayTypography {
         }
         // Never larger than the source text, so a shorter translation keeps
         // the original size instead of swelling to fill the box.
-        let cap = max(1, placement.line * 0.85)
+        var cap = max(1, placement.line * 0.85)
+        // Lines of one kind (a list, a row of buttons) share one size, a
+        // little larger than this line alone would take when the others are:
+        // a box without descenders reads smaller than one with them.
+        if let preferredSize, preferredSize > 0 { cap = max(1, min(placement.line * 1.15, preferredSize)) }
 
         // Once further shrinking would leave the translation hard to read,
         // expose its full text outside the image. Tiny source labels keep their own size.
         let smallest = min(11, cap)
+        let room = item.vertical || !annotations.isEmpty ? nil : placement.room
 
         // Source size and source line positions: one translated line in each
-        // source line, so the text sits where the original did.
+        // source line, so the text sits where the original did. With room to
+        // run on into (2.3), only a little smaller before using it.
         if !item.vertical, annotations.isEmpty, placement.single || placement.pitch != nil {
             let rows = placement.single ? 1 : placement.rows
             let pitch = placement.single ? text.height : placement.pitch ?? text.height
             let slots = CGSize(width: text.width, height: pitch * CGFloat(rows) + 1)
-            if let size = largest(max(smallest, cap * 0.7)...cap, { complete(frame($0, lineHeight: pitch, size: slots)) }) {
+            // In a group of lines set alike (`preferredSize`), keep the group's
+            // size and use the room rather than shrink.
+            let floor = max(smallest, cap * (room == nil ? 0.7 : (preferredSize != nil ? 1 : 0.9)))
+            if let size = largest(floor...max(floor, cap), { complete(frame($0, lineHeight: pitch, size: slots)) }) {
                 // CoreText centres the glyphs in a fixed line height; centre the
                 // first line on the first source line.
                 let top = placement.single ? text.minY : text.minY - (pitch - placement.line) / 2
                 return .init(frame: frame(size, lineHeight: pitch, size: slots),
                              rect: CGRect(origin: CGPoint(x: text.minX, y: top), size: slots),
-                             fontSize: size, lineHeight: pitch, truncated: false)
+                             fontSize: size, lineHeight: pitch, truncated: false, text: item.text)
+            }
+        }
+        item.text = plain; length = (plain as NSString).length
+
+        // 2.3: a longer translation runs on into the empty background beside
+        // and below the source, at nearly the source size, before it shrinks.
+        if let room {
+            func pitch(_ size: CGFloat) -> CGFloat { max(placement.pitch ?? text.height, size * 1.22) }
+            func attempt(_ size: CGFloat, width: CGFloat? = nil) -> (CTFrame, CGRect)? {
+                let step = pitch(size)
+                let top = text.minY - max(0, step - placement.line) / 2
+                let rows = ((room.maxY - top + 0.5) / step).rounded(.down)
+                guard rows >= 1 else { return nil }
+                // The source's own edge stays put: left-aligned text still starts
+                // where the source started, centred text stays centred on it.
+                let available: CGFloat
+                switch placement.alignment {
+                case .leading: available = room.maxX - text.minX
+                case .center: available = 2 * min(text.midX - room.minX, room.maxX - text.midX)
+                case .trailing: available = text.maxX - room.minX
+                }
+                let wide = min(width ?? available, available)
+                let x: CGFloat
+                switch placement.alignment {
+                case .leading: x = text.minX
+                case .center: x = text.midX - wide / 2
+                case .trailing: x = text.maxX - wide
+                }
+                let rect = CGRect(x: x, y: top, width: wide, height: step * rows + 1)
+                let value = frame(size, lineHeight: step, size: rect.size)
+                return complete(value) ? (value, rect) : nil
+            }
+            let floor = max(smallest, cap * 0.8)
+            if let size = largest(floor...max(floor, cap), { attempt($0) != nil }), var best = attempt(size) {
+                // Balanced lines: the narrowest width that keeps the same number
+                // of lines, so a translation does not end on one lonely word.
+                let count = (CTFrameGetLines(best.0) as! [CTLine]).count
+                if count > 1 {
+                    var low = best.1.width * 0.5, high = best.1.width
+                    for _ in 0..<7 {
+                        let middle = (low + high) / 2
+                        if let trial = attempt(size, width: middle), (CTFrameGetLines(trial.0) as! [CTLine]).count == count {
+                            high = middle; best = trial
+                        } else { low = middle }
+                    }
+                }
+                return .init(frame: best.0, rect: best.1, fontSize: size, lineHeight: pitch(size), truncated: false, text: item.text)
             }
         }
 
         // A longer translation: smaller type set close together, centred on a
         // single source line or from the top of a paragraph.
-        let area = text.insetBy(dx: -placement.padding / 2, dy: -placement.padding / 2).intersection(placement.tile)
+        let area = (room ?? text.insetBy(dx: -placement.padding / 2, dy: -placement.padding / 2)).intersection(placement.tile)
         let natural = item.vertical || !annotations.isEmpty
         func spacing(_ size: CGFloat) -> CGFloat? { natural ? nil : size * 1.2 }
         let size = largest(smallest...max(smallest, cap)) { complete(frame($0, lineHeight: spacing($0), size: area.size)) } ?? smallest
         let result = frame(size, lineHeight: spacing(size), size: area.size)
         var rect = area
-        if placement.single, !item.vertical { rect.origin.y += max(0, (area.height - usedHeight(result, height: area.height)) / 2) }
-        return .init(frame: result, rect: rect, fontSize: size, lineHeight: spacing(size), truncated: !complete(result))
+        if placement.single, !item.vertical, room == nil {
+            rect.origin.y += max(0, (area.height - usedHeight(result, height: area.height)) / 2)
+        }
+        return .init(frame: result, rect: rect, fontSize: size, lineHeight: spacing(size), truncated: !complete(result), text: item.text)
     }
 
     /// From the top of the frame to the bottom of its last line.
@@ -343,12 +918,14 @@ struct ZoomedTranslationImage: UIViewRepresentable {
     let reader: ReaderPreferences
     let target: String
     let enabled: Bool
+    var scanning = false
+    var highlights: [OCRTextBox] = []
     let tapped: (ImageTranslationLayout.Item) -> Void
     func makeUIView(context: Context) -> TranslationZoomScrollView { TranslationZoomScrollView() }
     func updateUIView(_ view: TranslationZoomScrollView, context: Context) {
         view.ratio = image.size.height / image.size.width
         view.canvas.configure(image: image, pixels: pixels, items: items, original: original, reader: reader, target: target,
-                              enabled: enabled, tapped: tapped)
+                              enabled: enabled, scanning: scanning, highlights: highlights, tapped: tapped)
         view.setNeedsLayout()
     }
 }

@@ -35,6 +35,8 @@ actor TranslationCache {
             "provider": settings.activeID, "configuration": config, "source": settings.source.rawValue,
             "target": settings.target.rawValue, "mode": settings.mode.rawValue, "tone": settings.tone.rawValue,
             "prompt": settings.customPrompt, "glossary": settings.glossary, "fromImage": String(fromImageText),
+            // 2.3: a translation drawn on the picture is asked to stay short.
+            "overlay": String(settings.imageOverlay),
             "credential": digest(Data(apiKey.trimmingCharacters(in: .whitespacesAndNewlines).utf8))]
         return digest(try encoder.encode(identity))
     }

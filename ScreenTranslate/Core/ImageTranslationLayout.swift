@@ -42,14 +42,44 @@ enum ImageTranslationLayout {
         var alignment: Alignment
         /// How far `tile` extends beyond `text` (less at the canvas edge).
         var padding: CGFloat
+        /// 2.3: the most the translation may cover: `text` grown into the
+        /// empty background beside and below it (`ImageOverlayRoom`).
+        /// `tile` includes it.
+        var room: CGRect? = nil
+
+        /// 2.3: the same placement with the text starting at `edge`: a left
+        /// edge it shares with the lines above and below it.
+        func starting(at edge: CGFloat, in size: CGSize) -> Placement {
+            let shift = edge - text.minX
+            guard shift != 0, shift.isFinite else { return self }
+            var value = self
+            value.text = text.offsetBy(dx: shift, dy: 0)
+            value.room = room.map { $0.union(value.text) }
+            value.tile = tile.union(value.text.insetBy(dx: -padding, dy: -padding)).intersection(CGRect(origin: .zero, size: size))
+            return value
+        }
 
         /// The same placement measured from the tile's own corner.
         var local: Placement {
             var value = self
             value.text = text.offsetBy(dx: -tile.minX, dy: -tile.minY)
+            value.room = room?.offsetBy(dx: -tile.minX, dy: -tile.minY)
             value.tile = CGRect(origin: .zero, size: tile.size)
             return value
         }
+    }
+
+    static func placement(of item: Item, in size: CGSize, room: ImageOverlayRoom.Room) -> Placement {
+        var value = placement(of: item, in: size)
+        guard room != .none else { return value }
+        let grown = CGRect(x: value.text.minX - room.left * size.width, y: value.text.minY,
+                           width: value.text.width + (room.left + room.right) * size.width,
+                           height: value.text.height + room.down * size.height)
+            .intersection(CGRect(origin: .zero, size: size))
+        guard !grown.isNull, grown.width >= value.text.width else { return value }
+        value.room = grown
+        value.tile = value.tile.union(grown)
+        return value
     }
 
     static func placement(of item: Item, in size: CGSize) -> Placement {
@@ -68,9 +98,27 @@ enum ImageTranslationLayout {
         }
         let single = rows == 1 && extent <= line * 1.6
         let padding = min(5, max(1.5, line * 0.12))
-        let tile = text.insetBy(dx: -padding, dy: -padding).intersection(CGRect(origin: .zero, size: size))
-        return .init(tile: tile, text: text, line: line, pitch: pitch, rows: rows, single: single,
+        // The box of a Latin line with descenders (Quantity, 450 yen) runs
+        // below the baseline, and text centred in it sat low beside its
+        // neighbours: centre on the letters above the baseline instead. The
+        // tile still covers the whole source line.
+        var placed = text
+        if single, !item.vertical, hangsBelow(item.original) { placed.origin.y -= line * 0.08 }
+        let tile = text.union(placed).insetBy(dx: -padding, dy: -padding).intersection(CGRect(origin: .zero, size: size))
+        return .init(tile: tile, text: placed, line: line, pitch: pitch, rows: rows, single: single,
                      alignment: single && !item.vertical ? item.alignment : .leading, padding: padding)
+    }
+
+    /// Letters that reach below the baseline, in a line without CJK text.
+    static func hangsBelow(_ text: String) -> Bool {
+        var descender = false
+        for scalar in text.unicodeScalars {
+            switch scalar.value {
+            case 0x3040...0x30FF, 0x3400...0x9FFF, 0xAC00...0xD7AF, 0xF900...0xFAFF, 0xFF00...0xFFEF: return false
+            default: if "gjpqy".unicodeScalars.contains(scalar) { descender = true }
+            }
+        }
+        return descender
     }
 
     /// Only clear cases: a short line centred on the screen, or a value that

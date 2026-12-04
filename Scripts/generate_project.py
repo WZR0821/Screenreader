@@ -65,7 +65,7 @@ for name, sources, product_type in [
             'SWIFT_STRICT_CONCURRENCY': 'complete',
             # Single source of the version. Test bundles carry it too, so UI tests
             # and the packaging script read it instead of hard-coding it.
-            'MARKETING_VERSION': '2.2.0', 'CURRENT_PROJECT_VERSION': '41',
+            'MARKETING_VERSION': '2.3.0', 'CURRENT_PROJECT_VERSION': '42',
         }
         if name == 'ScreenTranslate':
             settings.update({'INFOPLIST_FILE': 'ScreenTranslate/Info.plist', 'GENERATE_INFOPLIST_FILE': 'NO',
@@ -78,7 +78,12 @@ for name, sources, product_type in [
         else:
             settings.update({'TEST_TARGET_NAME': 'ScreenTranslate'})
         if mode == 'Debug':
-            settings.update({'SWIFT_OPTIMIZATION_LEVEL': '-Onone', 'SWIFT_ACTIVE_COMPILATION_CONDITIONS': 'DEBUG $(inherited)', 'ENABLE_TESTABILITY': 'YES'})
+            # 2.3: the app itself is optimised in Debug too. 识图's text eraser
+            # walks every pixel round the text; unoptimised it is ~300 times
+            # slower (31 s instead of 0.1 s for one screenshot), which no
+            # simulator test of 识图 can wait for. Tests still run with DEBUG.
+            optimisation = '-O' if name == 'ScreenTranslate' else '-Onone'
+            settings.update({'SWIFT_OPTIMIZATION_LEVEL': optimisation, 'SWIFT_ACTIVE_COMPILATION_CONDITIONS': 'DEBUG $(inherited)', 'ENABLE_TESTABILITY': 'YES'})
         obj('config:' + name + ':' + mode, 'isa = XCBuildConfiguration; buildSettings = { ' + ' '.join(f'{k} = {q(v)};' for k, v in settings.items()) + ' }; name = ' + mode + ';')
     obj('configs:' + name, 'isa = XCConfigurationList; buildConfigurations = ' + arr(uid('config:' + name + ':' + mode) for mode in ['Debug', 'Release']) + '; defaultConfigurationIsVisible = 0; defaultConfigurationName = Release;')
     obj('target:' + name, f'isa = PBXNativeTarget; buildConfigurationList = {uid("configs:" + name)}; buildPhases = ' + arr(uid(k + ':' + name) for k in ['sources', 'frameworks', 'resources']) + '; buildRules = (); dependencies = ' + arr(dependencies) + f'; name = {name}; productName = {name}; productReference = {uid("product:" + name)}; productType = {q(product_type)};')

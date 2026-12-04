@@ -193,12 +193,27 @@ enum TranslationDocument {
         main .src, main tr.src, .original { display:none; }
         #show-original:checked ~ main .src, #show-original:checked ~ .original { display:block; }
         #show-original:checked ~ main tr.src { display:table-row; }
+        \(Self.entrance)
         \(appearance)
         \(imageContent.isEmpty ? "" : ImageTranslationDocument.css)
         </style></head><body><div class="reader"><header class="reader-header"><strong>读屏 · 译文</strong><span>\(escaped(result.sourceLanguages)) → \(escaped(result.target))</span><span class="close-hint">关闭键在窗口顶部；看不到时，轻点一下页面空白处。</span></header>\(targetNote)\(warning)\(rubyControl)\(imageContent)\(originalControl)<main\(screenClass)>\(content)</main>\(originalSection)\(footer.map { "<p class=\"reader-footer\">\(escaped($0))</p>" } ?? "")</div></body></html>
         """
         return Data(document.utf8)
     }
+
+    /// 2.3: the translation fades in line after line when the window opens,
+    /// instead of appearing all at once. Opacity only, so nothing moves and
+    /// the page measures the same; nothing at all with Reduce Motion.
+    static let entrance: String = {
+        let delays = (2...16).map { "main > :nth-child(\($0)) { animation-delay:\(($0 - 1) * 28)ms; }" }.joined(separator: " ")
+        return """
+        main > *, .reader-header, .target-note, .reader-warning { animation:reader-in .4s ease-out both; }
+        \(delays)
+        main > :nth-child(n+17) { animation-delay:450ms; }
+        @keyframes reader-in { from { opacity:0; } to { opacity:1; } }
+        @media (prefers-reduced-motion: reduce), print { main > *, .reader-header, .target-note, .reader-warning { animation:none; } }
+        """
+    }()
 
     /// The class for the space above a row of the compact layout.
     /// A page that says why nothing was translated, for the 读屏全文 window:

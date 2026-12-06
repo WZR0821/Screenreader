@@ -56,11 +56,13 @@ struct TranslationPipeline {
         let started = Date()
         let clean = try TextPreparation.validated(text)
         var selected = selected
+        var languageNote: String?
         if let origin {
             // 自动识别 says so when the text is in a language that is off or
-            // not supported, instead of sending it.
+            // not supported, instead of sending it. A guess among Latin or
+            // Cyrillic languages only adds a note (2.3.1).
             if selected.source == .automatic, selected.mode != .visual {
-                try LanguageIdentification.check(clean, origin: origin, enabled: selected.enabledLanguages)
+                languageNote = try LanguageIdentification.check(clean, origin: origin, enabled: selected.enabledLanguages)
             }
             selected = selected.forAI(text: clean, blocks: readingBlocks)
         }
@@ -93,7 +95,7 @@ struct TranslationPipeline {
         result.mode = settings.mode
         result.blocks = output.blocks
         result.usedCache = cached != nil
-        result.targetNote = resolution?.note
+        result.targetNote = LanguageIdentification.joined(languageNote, resolution?.note)
         return result
     }
 

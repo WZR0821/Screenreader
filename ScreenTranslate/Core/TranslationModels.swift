@@ -874,6 +874,8 @@ enum TranslationError: LocalizedError, Equatable {
         case .unsupportedLanguage(let name):
             return "识别到\(name)，暂不支持。读屏目前支持中文、英语、日语、韩语、法语、德语、西班牙语、俄语和繁体中文。"
         case .languageNotEnabled(let language):
+            // Any Cyrillic text asks for Russian: it is what lets 读屏 read the letters.
+            if language == .russian { return "识别到俄文字母（西里尔字母），俄语还没有开启。可以在“设置 › 语言”中开启后再翻译。" }
             return "识别到\(language.title)，这种语言还没有开启。可以在“设置 › 语言”中开启后再翻译。"
         case .missingKey: return "还没有填 API Key。请到“设置 › AI 大模型”给正在用的供应商填写。"
         case .missingModel: return "还没有选模型。请到“设置 › AI 大模型”选一个。"

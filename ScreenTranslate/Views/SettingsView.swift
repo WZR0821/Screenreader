@@ -226,7 +226,7 @@ struct SettingsView: View {
                     LabeledContent("开启的语言", value: enabled.map(\.title).joined(separator: "、"))
                 }.accessibilityIdentifier("languagesLink")
             } header: { Text("语言").sectionTitle() } footer: {
-                Text("自动识别到原文已经是目标语言时，按语言优先级改译成另一种语言。识别到没开启或暂不支持的语言时，读屏会说明，不会发出请求。")
+                Text("自动识别到原文已经是目标语言时，按语言优先级改译成另一种语言。用拉丁字母的语言一律照常翻译；韩文、泰文这类没开启或读不了的文字，读屏会说明，不发出请求。")
             }
             Section {
                 Picker("当前模块", selection: currentModule) {

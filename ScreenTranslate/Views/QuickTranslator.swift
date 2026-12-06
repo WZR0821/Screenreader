@@ -46,8 +46,9 @@ final class QuickTranslator: ObservableObject {
         enableSuggestion = nil
         guard !clean.isEmpty else { reset(); return }
         guard clean.count <= 16_000 else { finish(notice: TranslationError.tooMuchText.localizedDescription); return }
+        var languageNote: String?
         if settings.source == .automatic {
-            do { try LanguageIdentification.check(clean, origin: origin, enabled: settings.enabledLanguages) }
+            do { languageNote = try LanguageIdentification.check(clean, origin: origin, enabled: settings.enabledLanguages) }
             catch TranslationError.languageNotEnabled(let language) {
                 enableSuggestion = language
                 finish(notice: TranslationError.languageNotEnabled(language).localizedDescription); return
@@ -56,7 +57,8 @@ final class QuickTranslator: ObservableObject {
         let resolution = settings.resolvingTarget(for: clean, origin: origin)
         let snapshot = resolution.settings
         let source = snapshot.source.targetLanguage ?? LanguageIdentification.quickSource(clean, enabled: snapshot.enabledLanguages)
-        let next = Job(text: clean, source: source, target: snapshot.target, targetNote: resolution.note,
+        let next = Job(text: clean, source: source, target: snapshot.target,
+                       targetNote: LanguageIdentification.joined(languageNote, resolution.note),
                        settings: snapshot, origin: origin)
         if let job, job.text == next.text, job.source == next.source, job.target == next.target, status != .idle { return }
         job = next

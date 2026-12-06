@@ -52,17 +52,20 @@ final class Release200IntegrationTests: XCTestCase {
             _ = try await pipeline.text("오늘은 날씨가 정말 좋네요. 같이 산책하러 갈까요?", settings: store.settings, key: "fixture-key", origin: .keyboard)
             XCTFail("Korean is off by default")
         } catch { XCTAssertEqual((error as? TranslationError)?.disabledLanguage, .korean) }
-        do {
-            _ = try await pipeline.text("Oggi il tempo è bellissimo, andiamo a fare una passeggiata nel parco vicino al fiume.",
-                                        settings: store.settings, key: "fixture-key", origin: .keyboard)
-            XCTFail("Italian is not supported")
-        } catch { XCTAssertTrue(error.localizedDescription.contains("意大利语"), error.localizedDescription) }
         XCTAssertEqual(counter.value, 0)
-        // The same text with the language switched on is sent.
+        // 2.3.1: Italian is only guessed from Latin letters, and a guess never
+        // stops a translation: it is sent, and the result says what was guessed.
+        StubURLProtocol.registry.set { _ in counter.increment(); return (200, Data(#"{"choices":[{"finish_reason":"stop","message":{"content":"今天天气很好，我们去河边的公园散步吧。"}}]}"#.utf8)) }
+        let italian = try await pipeline.text("Oggi il tempo è bellissimo, andiamo a fare una passeggiata nel parco vicino al fiume.",
+                                              settings: store.settings, key: "fixture-key", origin: .keyboard)
+        XCTAssertEqual(counter.value, 1)
+        XCTAssertTrue(italian.targetNote?.contains("意大利语") == true, italian.targetNote ?? "no note")
+        // The Korean text with the language switched on is sent.
         try store.change { $0.enabledLanguages.append(.korean) }
         StubURLProtocol.registry.set { _ in counter.increment(); return (200, Data(#"{"choices":[{"finish_reason":"stop","message":{"content":"今天天气真好。要一起去散步吗？"}}]}"#.utf8)) }
         let result = try await pipeline.text("오늘은 날씨가 정말 좋네요. 같이 산책하러 갈까요?", settings: store.settings, key: "fixture-key", origin: .keyboard)
-        XCTAssertEqual(counter.value, 1); XCTAssertTrue(result.translated.contains("散步"))
+        XCTAssertEqual(counter.value, 2); XCTAssertTrue(result.translated.contains("散步"))
+        XCTAssertNil(result.targetNote)
     }
 
     func testTheAIPartChoosesTheLayoutFromTheText() async throws {

@@ -120,9 +120,8 @@ final class ImageModuleModel: ObservableObject {
                 } else if settings.imageEngine == .ai {
                     notice = "还没有设置 AI 大模型，这次用系统翻译。"
                 }
-                if settings.source == .automatic {
-                    try LanguageIdentification.check(recognized.text, origin: .external, enabled: settings.enabledLanguages)
-                }
+                let languageNote = settings.source == .automatic
+                    ? try LanguageIdentification.check(recognized.text, origin: .external, enabled: settings.enabledLanguages) : nil
                 #if DEBUG
                 if DebugFixtures.enabled {
                     let blocks = recognized.blocks.map { block -> ReadingBlock in
@@ -132,6 +131,7 @@ final class ImageModuleModel: ObservableObject {
                     var value = TranslationResult(original: recognized.text, translated: blocks.map(\.text).joined(separator: "\n\n"),
                         sourceLanguages: recognized.languages, target: snapshot.target.title, engine: "系统翻译", elapsed: 0.1, warning: nil)
                     value.blocks = blocks; value.mode = .quick; value.imageMode = .text
+                    value.targetNote = languageNote
                     finish(value); return
                 }
                 #endif
@@ -141,7 +141,8 @@ final class ImageModuleModel: ObservableObject {
                 let resolution = snapshot.resolvingTarget(for: recognized.text, origin: .external)
                 systemRequest = SystemTranslationRequest(id: id, text: recognized.text, settings: resolution.settings, started: started,
                     warning: recognized.lowConfidence ? "部分文字不清晰，可点按译文核对。" : nil,
-                    recognitionSeconds: recognition, readingBlocks: recognized.blocks, targetNote: resolution.note)
+                    recognitionSeconds: recognition, readingBlocks: recognized.blocks,
+                    targetNote: LanguageIdentification.joined(languageNote, resolution.note))
                 #endif
             } catch is CancellationError {
             } catch {
@@ -408,6 +409,13 @@ struct ImageModulePage: View {
             if let notice = model.notice {
                 Label(notice, systemImage: "info.circle").font(.caption).foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading).accessibilityIdentifier("imageModuleNotice")
+            }
+            // 2.3.1: what 自动识别 guessed (a language that is off or has no
+            // setting) and 语言优先级's change of target, as in the other modules.
+            if let note = model.result?.targetNote {
+                Label(note, systemImage: "arrow.triangle.branch").font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading).accessibilityIdentifier("imageModuleTargetNote")
             }
             if let warning = model.result?.warning {
                 Label(warning, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange)

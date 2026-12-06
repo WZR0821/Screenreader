@@ -43,6 +43,13 @@ enum LanguageIdentification {
 
     /// The language of `text`, or nil when it is not clear.
     static func identify(_ text: String, origin: LanguageGuess.Origin) -> Result? {
+        classify(text, origin: origin)?.result
+    }
+
+    /// The language and the script it was told by. Scripts name their
+    /// language outright; within Latin and Cyrillic it is a statistical
+    /// guess, and a guess must never stop a translation (2.3.1).
+    private static func classify(_ text: String, origin: LanguageGuess.Origin) -> (result: Result, script: Script)? {
         let sample = String(text.unicodeScalars.prefix(4_000))
         // A screenshot mixes what the reader wants with the phone's own short
         // labels: once there are longer lines, only those count.
@@ -59,31 +66,56 @@ enum LanguageIdentification {
         let total = counts.total
         guard total >= 12, let script = Script.allCases.max(by: { counts.weight($0) < counts.weight($1) }),
               Double(counts.weight(script)) >= Double(total) * 0.75 else { return nil }
+        let result: Result?
         switch script {
-        case .hangul: return .supported(.korean)
-        case .cjk: return LanguageGuess.cjkLanguage(body).map { .supported($0) }
-        case .latin: return latinLanguage(body, letters: counts.letters[.latin, default: 0])
-        case .cyrillic: return cyrillicLanguage(body)
-        case .greek: return .unsupported("el")
-        case .thai: return .unsupported("th")
-        case .arabic: return .unsupported("ar")
-        case .hebrew: return .unsupported("he")
-        case .devanagari: return .unsupported("hi")
+        case .hangul: result = .supported(.korean)
+        case .cjk: result = LanguageGuess.cjkLanguage(body).map { .supported($0) }
+        case .latin: result = latinLanguage(body, letters: counts.letters[.latin, default: 0])
+        case .cyrillic: result = cyrillicLanguage(body)
+        case .greek: result = .unsupported("el")
+        case .thai: result = .unsupported("th")
+        case .arabic: result = .unsupported("ar")
+        case .hebrew: result = .unsupported("he")
+        case .devanagari: result = .unsupported("hi")
+        }
+        return result.map { ($0, script) }
+    }
+
+    /// Stops a translation whose text is clearly in a language 读屏 cannot
+    /// read: a script it does not read (Thai, Arabic…), or one whose language
+    /// is switched off under 设置 › 语言 (Korean, Cyrillic without Russian).
+    /// Unclear text passes. Simplified and traditional Chinese stand in for
+    /// each other: either one lets Chinese text through.
+    ///
+    /// Which Latin or Cyrillic language a text is in is only a guess, and it
+    /// can be wrong: an English page once read as Dutch and could not be
+    /// translated at all (2.3.1). Such a guess no longer stops anything. The
+    /// text is translated as usual and the returned note says what was
+    /// guessed; nil when there is nothing to say.
+    @discardableResult
+    static func check(_ text: String, origin: LanguageGuess.Origin, enabled: [TargetLanguage]) throws -> String? {
+        guard let (result, script) = classify(text, origin: origin) else { return nil }
+        // 读屏 reads Cyrillic once Russian is on, whichever Cyrillic language
+        // it guesses (a Russian page has been guessed Kazakh): turning
+        // Russian on is the way forward.
+        if script == .cyrillic && !enabled.contains(.russian) { throw TranslationError.languageNotEnabled(.russian) }
+        // Latin letters are read with every setting.
+        let readable = script == .latin || script == .cyrillic
+        switch result {
+        case .supported(let language):
+            if covers(language, enabled: enabled) { return nil }
+            if readable { return "原文像是\(language.title)，这种语言还没有开启，已照常翻译。在“设置 › 语言”开启后识字更准。" }
+            throw TranslationError.languageNotEnabled(language)
+        case .unsupported:
+            if readable { return "原文像是\(result.name)，读屏没有专门适配这种语言，已照常翻译，译文仅供参考。" }
+            throw TranslationError.unsupportedLanguage(result.name)
         }
     }
 
-    /// Stops a translation whose text is clearly in a language 读屏 does not
-    /// translate, or in one that is switched off under 设置 › 语言. Unclear
-    /// text passes. Simplified and traditional Chinese stand in for each
-    /// other: either one lets Chinese text through.
-    static func check(_ text: String, origin: LanguageGuess.Origin, enabled: [TargetLanguage]) throws {
-        guard let result = identify(text, origin: origin) else { return }
-        switch result {
-        case .unsupported: throw TranslationError.unsupportedLanguage(result.name)
-        case .supported(let language):
-            if covers(language, enabled: enabled) { return }
-            throw TranslationError.languageNotEnabled(language)
-        }
+    /// Joins notes that may each be absent; nil when none is left.
+    static func joined(_ notes: String?...) -> String? {
+        let parts = notes.compactMap { $0 }.filter { !$0.isEmpty }
+        return parts.isEmpty ? nil : parts.joined(separator: "\n")
     }
 
     /// The source language 快速 hands to the system translation. Apple asks
@@ -169,21 +201,76 @@ enum LanguageIdentification {
 
     private static let latinLanguages: [String: TargetLanguage] = ["en": .english, "fr": .french, "de": .german, "es": .spanish]
 
+    /// The lines vote, each by its own reading and weighted by its letters.
+    /// One recognizer over the whole text judges it almost entirely by its
+    /// first lines, and on a screen those are tab titles, menus and labels
+    /// cut short: four browser tabs read "Privacy en" made a page of English
+    /// Dutch (nl 0.97). Links, addresses and codes vote for nothing, and a
+    /// line the recognizer is unsure of (a name, "Install") does not vote:
+    /// English full of place names is still read as only 0.6 English.
     private static func latinLanguage(_ text: String, letters: Int) -> Result? {
         #if canImport(NaturalLanguage)
         // Product names, IDs and short labels say little about a language.
         guard letters >= 15 else { return nil }
+        var votes = [String: Double](), counted = 0, words: [String] = []
         let recognizer = NLLanguageRecognizer()
-        recognizer.processString(String(text.prefix(800)))
-        guard let best = recognizer.languageHypotheses(withMaximum: 1).first else { return nil }
-        let code = best.key.rawValue
-        if let language = latinLanguages[code] { return best.value >= 0.7 ? .supported(language) : nil }
-        // Naming a language 读屏 then refuses needs more evidence.
-        guard letters >= 30, best.value >= 0.9 else { return nil }
-        return .unsupported(code)
+        // Enough lines to outvote a page's chrome; reading every line of a long page only costs time.
+        for line in text.components(separatedBy: .newlines) where counted < 1_200 {
+            let lineWords = latinWords(line)
+            let weight = lineWords.reduce(0) { $0 + $1.count }
+            guard weight >= 4 else { continue }
+            words += lineWords
+            recognizer.reset()
+            recognizer.processString(lineWords.joined(separator: " "))
+            guard let top = recognizer.languageHypotheses(withMaximum: 1).first, top.value >= 0.5 else { continue }
+            votes[top.key.rawValue, default: 0] += Double(weight)
+            counted += weight
+        }
+        guard counted >= 15, let best = votes.max(by: { $0.value < $1.value }) else { return nil }
+        let share = best.value / Double(counted)
+        if let language = latinLanguages[best.key] { return share >= 0.7 ? .supported(language) : nil }
+        // Naming a language 读屏 has no setting for needs more evidence, and
+        // never for text that reads as English.
+        guard counted >= 30, share >= 0.8, !readsAsEnglish(words) else { return nil }
+        return .unsupported(best.key)
         #else
         return nil
         #endif
+    }
+
+    /// The words of a line in Latin letters, without links, addresses,
+    /// handles, codes and numbers.
+    static func latinWords(_ line: String) -> [String] {
+        line.split(whereSeparator: \.isWhitespace).compactMap { token -> String? in
+            let raw = String(token)
+            if raw.contains("://") || raw.contains("@") || raw.hasPrefix("#") || raw.contains("_") || raw.contains("::")
+                || raw.contains("/") || raw.contains(where: \.isNumber) { return nil }
+            let word = raw.trimmingCharacters(in: CharacterSet.letters.inverted)
+            // A dot inside a word: a domain or a file name.
+            guard !word.isEmpty, !word.contains("."),
+                  word.unicodeScalars.allSatisfy({ isLatinLetter($0) || $0 == "'" || $0 == "’" || $0 == "-" }) else { return nil }
+            return word
+        }
+    }
+
+    private static func isLatinLetter(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar.value {
+        case 0x41...0x5A, 0x61...0x7A, 0xC0...0xD6, 0xD8...0xF6, 0xF8...0x24F, 0x1E00...0x1EFF: return true
+        default: return false
+        }
+    }
+
+    /// Words other Latin-script languages do not use, common in any English
+    /// text. "is", "of", "to", "was", "have" and "for" are left out: Dutch,
+    /// Polish and the Scandinavian languages use them too.
+    private static let englishWords: Set<String> = ["the", "and", "you", "your", "this", "that", "with", "from", "are",
+        "not", "what", "when", "which", "there", "their", "they", "about", "been", "were", "our", "would", "should",
+        "could", "these", "those", "into", "will", "can", "more", "has", "it's", "don't", "can't", "i'm", "you're"]
+
+    static func readsAsEnglish(_ words: [String]) -> Bool {
+        guard !words.isEmpty else { return false }
+        let hits = words.filter { englishWords.contains($0.lowercased().replacingOccurrences(of: "’", with: "'")) }.count
+        return hits >= 3 && Double(hits) >= Double(words.count) * 0.08
     }
 
     private static func cyrillicLanguage(_ text: String) -> Result? {

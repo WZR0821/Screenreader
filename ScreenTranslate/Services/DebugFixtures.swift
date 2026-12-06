@@ -58,6 +58,8 @@ enum DebugFixtures {
             settings.appearance = .light; settings.accentTheme = .blue
         }
         if ProcessInfo.processInfo.arguments.contains("--fixture-dark") { settings.appearance = .dark }
+        // 2.3.1: 识图 through the system translation, which the fixture answers on the simulator.
+        if ProcessInfo.processInfo.arguments.contains("--fixture-image-system") { settings.imageEngine = .system }
         if ProcessInfo.processInfo.arguments.contains("--fixture-reader-collapsed") { settings.reader.showOriginal = false }
         if ProcessInfo.processInfo.arguments.contains("--fixture-furigana") {
             settings.target = .japanese
@@ -167,7 +169,74 @@ enum DebugFixtures {
         }
     }
 
+    /// 2.3.1: the page that was named Dutch. A browser's certificate warning
+    /// in English under four tabs cut to "Privacy en" (en is Dutch for "and").
+    @MainActor static func certificateWarningImage() -> Data {
+        let format = UIGraphicsImageRendererFormat(); format.scale = 1
+        return UIGraphicsImageRenderer(size: CGSize(width: 900, height: 1800), format: format).pngData { context in
+            UIColor.white.setFill(); context.fill(CGRect(x: 0, y: 0, width: 900, height: 1800))
+            func text(_ value: String, _ x: Double, _ y: Double, _ size: Double, _ color: UIColor = .darkGray, bold: Bool = false) {
+                (value as NSString).draw(at: CGPoint(x: x, y: y), withAttributes: [
+                    .font: bold ? UIFont.boldSystemFont(ofSize: size) : UIFont.systemFont(ofSize: size), .foregroundColor: color])
+            }
+            UIColor.black.setFill(); context.fill(CGRect(x: 0, y: 0, width: 900, height: 230))
+            text("19:06", 60, 40, 34, .white, bold: true)
+            text("云端浏览器", 360, 120, 34, .white, bold: true)
+            text("点击证书页后输入绕过口令", 300, 170, 24, .lightGray)
+            UIColor(white: 0.92, alpha: 1).setFill(); context.fill(CGRect(x: 0, y: 230, width: 900, height: 80))
+            for (index, x) in [24.0, 180, 336, 492].enumerated() {
+                text("Privacy en", x, 252, 26, .gray)
+                if index < 3 { UIColor(red: 0.55, green: 0.70, blue: 0.95, alpha: 1).setFill(); context.fill(CGRect(x: x + 140, y: 255, width: 3, height: 30)) }
+            }
+            text("Privac  ×  +", 650, 252, 26, .black)
+            text("Not secure", 240, 335, 26, UIColor(red: 0.80, green: 0.15, blue: 0.12, alpha: 1))
+            text("https://animate-onlineshop.jp", 400, 335, 26, .darkGray)
+            UIColor(red: 0.85, green: 0.20, blue: 0.17, alpha: 1).setFill()
+            let warning = UIBezierPath(); warning.move(to: CGPoint(x: 160, y: 560)); warning.addLine(to: CGPoint(x: 220, y: 660))
+            warning.addLine(to: CGPoint(x: 100, y: 660)); warning.close(); warning.fill()
+            text("Your connection is not private", 100, 760, 42, .black)
+            for (index, line) in ["Attackers might be trying to steal your information from",
+                                  "animate-onlineshop.jp (for example, passwords,",
+                                  "messages, or credit cards). Learn more about this",
+                                  "warning"].enumerated() {
+                text(line, 100, 850 + Double(index) * 46, 28, .darkGray)
+            }
+            text("NET::ERR_CERT_COMMON_NAME_INVALID", 100, 1080, 24, .gray)
+            text("Hide advanced", 130, 1230, 28, .darkGray)
+            UIColor(red: 0.10, green: 0.45, blue: 0.91, alpha: 1).setFill()
+            UIBezierPath(roundedRect: CGRect(x: 620, y: 1210, width: 170, height: 76), cornerRadius: 38).fill()
+            text("Reload", 660, 1230, 28, .white)
+            for (index, line) in ["animate-onlineshop.jp normally uses encryption to",
+                                  "protect your information. When Chromium tried to",
+                                  "connect to animate-onlineshop.jp this time, the website"].enumerated() {
+                text(line, 100, 1360 + Double(index) * 46, 28, .darkGray)
+            }
+        }
+    }
+
+    /// 2.3.1: a notice in Dutch, a language 读屏 has no setting for.
+    @MainActor static func dutchNoticeImage() -> Data {
+        let format = UIGraphicsImageRendererFormat(); format.scale = 1
+        return UIGraphicsImageRenderer(size: CGSize(width: 900, height: 1800), format: format).pngData { context in
+            UIColor.white.setFill(); context.fill(CGRect(x: 0, y: 0, width: 900, height: 1800))
+            func text(_ value: String, _ y: Double, _ size: Double, bold: Bool = false) {
+                (value as NSString).draw(at: CGPoint(x: 60, y: y), withAttributes: [
+                    .font: bold ? UIFont.boldSystemFont(ofSize: size) : UIFont.systemFont(ofSize: size), .foregroundColor: UIColor.black])
+            }
+            text("Storing op het spoor", 120, 44, bold: true)
+            for (index, line) in ["De trein naar Amsterdam Centraal vertrekt vandaag",
+                                  "later door een storing aan het spoor bij Utrecht.",
+                                  "Reizigers worden verzocht de borden op het perron",
+                                  "in de gaten te houden en de omroepberichten te volgen.",
+                                  "Wij bieden onze excuses aan voor het ongemak."].enumerated() {
+                text(line, 230 + Double(index) * 50, 30)
+            }
+        }
+    }
+
     @MainActor static func image() -> Data {
+        if ProcessInfo.processInfo.arguments.contains("--fixture-cert") { return certificateWarningImage() }
+        if ProcessInfo.processInfo.arguments.contains("--fixture-dutch") { return dutchNoticeImage() }
         if ProcessInfo.processInfo.arguments.contains("--fixture-review-table") {
             let format = UIGraphicsImageRendererFormat(); format.scale = 1
             return UIGraphicsImageRenderer(size: CGSize(width: 900, height: 800), format: format).pngData { context in

@@ -135,10 +135,14 @@ struct FuriganaToggleButton: View {
         } label: {
             Text("注音").font(.caption.weight(.medium))
                 .padding(.horizontal, 11).padding(.vertical, 6)
-                .background(store.settings.reader.showJapaneseFurigana ? theme.accent.opacity(0.10) : Theme.background,
-                    in: Capsule())
+                .glassCard(Capsule(), tint: store.settings.reader.showJapaneseFurigana ? theme.accent.opacity(0.22) : nil,
+                           interactive: true, readable: false) {
+                    $0.background(store.settings.reader.showJapaneseFurigana ? theme.accent.opacity(0.10) : Theme.background,
+                                  in: Capsule())
+                }
                 .frame(minWidth: 44, minHeight: 44)
-        }.buttonStyle(.plain)
+        }.buttonStyle(PressableStyle(scale: 0.94, glass: true))
+            .motion(Motion.quick, value: store.settings.reader.showJapaneseFurigana)
             .foregroundStyle(store.settings.reader.showJapaneseFurigana ? theme.accent : .secondary)
             .accessibilityLabel("日语假名注音").accessibilityValue(store.settings.reader.showJapaneseFurigana ? "开启" : "关闭")
             .accessibilityHint("切换日语译文汉字上方的假名，不需要重新翻译")

@@ -39,6 +39,8 @@ struct RootView: View {
             SettingsView(store: store)
                 .tabItem { Label("设置", systemImage: "gearshape.fill") }.tag(AppRouter.Tab.settings)
         }
+        // 2.4: pages that scroll shrink the tab bar on iOS 26.
+        .tabBarMinimizesOnScroll()
         .environment(\.appTheme, AppTheme(settings: store.settings))
         .tint(AppTheme(settings: store.settings).accent)
         .preferredColorScheme(AppTheme(settings: store.settings).colorScheme)

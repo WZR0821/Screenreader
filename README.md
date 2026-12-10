@@ -7,7 +7,7 @@
 
 | 平台 | 当前版本 | 开发者 | 许可 |
 |---|---|---|---|
-| iOS 18+（iPhone） | 2.3.1（build 43） | Jerry Wong | [MIT](LICENSE) |
+| iOS 18+（iPhone） | 2.4.0（build 44） | Jerry Wong | [MIT](LICENSE) |
 
 ## 主要功能
 
@@ -27,6 +27,7 @@
 - 词典：标签栏的第一页，打开 App 就是一个大搜索框。英汉约 5.8 万词（ECDICT）、日汉常用词 22,671 条（基于 JMdict 3.6.2，中文释义由 AI 生成）。读音、词性和基本释义离线；英语变形和日语活用先还原原形再查；输入中文会列出意思是它的英语词和日语词。
 - 变形在本机生成：英语的过去式、复数、比较级等取自词库，日语的ます形、て形、ない形等按词性规则活用，不规则的标出，不用 AI。
 - 词典里的 AI：“详解”“例句”“近义词”（从译文里查词时还有“在这句话里”）点了才请 AI 写，写过的存在本机，可以“重新生成”；回答被截断或网络出错时自动再问一次，还不行就说明原因并给“重试”。本机词库里没有的词（新词、俚语、外来语、专名、中文词）点“AI 查词”，由 AI 写出读音和释义，同样带这些按钮。查词用的模型可以在“设置 → 词典”里单独选。
+- 词典的字号可以单独调：词典各页右上角的“大小”按钮，或“设置 › 外观与阅读 › 词典字号”，从“小”到“特大”六档，“标准”跟随系统的文字大小，翻译页等别的页面不受影响。
 - 搜索框下方按行列出最近查过的词，标出读音和意思，左滑可删；AI 查到的词带星光图标，再点开不重新请求。可以从译文里点词查，也能收进生词本（按日期分组、卡片复习）并导出 CSV 或 Anki 文件。
 
 ### 语言优先级
@@ -95,7 +96,7 @@ App 内和全文文稿可设置字体、字重、字号、行距、段距，以�
 
 ## 下载与安装
 
-安装包在 [GitHub Releases](https://github.com/WZR0821/Screenreader/releases/latest)。`Screenreader-iOS-v2.3.1-build43-unsigned.ipa` 是 iPhoneOS arm64 未签名 Release，需要自行签名后安装，最低 iOS 18。
+安装包在 [GitHub Releases](https://github.com/WZR0821/Screenreader/releases/latest)。`Screenreader-iOS-v2.4.0-build44-unsigned.ipa` 是 iPhoneOS arm64 未签名 Release，需要自行签名后安装，最低 iOS 18。
 
 ### 开始使用
 
@@ -115,7 +116,7 @@ API Key 分服务保存在设备 Keychain。本机记录只保存文字结果，
 
 ## 开发与构建
 
-使用支持 iOS 18 SDK 的 Xcode 打开 `ScreenTranslate.xcodeproj`，选择 `ScreenTranslate` scheme。验证环境为 Xcode 16.2 / iOS 18.2 模拟器。应用使用 SwiftUI、Vision、App Intents 和 Apple Translation，没有第三方包依赖。
+使用 Xcode 26（iOS 26 SDK）打开 `ScreenTranslate.xcodeproj`，选择 `ScreenTranslate` scheme；液态玻璃要用 iOS 26 SDK 编译，用旧版 Xcode 编出的包在 iOS 26 上也不会有玻璃。验证环境为 Xcode 26.3 / iOS 26.3 和 iOS 18.2 模拟器。应用使用 SwiftUI、Vision、App Intents 和 Apple Translation，没有第三方包依赖。
 
 ```sh
 python3 Scripts/generate_project.py
@@ -127,7 +128,7 @@ xcodebuild build -project ScreenTranslate.xcodeproj -scheme ScreenTranslate \
 
 python3 Scripts/package_unsigned_ipa.py \
   work/DeviceBuild/Build/Products/Release-iphoneos/ScreenTranslate.app \
-  work/release-2.3.1/Screenreader-iOS-v2.3.1-build43-unsigned.ipa
+  work/release-2.4.0/Screenreader-iOS-v2.4.0-build44-unsigned.ipa
 ```
 
 在模拟器上跑测试时，测试包要让 Xcode 正常做本地签名（不要加 `CODE_SIGNING_ALLOWED=NO`）；否则 App 读写不了钥匙串，测试数据存不进去，依赖 API Key 的测试会失败。本仓库在 iCloud 同步的 `~/Documents` 里，放在仓库内的编译产物会带上扩展属性，codesign 会报 `resource fork, Finder information, or similar detritus not allowed`。所以测试编译目录要放在 iCloud 之外：
@@ -156,6 +157,7 @@ xcodebuild build-for-testing -project ScreenTranslate.xcodeproj -scheme ScreenTr
 
 ## 版本记录
 
+- **2.4.0（44）**　词典的字可以调大：词典各页右上角的“大小”按钮和“设置 › 外观与阅读 › 词典字号”，六档，只改变词典里的文字；iOS 26 起界面换上液态玻璃（搜索框、词条卡、AI 方块、翻译页输入卡、设置首页各组、识图底栏等），页面底下铺淡淡的主题色光晕，“降低透明度”“增强对比度”时改回不透明；动效补齐，“减弱动态效果”时只剩淡入淡出。[更新说明](Docs/Release-2.4.0/更新说明.md)
 - **2.3.1（43）**　修复英文网页被认成荷兰语、无法翻译：本机判断语种改为逐行判断、按字数计票，页面顶部的标签栏、菜单不再左右结果；拉丁字母语种只是猜测，不再拦下翻译，猜到没开启或读屏没专门适配的语言时照常翻译并在结果里注明。[更新说明](Docs/Release-2.3.1/更新说明.md)
 - **2.3.0（42）**　“设置”首页第一行改为操作按钮；识图把原文从图上擦掉、补好背景，用原文的颜色和字重把译文写在原来的位置，长译文往空白处延伸、一句一行、同组同字号，并请模型结合整张图选说法；识字和出译文有过渡动画；所有翻译都用最低思考强度；操作按钮报告进度，结果可改用通知显示、灵动岛随即收起。[更新说明](Docs/Release-2.3.0/更新说明.md)
 - **2.2.0（41）**　操作按钮跟着 App 里选的模块走（一个“读屏”快捷指令）；快速只识一遍字、AI 的看图校对与翻译同时进行，识图先出系统译文；词典的 AI 回答不再停在一个点，出错能重试、能重新生成，变形在本机生成，输入中文能查英语和日语词，生词本可以卡片复习；动效和触感整体升级；新增速度记录。[更新说明](Docs/Release-2.2.0/更新说明.md)
@@ -195,7 +197,10 @@ xcodebuild build-for-testing -project ScreenTranslate.xcodeproj -scheme ScreenTr
 - 2.2.0 的“读屏”快捷指令（跟着 App 选的模块走）、识图先出系统译文和速度记录里的系统翻译用时依赖快捷指令和系统翻译，模拟器里没有，只验证了界面和分支，没在手机上实际运行；词典 AI 用 DeepSeek 实测了 43 个词，其他供应商没连过。日语变形按 JMdict 的词性规则在本机生成，词性标错的词变形也会错。
 - 2.3.0 的擦字在本机按像素处理，没有用图像模型：字压在照片里的复杂图案、和背景颜色很接近的字、很细的手写字可能擦不干净或补得不自然，这时可以点“查看原图”对照。“用通知显示结果”、进度显示和灵动岛收起依赖快捷指令和通知，模拟器里只验证了设置页、权限请求和快捷指令文件，没在手机上实际运行；识图提示词只用 DeepSeek 实测过。
 - 2.3.1 的语种判断用本机系统的语言识别：一屏里几种拉丁字母语言分量相当时可能判断不出来，照常翻译；在快速模块里输入荷兰语、意大利语这类读屏没专门适配的语言时，仍按英语交给系统翻译，译文可能不准，结果里会注明原文像是哪种语言，这时可以改用 AI。
-- 1.3.3 到 2.3.1 的回归都在模拟器上完成，没有上真机；1.3.3 的提速没有用真实密钥计时，1.3.2 新增的供应商和 1.3.4、1.4.0 的改译也没有用真实密钥连过，1.5.0 的编号回复没有用真实模型试过。
+- iOS 26 的系统识字有时漏认行首的项目符号“•”，那一行会排成普通段落而不是列表项，文字不缺；iOS 18 上没有这个问题。
+- iOS 26 上在“AI 大模型”里保存 API Key 后，系统会弹出“保存密码？”，问要不要存进“密码”App，点“以后”即可。
+- 2.4.0 的液态玻璃、浮动标签栏下的一屏排版和动效只在 iOS 26.3 模拟器上看过，没在真机（尤其是更新的 iOS 测试版）上看过实际观感和流畅度；用新 SDK 编出的包没在手机上从 2.3.1 覆盖安装，操作按钮和“读屏”快捷指令也没在手机上跑过。
+- 1.3.3 到 2.4.0 的回归都在模拟器上完成，没有上真机；1.3.3 的提速没有用真实密钥计时，1.3.2 新增的供应商和 1.3.4、1.4.0 的改译也没有用真实密钥连过，1.5.0 的编号回复没有用真实模型试过。
 
 ## 许可与致谢
 

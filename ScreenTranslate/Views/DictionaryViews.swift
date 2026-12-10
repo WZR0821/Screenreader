@@ -139,7 +139,27 @@ struct DictionaryEntryCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            header
+            if LiquidGlass.isActive {
+                // 2.4: the entry on a glass card, the AI tiles below it on the page.
+                entryBody.padding(18).frame(maxWidth: .infinity, alignment: .leading)
+                    .glassCard(RoundedRectangle(cornerRadius: LiquidGlass.cardRadius, style: .continuous), fallback: Theme.card)
+                    .reveal(0)
+                DictionaryAISection(entry: entry, context: context, store: store ?? SettingsStore.shared)
+                    .padding(.top, 14)
+                    .reveal(2)
+            } else {
+                entryBody
+                DictionaryAISection(entry: entry, context: context, store: store ?? SettingsStore.shared)
+                    .padding(.top, 22)
+                    .reveal(2)
+            }
+        }
+    }
+
+    @ViewBuilder private var entryBody: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            // On glass the whole card comes in instead.
+            header.reveal(LiquidGlass.isActive ? nil : 0)
             if let note = entry.note {
                 Label(note, systemImage: "arrow.uturn.backward").font(.subheadline).foregroundStyle(.secondary)
                     .padding(.top, 4)
@@ -149,7 +169,7 @@ struct DictionaryEntryCard: View {
                 Text("也写作 " + entry.otherForms.prefix(4).joined(separator: "、")).font(.subheadline).foregroundStyle(.secondary)
                     .padding(.top, 4)
             }
-            senses.padding(.top, 16).accessibilityIdentifier("dictionarySenses")
+            senses.padding(.top, 16).accessibilityIdentifier("dictionarySenses").reveal(1)
             if !entry.tags.isEmpty {
                 FlowLayout(spacing: 6, lineSpacing: 6) {
                     ForEach(entry.tags, id: \.self) { tag in
@@ -160,8 +180,6 @@ struct DictionaryEntryCard: View {
                 }.padding(.top, 12)
             }
             source.padding(.top, 14)
-            DictionaryAISection(entry: entry, context: context, store: store ?? SettingsStore.shared)
-                .padding(.top, 22)
         }
     }
 
@@ -181,7 +199,7 @@ struct DictionaryEntryCard: View {
                     .symbolEffect(.variableColor.iterative, isActive: voice.speaking == entry.id)
                     .frame(width: 44, height: 44).contentShape(Rectangle())
             }.foregroundStyle(theme.accent).accessibilityLabel("朗读").accessibilityIdentifier("dictionarySpeak")
-            Button { withAnimation(.snappy) { dictionary.toggleSaved(entry, sentence: context) } } label: {
+            Button { withAnimation(Motion.animation()) { dictionary.toggleSaved(entry, sentence: context) } } label: {
                 Image(systemName: saved ? "star.fill" : "star").font(.title3)
                     .contentTransition(.symbolEffect(.replace))
                     .symbolEffect(.bounce, value: saved)
@@ -255,13 +273,46 @@ struct DictionarySenseGroup {
     }
 }
 
-/// A tile that dims and shrinks a little while pressed.
-private struct DictionaryTileStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .opacity(configuration.isPressed ? 0.7 : 1)
-            .scaleEffect(configuration.isPressed ? 0.96 : 1)
-            .animation(.snappy(duration: 0.2), value: configuration.isPressed)
+/// The boxes the AI writes into: rounder on glass, as the cards around them.
+private enum AIBox {
+    static var radius: CGFloat { LiquidGlass.isActive ? 20 : 14 }
+}
+
+/// What the miss page shows under the word, for its motion.
+private struct MissState: Equatable {
+    var refusal: String?, unformatted: String?, failure: String?, translation: String?
+}
+
+/// An AI tile's surface. From iOS 26 each tile is a piece of glass and the
+/// chosen one is tinted with the theme colour; the tint flows from tile to
+/// tile, as one glass shape moving between them. Before, a filled tile with
+/// the highlight sliding across.
+private struct TileSurface: ViewModifier {
+    static var radius: CGFloat { LiquidGlass.isActive ? 16 : 12 }
+    var selected: Bool
+    var id: String
+    var accent: Color
+    var selection: Namespace.ID
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: Self.radius, style: .continuous)
+        if LiquidGlass.isActive {
+            content
+                .glassCard(shape, tint: selected ? accent : nil, interactive: true, readable: false) {
+                    $0.background(selected ? accent : Color(uiColor: .tertiarySystemFill), in: shape)
+                }
+                .glassIdentity(selected ? "selectedTile" : id, in: selection)
+        } else {
+            content.background {
+                ZStack {
+                    shape.fill(Color(uiColor: .tertiarySystemFill))
+                    if selected {
+                        // The highlight slides from the last tile to this one.
+                        shape.fill(accent).matchedGeometryEffect(id: "selectedTile", in: selection)
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -269,15 +320,63 @@ private struct DictionaryTileStyle: ButtonStyle {
 /// sentence). 变形 is made on the phone when the word's forms are known;
 /// the rest are asked only when pressed, streamed, checked and kept, with a
 /// retry when an answer fails and 重新生成 for one kept before.
+/// The AI tiles: side by side in equal shares, or one under another when a
+/// title would not fit its share even at the 0.7 its text may shrink to (five
+/// tiles with 在这句话里 at 很大 on a 375-point phone).
+private struct TileRow: Layout {
+    var stacked: Bool
+    var spacing: CGFloat = 8
+    /// The tile's padding, which does not shrink with its title.
+    private let inset: CGFloat = 12
+
+    private func isStacked(_ width: CGFloat?, _ subviews: Subviews) -> Bool {
+        guard !stacked else { return true }
+        guard let width, width.isFinite, !subviews.isEmpty else { return false }
+        let share = (width - spacing * CGFloat(subviews.count - 1)) / CGFloat(subviews.count)
+        return subviews.contains { ($0.sizeThatFits(.unspecified).width - inset) * 0.7 + inset > share + 0.5 }
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.width ?? subviews.map { $0.sizeThatFits(.unspecified).width }.reduce(0, +)
+        let gaps = spacing * CGFloat(max(subviews.count - 1, 0))
+        if isStacked(proposal.width, subviews) {
+            let heights = subviews.map { $0.sizeThatFits(ProposedViewSize(width: width, height: nil)).height }
+            return CGSize(width: width, height: heights.reduce(0, +) + gaps)
+        }
+        let share = (width - gaps) / CGFloat(max(subviews.count, 1))
+        let height = subviews.map { $0.sizeThatFits(ProposedViewSize(width: share, height: nil)).height }.max() ?? 0
+        return CGSize(width: width, height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        if isStacked(bounds.width, subviews) {
+            var y = bounds.minY
+            for child in subviews {
+                let height = child.sizeThatFits(ProposedViewSize(width: bounds.width, height: nil)).height
+                child.place(at: CGPoint(x: bounds.minX, y: y), proposal: ProposedViewSize(width: bounds.width, height: height))
+                y += height + spacing
+            }
+        } else {
+            let share = (bounds.width - spacing * CGFloat(max(subviews.count - 1, 0))) / CGFloat(max(subviews.count, 1))
+            var x = bounds.minX
+            for child in subviews {
+                child.place(at: CGPoint(x: x, y: bounds.minY), proposal: ProposedViewSize(width: share, height: bounds.height))
+                x += share + spacing
+            }
+        }
+    }
+}
+
 private struct DictionaryAISection: View {
     @Environment(\.appTheme) private var theme
     @Environment(\.dynamicTypeSize) private var typeSize
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject var dictionary = DictionaryService.shared
     let entry: DictionaryEntry
     let context: String?
     @ObservedObject var store: SettingsStore
     @Namespace private var selection
+    @ScaledMetric(relativeTo: .body) private var symbolHeight: CGFloat = 22
+    @ScaledMetric(relativeTo: .caption) private var tileHeight: CGFloat = 56
     @State private var open: DictionaryAIKind?
     @State private var text = ""
     @State private var attempt = 0
@@ -304,15 +403,16 @@ private struct DictionaryAISection: View {
     }
 
     var body: some View {
-        let tiles = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
         VStack(alignment: .leading, spacing: 12) {
-            tiles { ForEach(kinds) { tile($0) } }
+            // One row while every title fits its share (it may shrink to 0.7);
+            // otherwise, and from the second accessibility size, one under another.
+            TileRow(stacked: typeSize >= .accessibility2) { ForEach(kinds) { tile($0) } }.glassGroup(spacing: 8)
             if let open {
                 panel(open)
-                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.98, anchor: .top)))
+                    .transition(.lift(y: -6, scale: 0.98, anchor: .top))
             }
         }
-        .animation(reduceMotion ? nil : .snappy(duration: 0.32), value: open)
+        .motion(.snappy(duration: 0.32), value: open)
         .sensoryFeedback(.selection, trigger: open)
         .onDisappear { stop() }
         .task(id: entry.id) {
@@ -328,25 +428,16 @@ private struct DictionaryAISection: View {
         return Button { show(kind) } label: {
             VStack(spacing: 4) {
                 // One height for every symbol, so the titles line up.
-                Image(systemName: kind.systemImage).font(.body.weight(.medium)).frame(height: 22)
+                Image(systemName: kind.systemImage).font(.body.weight(.medium)).frame(height: symbolHeight)
                 Text(kind.title).font(.caption.weight(.medium)).lineLimit(1).minimumScaleFactor(0.7)
             }
             .padding(.horizontal, 6)
-            .frame(maxWidth: .infinity, minHeight: 56)
+            .frame(maxWidth: .infinity, minHeight: tileHeight)
             .foregroundStyle(selected ? theme.onAccent : theme.accent)
-            .background {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color(uiColor: .tertiarySystemFill))
-                    if selected {
-                        // The highlight slides from the last tile to this one.
-                        RoundedRectangle(cornerRadius: 12, style: .continuous).fill(theme.accent)
-                            .matchedGeometryEffect(id: "selectedTile", in: selection)
-                    }
-                }
-            }
-            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .modifier(TileSurface(selected: selected, id: kind.rawValue, accent: theme.accent, selection: selection))
+            .contentShape(RoundedRectangle(cornerRadius: TileSurface.radius, style: .continuous))
         }
-        .buttonStyle(DictionaryTileStyle())
+        .buttonStyle(PressableStyle(scale: 0.96, glass: true))
         .accessibilityLabel(kind.title)
         .accessibilityAddTraits(selected ? .isSelected : [])
         .accessibilityIdentifier("dictionaryAI-" + kind.rawValue)
@@ -385,6 +476,7 @@ private struct DictionaryAISection: View {
                             .font(.subheadline)
                             .fixedSize(horizontal: false, vertical: true)
                             .accessibilityIdentifier("dictionaryAIFailure")
+                            .transition(.lift)
                         if canRetry {
                             Button { ask(kind, force: true) } label: {
                                 Label("重试", systemImage: "arrow.clockwise").font(.subheadline.weight(.semibold))
@@ -408,9 +500,10 @@ private struct DictionaryAISection: View {
             }
         }
         .padding(16).frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(uiColor: .tertiarySystemFill), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .aiWorkingGlow(working, cornerRadius: 14)
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: failure)
+        .glassCard(RoundedRectangle(cornerRadius: AIBox.radius, style: .continuous), fallback: Color(uiColor: .tertiarySystemFill))
+        .aiWorkingGlow(working, cornerRadius: AIBox.radius)
+        .motion(.easeInOut(duration: 0.25), value: failure)
+        .motion(Motion.standard, value: text.isEmpty)
     }
 
     private func show(_ kind: DictionaryAIKind) {
@@ -577,7 +670,7 @@ private struct DictionaryMissView: View {
         VStack(alignment: .leading, spacing: 0) {
             if let aiEntry {
                 DictionaryEntryCard(entry: aiEntry, context: context, store: store)
-                    .transition(.opacity.combined(with: .offset(y: 8)))
+                    .transition(.lift)
             } else {
                 Text(word).font(.title.bold()).textSelection(.enabled)
                 Text(inDictionary ? "让 AI 再查一遍这个词。" : "本机词库里没有这个词。").font(.subheadline).foregroundStyle(.secondary)
@@ -585,8 +678,9 @@ private struct DictionaryMissView: View {
                 if let refusal {
                     Text(refusal).font(.body).fixedSize(horizontal: false, vertical: true)
                         .padding(14).frame(maxWidth: .infinity, alignment: .leading)
-                        .background(Color(uiColor: .tertiarySystemFill), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .glassCard(RoundedRectangle(cornerRadius: AIBox.radius, style: .continuous), fallback: Color(uiColor: .tertiarySystemFill))
                         .padding(.top, 16)
+                        .transition(.lift)
                         .accessibilityIdentifier("dictionaryAIRefusal")
                     // “seperate” is a misspelling of “separate”: one tap to the word meant.
                     if let suggestion {
@@ -595,6 +689,7 @@ private struct DictionaryMissView: View {
                                 .font(.subheadline.weight(.semibold))
                         }
                         .tint(theme.accent).padding(.top, 12)
+                        .transition(.lift)
                         .accessibilityIdentifier("dictionaryAISuggestion")
                     }
                 }
@@ -605,8 +700,9 @@ private struct DictionaryMissView: View {
                             .textSelection(.enabled)
                     }
                     .padding(14).frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color(uiColor: .tertiarySystemFill), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .glassCard(RoundedRectangle(cornerRadius: AIBox.radius, style: .continuous), fallback: Color(uiColor: .tertiarySystemFill))
                     .padding(.top, 16)
+                    .transition(.lift)
                     .accessibilityIdentifier("dictionaryAIUnformatted")
                 }
                 if working {
@@ -618,20 +714,20 @@ private struct DictionaryMissView: View {
                         LoadingLines(widths: [0.45, 1, 0.8])
                     }
                     .padding(16).frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color(uiColor: .tertiarySystemFill), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    .aiWorkingGlow(true, cornerRadius: 14)
+                    .glassCard(RoundedRectangle(cornerRadius: AIBox.radius, style: .continuous), fallback: Color(uiColor: .tertiarySystemFill))
+                    .aiWorkingGlow(true, cornerRadius: AIBox.radius)
                     .padding(.top, 20)
-                    .transition(.opacity)
+                    .transition(.lift(y: 6, scale: 0.98))
                     .accessibilityIdentifier("dictionaryAILookupWorking")
                 } else {
                     Button { lookUp() } label: {
                         Label(refusal == nil && unformatted == nil && failure == nil ? "AI 查词" : "再查一次", systemImage: "sparkles")
                             .font(.headline).foregroundStyle(theme.onAccent).frame(maxWidth: .infinity)
                     }
-                    .buttonStyle(.borderedProminent).controlSize(.large).tint(theme.accent)
-                    .buttonBorderShape(.roundedRectangle(radius: 14))
+                    .glassButton(prominent: true) { $0.buttonStyle(.borderedProminent).buttonBorderShape(.roundedRectangle(radius: 14)) }
+                    .controlSize(.large).tint(theme.accent)
                     .padding(.top, 20).accessibilityIdentifier("dictionaryAILookup")
-                    .transition(.opacity)
+                    .transition(.lift(y: 6, scale: 0.98))
                 }
                 if let failure {
                     Label { Text(failure).foregroundStyle(.primary) } icon: {
@@ -640,10 +736,12 @@ private struct DictionaryMissView: View {
                         .font(.subheadline)
                         .fixedSize(horizontal: false, vertical: true)
                         .padding(.top, 10)
+                        .transition(.lift)
                         .accessibilityIdentifier("dictionaryAIFailure")
                 }
                 if let translation {
                     LabeledContent("系统翻译", value: translation).font(.subheadline).padding(.top, 20)
+                        .transition(.lift)
                         .accessibilityIdentifier("dictionaryMachineTranslation")
                 }
                 if UIReferenceLibraryViewController.dictionaryHasDefinition(forTerm: word) {
@@ -652,7 +750,8 @@ private struct DictionaryMissView: View {
                 }
             }
         }
-        .animation(.snappy(duration: 0.3), value: working)
+        .motion(Motion.standard, value: working)
+        .motion(Motion.standard, value: MissState(refusal: refusal, unformatted: unformatted, failure: failure, translation: translation))
         .task(id: word) {
             guard prepared != word else { return }
             prepared = word
@@ -699,7 +798,7 @@ private struct DictionaryMissView: View {
                     dictionary.saveAIEntry(reply, query: query, entry: entry)
                     dictionary.noteLookup(entry)
                     refusal = nil
-                    withAnimation(.snappy) { aiEntry = entry }
+                    withAnimation(Motion.animation()) { aiEntry = entry }
                 case .notAWord(let reason)?:
                     let store = dictionary.store
                     suggestion = DictionaryAILookup.suggestion(in: reason, query: query) { !store.lookup($0).isEmpty }
@@ -735,7 +834,7 @@ struct DictionaryResultsView: View {
                 DictionaryMissView(word: word, context: context, startAI: ai != .never, inDictionary: !entries.isEmpty, store: store)
             } else {
                 ForEach(Array(entries.prefix(4).enumerated()), id: \.element.id) { index, entry in
-                    if index > 0 { Divider() }
+                    if index > 0 && !LiquidGlass.isActive { Divider() }
                     DictionaryEntryCard(entry: entry, context: context, store: store)
                 }
             }
@@ -780,21 +879,34 @@ struct DictionaryLookupSheet: View {
                             }
                         }
                     }
-                    .animation(.easeOut(duration: 0.18), value: selected)
-                    .padding(14).background(Theme.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                    if looking { ProgressView().frame(maxWidth: .infinity) }
+                    .motion(.easeOut(duration: 0.18), value: selected)
+                    .padding(14)
+                    .glassCard(RoundedRectangle(cornerRadius: LiquidGlass.isActive ? 22 : 16, style: .continuous), fallback: Theme.card)
+                    if looking { ProgressView().frame(maxWidth: .infinity).transition(.opacity) }
                     else if selected != nil {
-                        DictionaryResultsView(word: word, entries: entries, context: sentence, store: store)
-                            .padding(16).background(Theme.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                            .id(word)
-                            .transition(.opacity.combined(with: .offset(y: 8)))
+                        // On glass each entry is a card of its own; one card around them would be glass on glass.
+                        if LiquidGlass.isActive {
+                            DictionaryResultsView(word: word, entries: entries, context: sentence, store: store)
+                                .id(word)
+                                .transition(.lift)
+                        } else {
+                            DictionaryResultsView(word: word, entries: entries, context: sentence, store: store)
+                                .padding(16).background(Theme.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                                .id(word)
+                                .transition(.lift)
+                        }
                     }
                 }
-                .animation(.snappy(duration: 0.3), value: word)
+                .motion(Motion.standard, value: word)
+                .motion(Motion.quick, value: looking)
                 .padding(20)
-            }.background(Theme.background)
+                .dictionaryTextSize()
+            }.pageBackground()
                 .navigationTitle("查词").navigationBarTitleDisplayMode(.inline)
-                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
+                .toolbar {
+                    ToolbarItem(placement: .topBarTrailing) { DictionaryTextSizeButton() }
+                    ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } }
+                }
                 .sensoryFeedback(.selection, trigger: selected)
         }
     }
@@ -843,13 +955,19 @@ struct DictionaryWordPage: View {
     var body: some View {
         ScrollView {
             Group {
+                // 2.4: the entry builds up part by part (`reveal`) as the spinner fades.
                 if let entries { DictionaryResultsView(word: word, entries: entries, context: context, ai: ai, store: store) }
-                else { ProgressView().frame(maxWidth: .infinity).padding(.top, 40) }
+                else { ProgressView().frame(maxWidth: .infinity).padding(.top, 40).transition(.opacity) }
             }.frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 20).padding(.top, 8).padding(.bottom, 32)
-        }.background(Theme.canvas).navigationTitle(word).navigationBarTitleDisplayMode(.inline)
+                .motion(Motion.quick, value: entries == nil)
+                .dictionaryTextSize()
+        }.pageBackground(Theme.canvas).navigationTitle(word).navigationBarTitleDisplayMode(.inline)
             // The headword is right below; the bar does not repeat it.
-            .toolbar { ToolbarItem(placement: .principal) { Text("") } }
+            .toolbar {
+                ToolbarItem(placement: .principal) { Text("") }
+                ToolbarItem(placement: .topBarTrailing) { DictionaryTextSizeButton() }
+            }
             .task(id: word) {
                 let found = await dictionary.lookup(word)
                 entries = found
@@ -867,8 +985,12 @@ struct DictionaryEntryPage: View {
         ScrollView {
             DictionaryEntryCard(entry: entry, store: store).frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 20).padding(.top, 8).padding(.bottom, 32)
-        }.background(Theme.canvas).navigationTitle(entry.headword).navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .principal) { Text("") } }
+                .dictionaryTextSize()
+        }.pageBackground(Theme.canvas).navigationTitle(entry.headword).navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .principal) { Text("") }
+                ToolbarItem(placement: .topBarTrailing) { DictionaryTextSizeButton() }
+            }
             .onAppear { dictionary.noteLookup(entry) }
     }
 }

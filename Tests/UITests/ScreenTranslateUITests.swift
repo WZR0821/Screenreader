@@ -398,7 +398,11 @@ final class ScreenTranslateUITests: XCTestCase {
         app.navigationBars.buttons.firstMatch.tap()
         let cancel = app.buttons["取消"]
         if cancel.exists { cancel.tap() }
-        else if app.buttons["取消"].exists { app.buttons["取消"].tap() }
+        else {
+            // iOS 26 puts the search at the bottom and closes it with an × (“关闭”);
+            // 清空 comes back once the search is closed.
+            XCTAssertTrue(app.buttons["关闭"].exists); app.buttons["关闭"].tap()
+        }
         rows.firstMatch.swipeLeft()
         app.buttons["删除"].tap()
         XCTAssertEqual(rows.count, 2)

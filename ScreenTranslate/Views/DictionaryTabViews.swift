@@ -29,7 +29,6 @@ struct DictionaryTabView: View {
     @State private var searching = false
     @State private var route: DictionaryRoute?
     @FocusState private var focused: Bool
-    @ScaledMetric(relativeTo: .title3) private var fieldHeight: CGFloat = 54
 
     private var term: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
 
@@ -37,7 +36,7 @@ struct DictionaryTabView: View {
         NavigationStack {
             List {
                 Section {
-                    field
+                    DictionarySearchField(query: $query, focused: $focused, submit: submit)
                         .listRowInsets(EdgeInsets())
                         .listRowBackground(Color.clear)
                     if dictionary.store.languages.isEmpty {
@@ -50,13 +49,15 @@ struct DictionaryTabView: View {
             }
             .listStyle(.insetGrouped)
             .scrollContentBackground(.hidden)
-            .background(Theme.background)
+            .dictionaryTextSize()
+            .pageBackground()
             .scrollDismissesKeyboard(.interactively)
-            .animation(.snappy(duration: 0.28), value: results)
-            .animation(.snappy(duration: 0.28), value: dictionary.history)
+            .motion(.snappy(duration: 0.28), value: results)
+            .motion(.snappy(duration: 0.28), value: dictionary.history)
             .navigationTitle("词典")
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    DictionaryTextSizeButton()
                     NavigationLink { WordbookView() } label: { Image(systemName: "star") }
                         .tint(theme.accent)
                         .accessibilityLabel("生词本").accessibilityIdentifier("openWordbook")
@@ -75,27 +76,6 @@ struct DictionaryTabView: View {
                 results = found; searching = false
             }
         }
-    }
-
-    private var field: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "magnifyingglass").font(.title3.weight(.medium)).foregroundStyle(.secondary).accessibilityHidden(true)
-            TextField("输入英语、日语或中文", text: $query)
-                .font(.title3).focused($focused).submitLabel(.search).tint(theme.accent)
-                .autocorrectionDisabled().textInputAutocapitalization(.never)
-                .onSubmit(submit)
-                .accessibilityIdentifier("dictionarySearchField")
-            if !query.isEmpty {
-                Button { query = "" } label: {
-                    Image(systemName: "xmark.circle.fill").font(.body).frame(width: 44, height: 44).contentShape(Rectangle())
-                }.buttonStyle(.plain).foregroundStyle(.tertiary).padding(.trailing, -10).accessibilityLabel("清除输入")
-                    .transition(.opacity.combined(with: .scale(scale: 0.6)))
-            }
-        }
-        .animation(.snappy(duration: 0.2), value: query.isEmpty)
-        .padding(.horizontal, 16).frame(minHeight: fieldHeight)
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .contentShape(Rectangle()).onTapGesture { focused = true }
     }
 
     /// Return: the word's own page; with nothing in the dictionary, AI 查词.
@@ -119,8 +99,8 @@ struct DictionaryTabView: View {
                         Label("AI 查词", systemImage: "sparkles").font(.headline).foregroundStyle(theme.onAccent)
                             .frame(maxWidth: .infinity)
                     }
-                    .buttonStyle(.borderedProminent).controlSize(.large).tint(theme.accent)
-                    .buttonBorderShape(.roundedRectangle(radius: 14))
+                    .glassButton(prominent: true) { $0.buttonStyle(.borderedProminent).buttonBorderShape(.roundedRectangle(radius: 14)) }
+                    .controlSize(.large).tint(theme.accent)
                     .accessibilityIdentifier("dictionaryAISearch")
                 }
                 .listRowBackground(Color.clear)
@@ -149,6 +129,7 @@ struct DictionaryTabView: View {
                     Label("没有想找的？用 AI 查“\(term)”", systemImage: "sparkles").foregroundStyle(theme.accent)
                         .lineLimit(1)
                 }
+                .glassListRow()
                 .accessibilityIdentifier("dictionaryAISearch")
             }
         }
@@ -159,6 +140,7 @@ struct DictionaryTabView: View {
             DictionaryRow(headword: entry.headword, reading: entry.reading, meaning: entry.summary,
                           language: entry.language, viaAI: false, term: term, highlight: highlight)
         }
+        .glassListRow()
         .accessibilityIdentifier("dictionaryResult-" + entry.id)
     }
 
@@ -177,6 +159,7 @@ struct DictionaryTabView: View {
                         Button(role: .destructive) { dictionary.removeHistory(item.id) } label: { Label("删除", systemImage: "trash") }
                     }
                     .contextMenu { Button("从最近查过中删除", systemImage: "trash", role: .destructive) { dictionary.removeHistory(item.id) } }
+                    .glassListRow()
                     .accessibilityIdentifier("dictionaryHistory-" + item.headword)
                 }
             } header: {
@@ -186,6 +169,48 @@ struct DictionaryTabView: View {
                     Button("清除") { dictionary.clearHistory() }.font(.footnote).tint(theme.accent).textCase(nil)
                         .accessibilityIdentifier("clearDictionaryHistory")
                 }
+            }
+        }
+    }
+}
+
+/// The 词典 page's search field: a glass capsule from iOS 26 that answers a
+/// touch, a filled rounded box before. A view of its own, so that its height
+/// follows the dictionary's text size.
+private struct DictionarySearchField: View {
+    @Environment(\.appTheme) private var theme
+    @Binding var query: String
+    var focused: FocusState<Bool>.Binding
+    let submit: () -> Void
+    @ScaledMetric(relativeTo: .title3) private var fieldHeight: CGFloat = 54
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "magnifyingglass").font(.title3.weight(.medium)).foregroundStyle(.secondary).accessibilityHidden(true)
+            TextField("输入英语、日语或中文", text: $query)
+                .font(.title3).focused(focused).submitLabel(.search).tint(theme.accent)
+                .autocorrectionDisabled().textInputAutocapitalization(.never)
+                .onSubmit(submit)
+                .accessibilityIdentifier("dictionarySearchField")
+            if !query.isEmpty {
+                Button { query = "" } label: {
+                    Image(systemName: "xmark.circle.fill").font(.body).frame(width: 44, height: 44).contentShape(Rectangle())
+                }.buttonStyle(.plain).foregroundStyle(.tertiary).padding(.trailing, -10).accessibilityLabel("清除输入")
+                    .transition(.lift(y: 0, scale: 0.6))
+            }
+        }
+        .motion(Motion.quick, value: query.isEmpty)
+        .padding(.horizontal, LiquidGlass.isActive ? 20 : 16).frame(minHeight: fieldHeight)
+        .modifier(Surface())
+        .contentShape(Rectangle()).onTapGesture { focused.wrappedValue = true }
+    }
+
+    private struct Surface: ViewModifier {
+        func body(content: Content) -> some View {
+            if LiquidGlass.isActive {
+                content.glassCard(Capsule(), fallback: Theme.card, interactive: true)
+            } else {
+                content.background(Theme.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             }
         }
     }
@@ -286,6 +311,7 @@ struct WordbookView: View {
                         Label("复习 \(dictionary.wordbook.count) 个词", systemImage: "rectangle.on.rectangle.angled")
                             .foregroundStyle(theme.accent)
                     }
+                    .glassListRow()
                     .accessibilityIdentifier("wordbookReview")
                 } footer: {
                     Text("一张卡一个词，点按翻面看读音和释义。")
@@ -297,6 +323,7 @@ struct WordbookView: View {
                         NavigationLink { DictionaryWordPage(word: word.headword, context: word.sentence, ai: word.id.hasPrefix("ai:") ? .always : .never) } label: {
                             row(word)
                         }
+                        .glassListRow()
                     }.onDelete { offsets in dictionary.remove(offsets.map { day.words[$0].id }) }
                 } header: { Text("\(day.title) · \(day.words.count) 个") }
             }
@@ -306,9 +333,11 @@ struct WordbookView: View {
                 ContentUnavailableView("生词本是空的", systemImage: "star", description: Text("在词典卡上点星标，就会收进这里。"))
             }
         }
-        .animation(.snappy(duration: 0.28), value: dictionary.wordbook)
-        .settingsList().navigationTitle("生词本").navigationBarTitleDisplayMode(.inline)
+        .motion(.snappy(duration: 0.28), value: dictionary.wordbook)
+        .dictionaryTextSize()
+        .settingsList(backdrop: true).navigationTitle("生词本").navigationBarTitleDisplayMode(.inline)
         .toolbar {
+            ToolbarItem(placement: .topBarTrailing) { DictionaryTextSizeButton() }
             if !dictionary.wordbook.isEmpty {
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
@@ -356,8 +385,11 @@ struct FlashcardReviewView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var pile: [WordbookEntry]
     @State private var flipped = false
+    @State private var leaving = false
     @State private var remembered = 0
     @State private var round = 0
+    /// Where the card on top leaves to: 记住了 sends it right, 还不熟 left.
+    @State private var exit: HorizontalEdge = .leading
     @State private var entries: [String: DictionaryEntry] = [:]
     private let total: Int
 
@@ -373,22 +405,25 @@ struct FlashcardReviewView: View {
                     VStack(spacing: 6) {
                         ProgressView(value: Double(remembered), total: Double(max(total, 1))).tint(theme.accent)
                         Text("记住 \(remembered) / \(total)").font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
+                            .contentTransition(.numericText(value: Double(remembered)))
                     }
+                    // 2.4: the card flies off to the side it was sorted to, and the next one rises in.
                     card(word)
                         .id("\(word.id)-\(round)")
-                        .transition(reduceMotion ? .opacity : .asymmetric(
-                            insertion: .move(edge: .trailing).combined(with: .opacity),
-                            removal: .move(edge: .leading).combined(with: .opacity)))
+                        .transition(AsymmetricTransition(insertion: LiftTransition(y: 18, scale: 0.94),
+                                                         removal: FlyAwayTransition(edge: exit)))
                     HStack(spacing: 12) {
                         Button { next(remember: false) } label: { Text("还不熟").frame(maxWidth: .infinity) }
-                            .buttonStyle(.bordered).controlSize(.large).tint(theme.accent)
+                            .glassButton { $0.buttonStyle(.bordered) }
+                            .controlSize(.large).tint(theme.accent)
                             .accessibilityIdentifier("reviewAgain")
                         Button { next(remember: true) } label: {
                             Text("记住了").fontWeight(.semibold).foregroundStyle(theme.onAccent).frame(maxWidth: .infinity)
                         }
-                            .buttonStyle(.borderedProminent).controlSize(.large).tint(theme.accent)
+                            .glassButton(prominent: true) { $0.buttonStyle(.borderedProminent) }
+                            .controlSize(.large).tint(theme.accent)
                             .accessibilityIdentifier("reviewRemembered")
-                    }
+                    }.glassGroup(spacing: 12)
                 } else {
                     Spacer()
                     ContentUnavailableView {
@@ -397,14 +432,16 @@ struct FlashcardReviewView: View {
                         Text("这一轮 \(total) 个词都记住了。")
                     } actions: {
                         Button { dismiss() } label: { Text("完成").foregroundStyle(theme.onAccent) }
-                            .buttonStyle(.borderedProminent).tint(theme.accent)
+                            .glassButton(prominent: true) { $0.buttonStyle(.borderedProminent) }.tint(theme.accent)
                     }
+                    .transition(.lift(y: 12, scale: 0.96))
                     Spacer()
                 }
             }
             .padding(20)
+            .dictionaryTextSize()
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(Theme.background)
+            .pageBackground()
             .navigationTitle("复习生词").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } } }
             .sensoryFeedback(.selection, trigger: flipped)
@@ -417,9 +454,37 @@ struct FlashcardReviewView: View {
         }
     }
 
-    private func card(_ word: WordbookEntry) -> some View {
+    @ViewBuilder private func card(_ word: WordbookEntry) -> some View {
+        if LiquidGlass.isActive {
+            // One glass card that turns over, the two sides drawn on it: two
+            // cards of glass, one on the other, would show through each other.
+            sides(word, surface: false)
+                .glassCard(RoundedRectangle(cornerRadius: 30, style: .continuous), fallback: Theme.card)
+                .rotation3DEffect(.degrees(turn), axis: (x: 0, y: 1, z: 0), perspective: 0.4)
+                .motion(.spring(duration: 0.45, bounce: 0.15), value: flipped)
+                .modifier(CardTapping(flipped: $flipped))
+        } else {
+            sides(word, surface: true)
+                .rotation3DEffect(.degrees(flipped && !reduceMotion ? 180 : 0), axis: (x: 0, y: 1, z: 0), perspective: 0.4)
+                .animation(reduceMotion ? .easeInOut(duration: 0.2) : .spring(duration: 0.45, bounce: 0.15), value: flipped)
+                .modifier(CardTapping(flipped: $flipped))
+        }
+    }
+
+    /// How far the glass card has turned. DEBUG builds read
+    /// `--fixture-flip-angle=<degrees>` to hold it part way, for a screenshot.
+    private var turn: Double {
+        #if DEBUG
+        let prefix = "--fixture-flip-angle="
+        if let argument = ProcessInfo.processInfo.arguments.first(where: { $0.hasPrefix(prefix) }),
+           let angle = Double(argument.dropFirst(prefix.count)) { return angle }
+        #endif
+        return flipped && !reduceMotion ? 180 : 0
+    }
+
+    private func sides(_ word: WordbookEntry, surface: Bool) -> some View {
         ZStack {
-            face {
+            face(surface: surface) {
                 VStack(spacing: 14) {
                     Text(word.headword).font(.largeTitle.bold()).multilineTextAlignment(.center)
                         .minimumScaleFactor(0.5)
@@ -427,7 +492,7 @@ struct FlashcardReviewView: View {
                 }
             }
             .opacity(flipped ? 0 : 1)
-            face {
+            face(surface: surface) {
                 VStack(alignment: .leading, spacing: 12) {
                     HStack(alignment: .firstTextBaseline, spacing: 10) {
                         Text(word.headword).font(.title.bold())
@@ -447,14 +512,19 @@ struct FlashcardReviewView: View {
             .opacity(flipped ? 1 : 0)
             .rotation3DEffect(.degrees(reduceMotion ? 0 : 180), axis: (x: 0, y: 1, z: 0))
         }
-        .rotation3DEffect(.degrees(flipped && !reduceMotion ? 180 : 0), axis: (x: 0, y: 1, z: 0), perspective: 0.4)
-        .animation(reduceMotion ? .easeInOut(duration: 0.2) : .spring(duration: 0.45, bounce: 0.15), value: flipped)
-        .contentShape(Rectangle())
-        .onTapGesture { flipped.toggle() }
-        .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(.isButton)
-        .accessibilityHint(flipped ? "" : "点按显示读音和释义")
-        .accessibilityIdentifier("reviewCard")
+    }
+
+    private struct CardTapping: ViewModifier {
+        @Binding var flipped: Bool
+        func body(content: Content) -> some View {
+            content
+                .contentShape(Rectangle())
+                .onTapGesture { flipped.toggle() }
+                .accessibilityElement(children: .combine)
+                .accessibilityAddTraits(.isButton)
+                .accessibilityHint(flipped ? "" : "点按显示读音和释义")
+                .accessibilityIdentifier("reviewCard")
+        }
     }
 
     /// The senses by part of speech, as on the entry page; the word book's
@@ -496,22 +566,60 @@ struct FlashcardReviewView: View {
         }
     }
 
-    private func face<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+    private func face<Content: View>(surface: Bool, @ViewBuilder _ content: () -> Content) -> some View {
         content()
             .padding(24)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             // The shadow on the card's shape only: on the whole face it haloed every line of text.
-            .background(RoundedRectangle(cornerRadius: 24, style: .continuous).fill(Theme.card)
-                .shadow(color: .black.opacity(0.06), radius: 12, y: 4))
+            .background {
+                if surface {
+                    RoundedRectangle(cornerRadius: 24, style: .continuous).fill(Theme.card)
+                        .shadow(color: .black.opacity(0.06), radius: 12, y: 4)
+                }
+            }
     }
 
     private func next(remember: Bool) {
-        guard let first = pile.first else { return }
-        withAnimation(reduceMotion ? .easeInOut(duration: 0.2) : .snappy(duration: 0.35)) {
-            flipped = false
-            pile.removeFirst()
-            if remember { remembered += 1 } else { pile.append(first) }
-            round += 1
+        // A second tap before the card has gone (both buttons at once) is
+        // ignored: it would move the same card twice.
+        guard !pile.isEmpty, !leaving else { return }
+        leaving = true
+        // The side the card leaves to is set first: a card that goes takes
+        // its way out from how it was last drawn.
+        exit = remember ? .trailing : .leading
+        DispatchQueue.main.async {
+            leaving = false
+            guard let first = pile.first else { return }
+            withAnimation(reduceMotion ? Motion.fade : .snappy(duration: 0.38)) {
+                flipped = false
+                pile.removeFirst()
+                if remember { remembered += 1 } else { pile.append(first) }
+                round += 1
+            }
+        }
+    }
+}
+
+/// A review card leaving: off to one side, turning a little as it goes.
+/// With 减弱动态效果 it only fades.
+private struct FlyAwayTransition: Transition {
+    var edge: HorizontalEdge
+
+    func body(content: Content, phase: TransitionPhase) -> some View {
+        content.modifier(FlyAway(active: !phase.isIdentity, sign: edge == .trailing ? 1 : -1))
+    }
+
+    private struct FlyAway: ViewModifier {
+        @Environment(\.accessibilityReduceMotion) private var reduceMotion
+        var active: Bool
+        var sign: Double
+
+        func body(content: Content) -> some View {
+            let moves = active && !reduceMotion
+            content
+                .rotationEffect(.degrees(moves ? 9 * sign : 0), anchor: .bottom)
+                .offset(x: moves ? 460 * sign : 0, y: moves ? -20 : 0)
+                .opacity(active ? 0 : 1)
         }
     }
 }

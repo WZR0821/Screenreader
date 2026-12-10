@@ -51,7 +51,7 @@ struct LanguagePriorityView: View {
         // The order is always editable, like the language list in iPhone Settings.
         .environment(\.editMode, .constant(.active))
         .settingsList().navigationTitle("语言优先级").navigationBarTitleDisplayMode(.inline)
-        .animation(.default, value: store.settings.smartTarget)
+        .motion(Motion.standard, value: store.settings.smartTarget)
     }
 
     private func change(_ edit: (inout AppSettings) -> Void) {

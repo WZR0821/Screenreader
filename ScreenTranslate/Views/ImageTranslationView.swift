@@ -81,7 +81,7 @@ struct ImageTranslationView: View {
                         .navigationTitle("原图直译").navigationBarTitleDisplayMode(.inline)
                         .safeAreaInset(edge: .bottom) {
                             Text("双指缩放，双击还原 · 点按译文核对")
-                                .font(.caption).foregroundStyle(.secondary).padding(12).frame(maxWidth: .infinity).background(.bar)
+                                .font(.caption).foregroundStyle(.secondary).padding(12).frame(maxWidth: .infinity).floatingBar()
                         }
                         .toolbar {
                             ToolbarItem(placement: .topBarLeading) {

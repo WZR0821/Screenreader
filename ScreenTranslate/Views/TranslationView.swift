@@ -75,7 +75,7 @@ struct TranslationView: View {
     private var page: some View {
         ScrollViewReader { dashboard in
             OneScreenPage(identifier: "translationScroll") { size in dashboardContent(size) }
-                .scrollDismissesKeyboard(.interactively).background(Theme.background)
+                .scrollDismissesKeyboard(.interactively).pageBackground()
                 .onChange(of: model.error) { _, error in
                     if error != nil { DispatchQueue.main.async { dashboard.scrollTo("translation-error", anchor: .center) } }
                 }
@@ -215,18 +215,24 @@ struct TranslationView: View {
                     ErrorBanner(message: error)
                     if let language = model.enableSuggestion { enableButton(language) { model.translate() } }
                 }.id("translation-error").padding(.top, 12)
+                    .transition(.lift(y: -6))
             }
             if module == .ai, model.imageData != nil, !model.busy {
                 // 看图讲解: the model looks at the picture itself. Always there
                 // for a picture, and suggested when the text was hard to read.
                 Button { lookAtPicture() } label: {
                     Label(canAskToLook ? "文字不清晰？让 AI 看图" : "让 AI 看图讲解", systemImage: "eye")
-                }.font(.subheadline).frame(minHeight: 40).padding(.top, 2)
+                }.glassButton { $0 }
+                    .font(.subheadline).frame(minHeight: 40).padding(.top, LiquidGlass.isActive ? 8 : 2)
+                    .transition(.lift)
                     .accessibilityHint("会把压缩后的图片发给 AI 模型").accessibilityIdentifier("retryVisualMode")
             }
             recentHeader.padding(.top, 6)
             if recentResults(recentCount).isEmpty { recentEmpty } else { recentList(recentCount) }
         }.padding(.horizontal, 20).padding(.top, 4).padding(.bottom, 10)
+            .motion(Motion.standard, value: model.error)
+            .motion(Motion.standard, value: model.busy)
+            .motion(Motion.standard, value: model.imageData != nil)
     }
 
     private var moduleControls: some View {
@@ -244,7 +250,7 @@ struct TranslationView: View {
                     .accessibilityLabel("操作按钮也会用这个模式").accessibilityIdentifier("moduleFollowsActionButton")
             }.font(.caption).foregroundStyle(.secondary).padding(.horizontal, 4)
                 .lineLimit(1).minimumScaleFactor(0.8).accessibilityElement(children: .combine).accessibilityIdentifier("moduleDetail")
-                .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: module)
+                .animation(reduceMotion ? Motion.fade : .smooth(duration: 0.25), value: module)
         }.disabled(model.busy)
             .sensoryFeedback(.selection, trigger: module)
     }
@@ -260,11 +266,14 @@ struct TranslationView: View {
                 case .ai: aiBody
                 case .image: imageBody
                 }
-            }.id(module).transition(reduceMotion ? .identity : .opacity.combined(with: .scale(scale: 0.985, anchor: .top)))
+            }.id(module).transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.985, anchor: .top)))
         }
-        .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: module)
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).strokeBorder(.primary.opacity(0.04)))
+        .animation(reduceMotion ? Motion.fade : .smooth(duration: 0.3), value: module)
+        .motion(Motion.standard, value: wordEntry?.id)
+        .glassCard(RoundedRectangle(cornerRadius: LiquidGlass.cardRadius, style: .continuous)) {
+            $0.background(Theme.card, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).strokeBorder(.primary.opacity(0.04)))
+        }
         .accessibilityElement(children: .contain).accessibilityIdentifier("translationInputPanel")
     }
 
@@ -281,13 +290,15 @@ struct TranslationView: View {
             quickOutput
                 .frame(minHeight: 64, idealHeight: 110, maxHeight: .infinity)
                 .padding(.horizontal, 20).padding(.vertical, 8)
-            if let wordEntry, module == .quick { wordRow(wordEntry).padding(.horizontal, 16) }
+            if let wordEntry, module == .quick { wordRow(wordEntry).padding(.horizontal, 16).transition(.lift(y: 4)) }
             HStack(spacing: 4) {
                 compactImports
                 Spacer(minLength: 4)
                 Button {
                     UIPasteboard.general.string = quick.output; quickCopied += 1; quick.recordIfNeeded()
-                } label: { Image(systemName: "doc.on.doc").frame(width: 40, height: 40) }
+                } label: {
+                    Image(systemName: "doc.on.doc").symbolEffect(.bounce, value: quickCopied).frame(width: 40, height: 40)
+                }
                     .disabled(quick.output.isEmpty).accessibilityLabel("复制译文").accessibilityIdentifier("quickCopy")
                     .sensoryFeedback(.success, trigger: quickCopied)
                 if model.imageData != nil {
@@ -299,7 +310,7 @@ struct TranslationView: View {
                         .padding(.horizontal, 10).frame(minHeight: 34)
                         .background(theme.accent.opacity(0.12), in: Capsule())
                 }.disabled(!hasInput).accessibilityIdentifier("quickToAI")
-            }.buttonStyle(.plain).foregroundStyle(theme.accent)
+            }.buttonStyle(PressableStyle()).foregroundStyle(theme.accent)
                 .padding(.horizontal, 12).padding(.bottom, 8)
         }
     }
@@ -309,14 +320,18 @@ struct TranslationView: View {
             switch quick.status {
             case .idle:
                 Text(model.busy ? model.phase.title : "译文直接出现在这里").font(.body).foregroundStyle(.tertiary)
+                    .contentTransition(.opacity)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    .transition(.opacity)
             case .translating where quick.output.isEmpty:
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    .transition(.opacity)
             case .needsDownload(let pair):
                 VStack(alignment: .leading, spacing: 8) {
                     Text("系统翻译需要先下载“\(pair)”的语言包，之后可离线使用。").font(.subheadline).foregroundStyle(.secondary)
                     Button("下载语言包") { quick.download() }.buttonStyle(.bordered).accessibilityIdentifier("quickDownload")
                 }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    .transition(.lift(y: 4))
             case .notice(let message):
                 VStack(alignment: .leading, spacing: 8) {
                     Text(message).font(.subheadline).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
@@ -325,6 +340,7 @@ struct TranslationView: View {
                         enableButton(language) { quick.reset() }
                     }
                 }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    .transition(.lift(y: 4))
             default:
                 ScrollView {
                     Text(quick.output).font(.system(size: inputFontSize)).lineSpacing(5)
@@ -333,12 +349,14 @@ struct TranslationView: View {
                         .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: quick.output)
                         .accessibilityIdentifier("quickOutput")
                 }
+                .transition(.opacity)
             }
             if let note = quick.result?.targetNote, quick.status == .done {
                 Label(note, systemImage: "arrow.triangle.branch").font(.caption2).foregroundStyle(.secondary).lineLimit(2)
             }
             if let warning = model.ocrWarning { Text(warning).font(.caption).foregroundStyle(.orange).lineLimit(2) }
         }
+        .motion(Motion.quick, value: QuickStage(quick.status, outputEmpty: quick.output.isEmpty))
     }
 
     // MARK: AI
@@ -361,21 +379,27 @@ struct TranslationView: View {
                     }.font(.subheadline).frame(minHeight: 40).disabled(model.busy).accessibilityIdentifier("recognizeOnly")
                 }
             }
-            if let wordEntry, module == .ai { wordRow(wordEntry) }
+            if let wordEntry, module == .ai { wordRow(wordEntry).transition(.lift(y: 4)) }
             if model.busy {
-                TranslationProgressContent(model: model)
-                if model.isTranslating {
-                    Button("查看进度") { editing = false; showTranslationReader = true }
-                        .frame(maxWidth: .infinity, minHeight: 40).accessibilityIdentifier("resumeTranslation")
+                // 2.4: the button row gives way to 翻译中 in its place, and back.
+                VStack(spacing: 6) {
+                    TranslationProgressContent(model: model)
+                    if model.isTranslating {
+                        Button("查看进度") { editing = false; showTranslationReader = true }
+                            .frame(maxWidth: .infinity, minHeight: 40).accessibilityIdentifier("resumeTranslation")
+                    }
                 }
+                .transition(.lift(y: 6, scale: 0.97))
             } else {
                 HStack(spacing: 4) {
                     compactImports
                     Spacer(minLength: 8)
                     translateButton
                 }
+                .transition(.lift(y: -6, scale: 0.97))
             }
         }.padding(.horizontal, 20).padding(.top, 8).padding(.bottom, 12)
+            .motion(Motion.standard, value: model.busy)
     }
 
     private var translateButton: some View {
@@ -389,8 +413,38 @@ struct TranslationView: View {
             }.font(.subheadline.weight(.semibold))
                 .foregroundStyle(hasInput ? theme.onAccent : Color.secondary)
                 .padding(.horizontal, 6).frame(minHeight: 22)
-        }.buttonStyle(.borderedProminent).controlSize(.large).buttonBorderShape(.capsule).tint(theme.accent)
+        }.modifier(TranslateButtonLook(enabled: hasInput, accent: theme.accent))
+            .controlSize(.large).buttonBorderShape(.capsule)
             .disabled(!hasInput).accessibilityIdentifier("translateButton")
+    }
+
+    /// iOS 26 draws a disabled prominent button as a plain white (dark: black)
+    /// capsule, which reads as a hole in the glass card. While there is nothing
+    /// to translate it takes the grey bordered look instead, the same size.
+    private struct TranslateButtonLook: ViewModifier {
+        let enabled: Bool
+        let accent: Color
+
+        func body(content: Content) -> some View {
+            if LiquidGlass.isActive && !enabled {
+                // The system's disabled button is near black in dark mode, a hole
+                // in the glass card: draw the capsule with the fill of the swap button.
+                content.buttonStyle(QuietCapsule())
+            } else {
+                content.buttonStyle(.borderedProminent).tint(accent)
+            }
+        }
+    }
+
+    /// The size of a large bordered capsule (52 pt high with the default text
+    /// size), on the fill the card's other plain buttons use.
+    private struct QuietCapsule: ButtonStyle {
+        func makeBody(configuration: Configuration) -> some View {
+            configuration.label
+                .padding(.horizontal, 21).padding(.vertical, 15)
+                .background(Color(uiColor: .tertiarySystemFill), in: Capsule())
+                .contentShape(Capsule())
+        }
     }
 
     private var canAskToLook: Bool {
@@ -415,7 +469,7 @@ struct TranslationView: View {
                 ClipboardPasteButton(imagesOnly: true, compact: false, tint: UIColor(theme.accent)) { providers in
                     model.paste(providers, imagesOnly: true)
                 }.frame(maxWidth: .infinity, minHeight: 56)
-            }.buttonStyle(.plain).padding(.horizontal, 16)
+            }.buttonStyle(PressableStyle()).padding(.horizontal, 16)
             if let data = model.imageData {
                 Button { openImagePage(data) } label: { Label("在原图上翻译当前图片", systemImage: "arrow.right.circle") }
                     .font(.subheadline).accessibilityIdentifier("openCurrentImage")
@@ -433,7 +487,9 @@ struct TranslationView: View {
             Image(systemName: image).font(.system(size: 22))
             Text(title).font(.subheadline.weight(.medium))
         }.foregroundStyle(theme.accent).frame(maxWidth: .infinity, minHeight: 56)
-            .background(Theme.background, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            // In the glass card: a fill, not a second piece of glass.
+            .background(LiquidGlass.isActive ? Color(uiColor: .tertiarySystemFill) : Theme.background,
+                        in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             .contentShape(Rectangle())
     }
 
@@ -494,7 +550,7 @@ struct TranslationView: View {
             ClipboardPasteButton(imagesOnly: false, compact: true, tint: UIColor(theme.accent)) { providers in
                 editing = false; model.paste(providers)
             }.frame(width: 44, height: 40)
-        }.font(.system(size: 17)).buttonStyle(.plain).foregroundStyle(theme.accent).disabled(model.busy)
+        }.font(.system(size: 17)).buttonStyle(PressableStyle(scale: 0.92)).foregroundStyle(theme.accent).disabled(model.busy)
     }
 
     private func wordRow(_ entry: DictionaryEntry) -> some View {
@@ -507,8 +563,9 @@ struct TranslationView: View {
                 Spacer(minLength: 0)
                 Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.tertiary)
             }.padding(.horizontal, 10).frame(minHeight: 36)
-                .background(Theme.background, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        }.buttonStyle(.plain).accessibilityIdentifier("singleWordEntry")
+                .background(LiquidGlass.isActive ? Color(uiColor: .tertiarySystemFill) : Theme.background,
+                            in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        }.buttonStyle(PressableStyle(scale: 0.98)).accessibilityIdentifier("singleWordEntry")
     }
 
     private func enableButton(_ language: TargetLanguage, then: @escaping () -> Void) -> some View {
@@ -536,7 +593,7 @@ struct TranslationView: View {
         Text(store.settings.saveRecentResult ? "还没有翻译记录" : "翻译记录已关闭，可在设置的“缓存与记录”中开启。")
             .font(.footnote).foregroundStyle(.secondary)
             .frame(maxWidth: .infinity, minHeight: 44)
-            .background(Theme.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .glassCard(RoundedRectangle(cornerRadius: LiquidGlass.isActive ? 22 : 16, style: .continuous), fallback: Theme.card)
             .accessibilityIdentifier("recentTranslationsEmpty")
     }
 
@@ -559,7 +616,7 @@ struct TranslationView: View {
                     .accessibilityLabel(result.translated + "，" + result.displayMode)
                     .accessibilityIdentifier("dashboardResult-" + result.id.uuidString)
             }
-        }.background(Theme.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        }.glassCard(RoundedRectangle(cornerRadius: LiquidGlass.isActive ? 22 : 16, style: .continuous), fallback: Theme.card)
     }
 
     // MARK: Languages
@@ -599,8 +656,8 @@ struct TranslationView: View {
                     .font(.system(size: 16, weight: .medium))
                     .rotationEffect(.degrees(reduceMotion ? 0 : swapAngle))
                     .frame(width: 44, height: 44).contentShape(Rectangle())
-                    .background(Theme.background, in: Circle())
-            }.buttonStyle(.plain).foregroundStyle(.secondary)
+                    .background(LiquidGlass.isActive ? Color(uiColor: .tertiarySystemFill) : Theme.background, in: Circle())
+            }.buttonStyle(PressableStyle(scale: 0.92)).foregroundStyle(.secondary)
                 .accessibilityLabel("交换语言").accessibilityIdentifier("swapLanguagesButton")
                 .accessibilityHint(store.settings.source == .automatic ? "请先选择原文语言" : "交换原文和目标语言")
                 .disabled(store.settings.source == .automatic)
@@ -726,6 +783,25 @@ struct TranslationView: View {
     }
 }
 
+/// The 快速 output's state, for its motion: only a change of kind moves.
+private struct QuickStage: Equatable {
+    var kind: Int
+    init(_ status: QuickTranslator.Status, outputEmpty: Bool) {
+        switch status {
+        case .idle: kind = 0
+        case .translating where outputEmpty: kind = 1
+        case .needsDownload: kind = 2
+        case .notice: kind = 3
+        default: kind = 4
+        }
+    }
+}
+
+/// What the translation page shows, for its motion.
+private struct ReaderStage: Equatable {
+    var busy: Bool, streaming: Bool, error: String?, result: UUID?
+}
+
 /// What 快速 translates; a change starts a new translation after a pause.
 private struct QuickInput: Equatable {
     var text: String
@@ -773,6 +849,9 @@ private struct ClipboardPasteButton: UIViewRepresentable {
 }
 
 private final class PasteReceiverView: UIView {
+    /// The system draws a clear background as a grey square, so on a glass
+    /// card the compact control keeps the card colour it has before iOS 26.
+    static let glassCompactBackground = UIColor.secondarySystemGroupedBackground
     var receive: (([NSItemProvider]) -> Void)?
     private(set) var control: UIPasteControl?
     private var imagesOnly: Bool?
@@ -793,7 +872,9 @@ private final class PasteReceiverView: UIView {
         configuration.cornerStyle = compact ? .medium : .capsule
         // The system draws a clear background as a dark square; the card's own
         // colour makes the compact button sit like the icons beside it.
-        configuration.baseBackgroundColor = compact ? .secondarySystemGroupedBackground : .systemGroupedBackground
+        configuration.baseBackgroundColor = compact
+            ? (LiquidGlass.isActive ? PasteReceiverView.glassCompactBackground : .secondarySystemGroupedBackground)
+            : (LiquidGlass.isActive ? .tertiarySystemFill : .systemGroupedBackground)
         configuration.baseForegroundColor = tint
         let control = UIPasteControl(configuration: configuration)
         control.target = self
@@ -824,8 +905,8 @@ private struct StreamingTranslationCard: View {
                 .accessibilityIdentifier("streamingTranslation")
         }
         .padding(16)
-        .background(Theme.background, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .aiWorkingGlow(true, cornerRadius: 18)
+        .glassCard(RoundedRectangle(cornerRadius: LiquidGlass.isActive ? 22 : 18, style: .continuous), fallback: Theme.background)
+        .aiWorkingGlow(true, cornerRadius: LiquidGlass.isActive ? 22 : 18)
     }
 }
 
@@ -843,11 +924,15 @@ private struct LiveTranslationReader: View {
                 VStack(alignment: .leading, spacing: 18) {
                     if model.busy {
                         TranslationProgressContent(model: model)
-                            .padding(16).background(Theme.background, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                            .padding(16)
+                            .glassCard(RoundedRectangle(cornerRadius: LiquidGlass.isActive ? 22 : 18, style: .continuous), fallback: Theme.background)
+                            .transition(.lift(y: -6, scale: 0.98))
                         if !model.streamingText.isEmpty {
                             StreamingTranslationCard(text: model.streamingText)
+                                .transition(.lift)
                         } else if model.result != nil {
                             Text("下方保留上次译文，完成后更新。").font(.caption).foregroundStyle(.secondary)
+                                .transition(.opacity)
                         }
                     }
                     if let error = model.error {
@@ -860,11 +945,13 @@ private struct LiveTranslationReader: View {
                                 if let language = model.enableSuggestion { enableButton(language) }
                                 retryButton
                             }.padding(.top, 24)
+                                .transition(.lift)
                         } else {
                             VStack(alignment: .leading, spacing: 12) {
                                 ErrorBanner(message: error)
                                 retryButton
                             }
+                            .transition(.lift)
                         }
                     }
                     if let result = model.result, !(model.busy && !model.streamingText.isEmpty) {
@@ -873,14 +960,18 @@ private struct LiveTranslationReader: View {
                             onRetranslate: { model.translate(forceRefresh: true) }, onReview: review,
                             sourceImageData: model.imageData)
                             .id("reader-start")
+                            .transition(.lift(y: 12))
                     }
                     if model.imageData != nil, !model.busy, model.result?.mode != .visual,
                        model.result?.uncertainOCR == true || model.ocrWarning != nil || model.error == TranslationError.noText.localizedDescription {
                         Button(action: retryVisual) { Label("让 AI 看图", systemImage: "eye") }
-                            .frame(minHeight: 44).accessibilityIdentifier("retryVisualMode")
+                            .glassButton { $0 }
+                            .frame(minHeight: 44).transition(.lift).accessibilityIdentifier("retryVisualMode")
                     }
                 }.padding(.horizontal, 20).padding(.vertical, 16)
-            }.accessibilityIdentifier("translationReaderScroll").background(Theme.canvas)
+                    .motion(Motion.standard, value: ReaderStage(busy: model.busy, streaming: !model.streamingText.isEmpty,
+                                                                error: model.error, result: model.result?.id))
+            }.accessibilityIdentifier("translationReaderScroll").pageBackground(Theme.canvas)
                 .sensoryFeedback(.success, trigger: model.result?.id) { _, id in id != nil }
                 .onChange(of: model.result?.id) { _, id in
                     if id != nil { DispatchQueue.main.async { proxy.scrollTo("reader-start", anchor: .top) } }

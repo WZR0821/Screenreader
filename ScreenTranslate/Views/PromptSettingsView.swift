@@ -62,14 +62,17 @@ struct PromptSettingsView: View {
         .settingsList()
         .navigationTitle("模式提示词").navigationBarTitleDisplayMode(.inline)
         .safeAreaInset(edge: .top) {
-            VStack {
-                if let error { ErrorBanner(message: error) }
-                if let notice {
-                    Label(notice, systemImage: "checkmark.circle.fill").font(.subheadline)
-                        .foregroundStyle(theme.accent).frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(12).accessibilityIdentifier("promptSavedNotice")
-                }
-            }.padding(.horizontal, 16).background(Theme.background)
+            // Only when there is something to say: an empty strip would show as glass.
+            if error != nil || notice != nil {
+                VStack {
+                    if let error { ErrorBanner(message: error) }
+                    if let notice {
+                        Label(notice, systemImage: "checkmark.circle.fill").font(.subheadline)
+                            .foregroundStyle(theme.accent).frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(12).accessibilityIdentifier("promptSavedNotice")
+                    }
+                }.padding(.horizontal, 16).topNoticeBar()
+            }
         }
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {

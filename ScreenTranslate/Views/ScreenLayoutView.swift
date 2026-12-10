@@ -185,9 +185,12 @@ struct OriginalPairsToggleButton: View {
         Button { isOn.toggle() } label: {
             Text("原文").font(.caption.weight(.medium))
                 .padding(.horizontal, 11).padding(.vertical, 6)
-                .background(isOn ? theme.accent.opacity(0.10) : Theme.background, in: Capsule())
+                .glassCard(Capsule(), tint: isOn ? theme.accent.opacity(0.22) : nil, interactive: true, readable: false) {
+                    $0.background(isOn ? theme.accent.opacity(0.10) : Theme.background, in: Capsule())
+                }
                 .frame(minWidth: 44, minHeight: 44)
-        }.buttonStyle(.plain)
+        }.buttonStyle(PressableStyle(scale: 0.94, glass: true))
+            .motion(Motion.quick, value: isOn)
             .foregroundStyle(isOn ? theme.accent : .secondary)
             .accessibilityLabel("对照原文").accessibilityValue(isOn ? "开启" : "关闭")
             .accessibilityHint("在每段译文上方显示对应的原文，只对这次结果有效，不需要重新翻译")

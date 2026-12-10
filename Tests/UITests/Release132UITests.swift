@@ -242,8 +242,15 @@ final class Release132UITests: XCTestCase {
         XCTAssertTrue(save.isEnabled); save.tap()
         XCTAssertTrue(any("settingsNotice", containing: "已保存").waitForExistence(timeout: 8))
         XCTAssertTrue(app.navigationBars["Test Lab"].waitForExistence(timeout: 5))
-        back(); back()
+        // iOS 26 asks whether to save the key in Passwords (保存密码？); a tap
+        // elsewhere would only close that prompt.
+        let later = app.buttons["以后"]
+        if later.waitForExistence(timeout: 2) { later.tap() }
+        back()
+        XCTAssertTrue(app.navigationBars["AI 大模型"].waitForExistence(timeout: 5))
         let link = app.buttons["apiSettingsLink"]
+        // iOS 26 drops a tap on 返回 made while this page is still sliding in; tap again if it did.
+        for _ in 0..<3 where !link.exists { back(); _ = link.waitForExistence(timeout: 2) }
         XCTAssertTrue(link.waitForExistence(timeout: 5))
         XCTAssertTrue(text(link).contains("Test Lab"), text(link))
     }

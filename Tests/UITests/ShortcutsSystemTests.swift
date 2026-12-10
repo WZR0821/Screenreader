@@ -1,6 +1,11 @@
 import XCTest
 
 final class ShortcutsSystemTests: XCTestCase {
+    /// The editor's run button: “运行快捷指令” up to iOS 18, a ▶ labelled “播放” in iOS 26's bottom bar.
+    @MainActor private func runButton(_ shortcuts: XCUIApplication) -> XCUIElement {
+        shortcuts.buttons.matching(NSPredicate(format: "label IN %@", ["运行快捷指令", "播放"])).firstMatch
+    }
+
     @MainActor func testImportFullShortcutAndReadLastParagraphInSystemQuickLook() {
         continueAfterFailure = false
         // Dismiss a previous system reader/runner before importing another copy.
@@ -30,7 +35,7 @@ final class ShortcutsSystemTests: XCTestCase {
         }
         XCTAssertTrue(addButton.exists)
         addButton.tap()
-        let run = shortcuts.buttons["运行快捷指令"]
+        let run = runButton(shortcuts)
         let replace = shortcuts.alerts.buttons.matching(NSPredicate(format: "label IN %@", ["替换", "Replace"])).firstMatch
         if !run.waitForExistence(timeout: 5), replace.exists { replace.tap() }
         if run.waitForExistence(timeout: 5) {
@@ -139,8 +144,8 @@ final class ShortcutsSystemTests: XCTestCase {
         XCTAssertTrue(close.isHittable); close.tap()
         // Run again without restarting Shortcuts: a completed reader must not
         // leave the next run stuck behind an old system presentation.
-        XCTAssertTrue(shortcuts.buttons["运行快捷指令"].waitForExistence(timeout: 5))
-        shortcuts.buttons["运行快捷指令"].tap()
+        XCTAssertTrue(runButton(shortcuts).waitForExistence(timeout: 5))
+        runButton(shortcuts).tap()
         for _ in 0..<10 {
             if reader.waitForExistence(timeout: 3) { break }
             for owner in [shortcuts, system] {
@@ -172,8 +177,10 @@ final class ShortcutsSystemTests: XCTestCase {
         if shortcuts.buttons["完成"].exists { shortcuts.buttons["完成"].tap() }
         XCTAssertTrue(shortcuts.buttons["创建快捷指令"].waitForExistence(timeout: 10))
         shortcuts.buttons["创建快捷指令"].tap()
-        let search = shortcuts.textFields["搜索操作"]
-        XCTAssertTrue(search.waitForExistence(timeout: 10))
+        // A text field up to iOS 18, a search field in iOS 26.
+        var search = shortcuts.textFields["搜索操作"]
+        if !search.waitForExistence(timeout: 10) { search = shortcuts.searchFields["搜索操作"] }
+        XCTAssertTrue(search.waitForExistence(timeout: 5))
         search.tap()
         if shortcuts.buttons["Continue"].waitForExistence(timeout: 1) { shortcuts.buttons["Continue"].tap() }
         search.typeText("翻译截图全文")
@@ -181,12 +188,18 @@ final class ShortcutsSystemTests: XCTestCase {
         XCTAssertTrue(translateAction.waitForExistence(timeout: 10))
         translateAction.tap()
         let action = shortcuts.otherElements["editor.action.com.raydon.ScreenTranslate.TranslateScreenshotDocumentIntent"]
-        XCTAssertTrue(action.waitForExistence(timeout: 5))
-        XCTAssertTrue(action.otherElements.containing(NSPredicate(format: "label CONTAINS %@", "图片")).firstMatch.exists)
-        XCTAssertTrue(shortcuts.buttons["运行快捷指令"].isEnabled)
+        // iOS 26 gives the added action no identifier: one line reading “翻译, 图片, 全文”, 图片 being the image input.
+        let line = shortcuts.otherElements.matching(NSPredicate(format: "label == %@", "翻译, 图片, 全文")).firstMatch
+        XCTAssertTrue(action.waitForExistence(timeout: 5) || line.exists)
+        if action.exists {
+            XCTAssertTrue(action.otherElements.containing(NSPredicate(format: "label CONTAINS %@", "图片")).firstMatch.exists)
+        }
+        XCTAssertTrue(runButton(shortcuts).isEnabled)
         let snapshot = XCTAttachment(screenshot: shortcuts.screenshot())
         snapshot.name = "图片输入快捷指令编辑器"; snapshot.lifetime = .keepAlways; add(snapshot)
-        shortcuts.buttons["完成"].tap()
+        // iOS 26's editor has a back button instead of “完成”.
+        if shortcuts.buttons["完成"].exists { shortcuts.buttons["完成"].tap() }
+        else { shortcuts.navigationBars.buttons["BackButton"].tap() }
     }
 
     @MainActor func testSystemDiscoversActionsAndPresentsTranslationCard() {

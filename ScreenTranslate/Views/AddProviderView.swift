@@ -259,7 +259,7 @@ struct ProviderSetupForm: View {
         VStack(spacing: 0) {
             if busy {
                 HStack { ProgressView(); Text("正在连接…"); Spacer(); Button("取消") { job?.cancel() } }
-                    .font(.subheadline).padding(.horizontal, 20).padding(.vertical, 10).background(Theme.background)
+                    .font(.subheadline).padding(.horizontal, 20).padding(.vertical, 10).topNoticeBar()
             }
             SettingsFeedback(error: error, notice: notice)
         }

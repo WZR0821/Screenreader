@@ -146,9 +146,9 @@ struct TranslationBlockReviewView: View {
                     VStack(spacing: 10) {
                         if model.busy {
                             HStack(spacing: 10) { ProgressView(); Text(model.isTable ? "正在重译这一行" : "正在重译这一段") }
-                                .font(.subheadline)
+                                .font(.subheadline).transition(.lift)
                             Button("取消重译", role: .cancel) { model.cancel() }
-                                .frame(minHeight: 44).accessibilityIdentifier("cancelBlockRetranslation")
+                                .frame(minHeight: 44).accessibilityIdentifier("cancelBlockRetranslation").transition(.lift)
                         } else {
                             Button {
                                 editing = nil; model.retranslate(using: store, commit: commit)
@@ -159,9 +159,10 @@ struct TranslationBlockReviewView: View {
                             }.buttonStyle(.borderedProminent).controlSize(.large)
                                 .buttonBorderShape(.roundedRectangle(radius: 16))
                                 .disabled(model.correctedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                                .accessibilityIdentifier("retranslateBlock")
+                                .accessibilityIdentifier("retranslateBlock").transition(.lift)
                         }
-                    }.padding(.horizontal, 20).padding(.vertical, 12).frame(maxWidth: .infinity).background(.bar)
+                    }.padding(.horizontal, 20).padding(.vertical, 12).frame(maxWidth: .infinity).floatingBar()
+                        .motion(Motion.standard, value: model.busy)
                     }
                 }
                 .toolbar {

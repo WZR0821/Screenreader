@@ -134,13 +134,13 @@ enum ImageTranslationDocument {
 
     static let css = """
     .presentation-input { position:absolute; width:1px; height:1px; opacity:0; }
-    .presentation-control { display:flex; padding:3px; border-radius:10px; background:var(--tint); margin-bottom:8px; font:500 14px/1.3 -apple-system,sans-serif; }
+    .presentation-control { display:flex; padding:3px; border-radius:10px; background:var(--tint); margin-bottom:8px; font:500 14px/1.3 \(WebFonts.systemShort); }
     .presentation-control label { flex:1; text-align:center; padding:12px 6px; cursor:pointer; border-radius:8px; }
     #presentation-image:checked ~ .presentation-control label[for="presentation-image"], #presentation-reading:checked ~ .presentation-control label[for="presentation-reading"] { background:var(--paper); box-shadow:0 1px 3px #0002; }
     .presentation-input:focus-visible ~ .presentation-control { outline:2px solid var(--accent); }
     #presentation-image:checked ~ main, #presentation-image:checked ~ .original, #presentation-image:checked ~ .original-toggle { display:none; }
     #presentation-reading:checked ~ .image-pane { display:none; }
-    .image-actions { display:flex; justify-content:space-between; gap:8px; align-items:center; font:12px/1.5 -apple-system,sans-serif; color:var(--muted); }
+    .image-actions { display:flex; justify-content:space-between; gap:8px; align-items:center; font:12px/1.5 \(WebFonts.systemShort); color:var(--muted); }
     .image-actions label { display:inline-flex; min-height:44px; align-items:center; padding:0 8px; cursor:pointer; }
     #image-original:checked ~ .image-actions label { color:var(--accent); font-weight:600; }
     .image-canvas { container-type:inline-size; position:relative; width:100%; overflow:hidden; border-radius:10px; background:var(--tint); }
@@ -153,13 +153,13 @@ enum ImageTranslationDocument {
     @keyframes patch-in { from { opacity:0; } to { opacity:1; } }
     @keyframes overlay-in { from { opacity:0; } to { opacity:1; } }
     @media (prefers-reduced-motion: reduce), print { .image-patch, .overlay-word { animation:none; } }
-    .overlay-word { display:block; position:absolute; box-sizing:border-box; overflow:hidden; background:var(--paper); color:var(--ink); border-radius:2px; cursor:pointer; font-family:-apple-system,sans-serif; }
+    .overlay-word { display:block; position:absolute; box-sizing:border-box; overflow:hidden; background:var(--paper); color:var(--ink); border-radius:2px; cursor:pointer; font-family:\(WebFonts.systemShort); }
     .overlay-word.overlay-kept { background:transparent; }
     .overlay-text { display:block; position:absolute; margin:0; padding:0; white-space:pre-wrap; overflow-wrap:anywhere; }
     .overlay-line { display:block; position:absolute; left:0; right:0; white-space:pre; }
     .vertical-word { writing-mode:vertical-rl; text-orientation:mixed; }
-    .overflow-mark { position:absolute; bottom:0; right:0; display:grid; place-items:center; width:22px; height:14px; max-width:100%; max-height:100%; overflow:hidden; border-radius:4px; background:#244a80; color:white; font:700 9px/1 -apple-system,sans-serif; }
-    .image-overflow-list { margin-top:12px; font:500 16px/1.4 -apple-system,sans-serif; }
+    .overflow-mark { position:absolute; bottom:0; right:0; display:grid; place-items:center; width:22px; height:14px; max-width:100%; max-height:100%; overflow:hidden; border-radius:4px; background:#244a80; color:white; font:700 9px/1 \(WebFonts.systemShort); }
+    .image-overflow-list { margin-top:12px; font:500 16px/1.4 \(WebFonts.systemShort); }
     .image-overflow-list label { display:flex; gap:8px; align-items:center; justify-content:space-between; min-height:44px; cursor:pointer; color:var(--accent); }
     .image-overflow-list label span:first-child { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
     .image-detail { display:none; position:fixed; inset:0; background:#0005; z-index:10; padding:24px 16px; align-items:center; justify-content:center; }

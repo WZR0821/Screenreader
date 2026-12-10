@@ -53,17 +53,13 @@ struct OneScreenPage<Content: View>: View {
                 // collapsed in the others, so the page does it. It looks again
                 // for a little while: the keyboard going away moves the scroll
                 // view more than once.
-                settling?.cancel()
-                settling = nil
-                guard fits else { return }
-                settling = Task {
-                    for _ in 0..<10 {
-                        scroll.settle(under: fullTop)
-                        try? await Task.sleep(for: .milliseconds(60))
-                        if Task.isCancelled { return }
-                    }
-                }
+                settle(fits: fits, under: fullTop)
             }
+            // 2.4: the keyboard can go while another page is pushed on top
+            // (翻译 opens 译文), when the page cannot settle. iOS 26 then keeps
+            // the title collapsed on the way back, so the page settles as it
+            // shows again.
+            .onAppear { if fit.fits && fit.collapsed { settle(fits: true, under: fullTop) } }
             #if DEBUG
             .modifier(ScrollProbe(identifier: identifier))
             #endif
@@ -71,6 +67,24 @@ struct OneScreenPage<Content: View>: View {
         #if DEBUG
         .safeAreaInset(edge: .bottom, spacing: 0) { Color.clear.frame(height: ScrollProbe.shorter) }
         #endif
+    }
+}
+
+extension OneScreenPage {
+    /// Brings a page that fits back under its large title, trying for a
+    /// little while (see the callers).
+    private func settle(fits: Bool, under top: CGFloat) {
+        settling?.cancel()
+        settling = nil
+        guard fits else { return }
+        let scroll = scroll
+        settling = Task {
+            for _ in 0..<15 {
+                scroll.settle(under: top)
+                try? await Task.sleep(for: .milliseconds(60))
+                if Task.isCancelled { return }
+            }
+        }
     }
 }
 
@@ -227,12 +241,17 @@ struct FillStack<Content: View>: View {
 }
 
 private struct StretchLimit: LayoutValueKey { static let defaultValue: CGFloat = 0 }
+private struct StretchWeight: LayoutValueKey { static let defaultValue: CGFloat = 1 }
 private enum Yield { case no, first, last }
 private struct Yielding: LayoutValueKey { static let defaultValue = Yield.no }
 
 extension View {
     /// In a `FillStack`: this child may grow by up to `limit` points when there is spare height.
-    func stretch(_ limit: CGFloat) -> some View { layoutValue(key: StretchLimit.self, value: limit) }
+    /// `weight` is how many shares of the spare height it takes against a child of weight 1:
+    /// a group of three rows in one card grows as three single rows would.
+    func stretch(_ limit: CGFloat, weight: CGFloat = 1) -> some View {
+        layoutValue(key: StretchLimit.self, value: limit).layoutValue(key: StretchWeight.self, value: max(weight, 0.01))
+    }
 
     /// In a `FillStack`: this child can be shorter than it would like, in a
     /// step, for example text that drops a line. All such children step down
@@ -299,13 +318,17 @@ private struct FillLayout: Layout {
                 }
             }
             var room = subviews.map { $0[StretchLimit.self] }
+            let weight = subviews.map { $0[StretchWeight.self] }
             var rounds = 0
             while spare > 0.01, rounds < 2 * subviews.count + 2 {
                 rounds += 1
                 let open = room.indices.filter { room[$0] > 0.01 }
-                guard let least = open.map({ room[$0] }).min() else { break }
-                let share = min(spare / CGFloat(open.count), least)
+                // One unit is what a child of weight 1 is offered this round,
+                // no more than any open child has room for.
+                guard let least = open.map({ room[$0] / weight[$0] }).min() else { break }
+                let unit = min(spare / open.map({ weight[$0] }).reduce(0, +), least)
                 for index in open {
+                    let share = unit * weight[index]
                     // A child may take less than it is offered; it then gets no more.
                     let taken = min(max(measure(index, heights[index] + share) - heights[index], 0), share)
                     room[index] = taken < share - 0.01 ? 0 : room[index] - share
@@ -344,9 +367,14 @@ struct GroupedRowStyle: ButtonStyle {
     var separatorInset: CGFloat
 
     func makeBody(configuration: Configuration) -> some View {
-        let top: CGFloat = position.roundsTop ? 10 : 0, bottom: CGFloat = position.roundsBottom ? 10 : 0
+        // From iOS 26 the group behind the rows is one piece of glass: a row
+        // only darkens while pressed.
+        let glass = LiquidGlass.isActive
+        let radius: CGFloat = glass ? LiquidGlass.cardRadius : 10
+        let top: CGFloat = position.roundsTop ? radius : 0, bottom: CGFloat = position.roundsBottom ? radius : 0
+        let rest = glass ? Color.clear : Theme.card
         configuration.label
-            .background(configuration.isPressed ? Color(uiColor: .systemGray4) : Theme.card,
+            .background(configuration.isPressed ? Color(uiColor: .systemGray4).opacity(glass ? 0.7 : 1) : rest,
                         in: UnevenRoundedRectangle(topLeadingRadius: top, bottomLeadingRadius: bottom,
                                                    bottomTrailingRadius: bottom, topTrailingRadius: top,
                                                    style: .continuous))

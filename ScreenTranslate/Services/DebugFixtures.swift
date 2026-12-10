@@ -58,6 +58,11 @@ enum DebugFixtures {
             settings.appearance = .light; settings.accentTheme = .blue
         }
         if ProcessInfo.processInfo.arguments.contains("--fixture-dark") { settings.appearance = .dark }
+        // 2.4: a theme colour to look at the glass with, e.g. --fixture-accent=graphite.
+        if let argument = ProcessInfo.processInfo.arguments.first(where: { $0.hasPrefix("--fixture-accent=") }),
+           let accent = AccentTheme(rawValue: String(argument.dropFirst("--fixture-accent=".count))) {
+            settings.accentTheme = accent
+        }
         // 2.3.1: 识图 through the system translation, which the fixture answers on the simulator.
         if ProcessInfo.processInfo.arguments.contains("--fixture-image-system") { settings.imageEngine = .system }
         if ProcessInfo.processInfo.arguments.contains("--fixture-reader-collapsed") { settings.reader.showOriginal = false }

@@ -31,36 +31,60 @@ struct SettingsView: View {
                 FillStack {
                     Group {
                         groupTitle("翻译与阅读")
-                        // 2.3: 操作按钮 is how most translations start, so it leads the page.
-                        overviewLink("操作按钮", value: store.settings.actionModule(hasAIKey: hasAIKey).module.title, icon: "button.programmable", color: .gray, id: "fullScreenShortcutLink", position: .first, edge: margin) { ShortcutGuideContent() }
-                        overviewLink("翻译偏好", value: "\(store.settings.source.title) → \(store.settings.target.title)", icon: "character.bubble.fill", color: .blue, id: "basicSettingsLink", position: .middle, edge: margin) { basicSettings }
-                        overviewLink("语言", value: "已开启 \(store.settings.enabledLanguages.count) 种", icon: "globe", color: .teal, id: "languagesSettingsLink", position: .middle, edge: margin) { LanguagesSettingsView(store: store) }
-                        overviewLink("外观与阅读", icon: "textformat.size", color: .indigo, id: "displaySettingsLink", position: .last, edge: margin) { displaySettings }
+                        group(rows: 4) {
+                            // 2.3: 操作按钮 is how most translations start, so it leads the page.
+                            overviewLink("操作按钮", value: store.settings.actionModule(hasAIKey: hasAIKey).module.title, icon: "button.programmable", color: .gray, id: "fullScreenShortcutLink", position: .first, edge: margin) { ShortcutGuideContent() }
+                            overviewLink("翻译偏好", value: "\(store.settings.source.title) → \(store.settings.target.title)", icon: "character.bubble.fill", color: .blue, id: "basicSettingsLink", position: .middle, edge: margin) { basicSettings }
+                            overviewLink("语言", value: "已开启 \(store.settings.enabledLanguages.count) 种", icon: "globe", color: .teal, id: "languagesSettingsLink", position: .middle, edge: margin) { LanguagesSettingsView(store: store) }
+                            overviewLink("外观与阅读", icon: "textformat.size", color: .indigo, id: "displaySettingsLink", position: .last, edge: margin) { displaySettings }
+                        }
                     }
                     Group {
                         groupTitle("AI 配置")
-                        overviewLink("AI 大模型", value: store.settings.displayName(for: store.settings.activeID), icon: "sparkles", color: .green, id: "apiSettingsLink", position: .first, edge: margin) { AIModelsView(store: store) }
-                        overviewLink("模式提示词", value: store.settings.modePrompts.isEmpty ? "默认" : "已自定义", icon: "text.bubble.fill", color: .purple, id: "promptSettingsLink", position: .last, edge: margin) { PromptSettingsView(store: store) }
+                        group(rows: 2) {
+                            overviewLink("AI 大模型", value: store.settings.displayName(for: store.settings.activeID), icon: "sparkles", color: .green, id: "apiSettingsLink", position: .first, edge: margin) { AIModelsView(store: store) }
+                            overviewLink("模式提示词", value: store.settings.modePrompts.isEmpty ? "默认" : "已自定义", icon: "text.bubble.fill", color: .purple, id: "promptSettingsLink", position: .last, edge: margin) { PromptSettingsView(store: store) }
+                        }
                     }
                     Group {
                         groupTitle("数据与帮助")
-                        overviewLink("缓存与记录", value: store.settings.saveRecentResult ? "\(store.history.count) 条" : "已关闭", icon: "clock.fill", color: .orange, id: "dataSettingsLink", position: .first, edge: margin) { dataSettings }
-                        overviewLink("词典", value: "生词 \(DictionaryService.shared.wordbook.count) 个", icon: "character.book.closed.fill", color: .brown, id: "dictionarySettingsLink", position: .middle, edge: margin) { DictionarySettingsView(store: store) }
-                        overviewLink("使用说明", icon: "questionmark", color: .blue, id: "usageGuideLink", position: .last, edge: margin) { UsageGuideView() }
+                        group(rows: 3) {
+                            overviewLink("缓存与记录", value: store.settings.saveRecentResult ? "\(store.history.count) 条" : "已关闭", icon: "clock.fill", color: .orange, id: "dataSettingsLink", position: .first, edge: margin) { dataSettings }
+                            overviewLink("词典", value: "生词 \(DictionaryService.shared.wordbook.count) 个", icon: "character.book.closed.fill", color: .brown, id: "dictionarySettingsLink", position: .middle, edge: margin) { DictionarySettingsView(store: store) }
+                            overviewLink("使用说明", icon: "questionmark", color: .blue, id: "usageGuideLink", position: .last, edge: margin) { UsageGuideView() }
+                        }
                     }
                     credit
                 }
                 .padding(.horizontal, margin)
             }
-            .background(Theme.background)
+            .pageBackground()
             .navigationTitle("设置").navigationBarTitleDisplayMode(.large)
+        }
+    }
+
+    /// One group of rows. Before iOS 26 each row draws its part of the group
+    /// and takes its share of spare height itself. From iOS 26 the group is
+    /// one piece of glass, which takes the rows' shares and splits them evenly.
+    @ViewBuilder
+    private func group<Rows: View>(rows count: Int, @ViewBuilder rows: () -> Rows) -> some View {
+        if LiquidGlass.isActive {
+            VStack(spacing: 0) { rows() }
+                .glassCard(RoundedRectangle(cornerRadius: LiquidGlass.cardRadius, style: .continuous), fallback: Theme.card)
+                // As many shares of the spare height as it has rows, so rows
+                // come out the same height in groups of two, three or four.
+                .stretch(22 * CGFloat(count), weight: CGFloat(count))
+        } else {
+            rows()
         }
     }
 
     private func groupTitle(_ title: String) -> some View {
         Text(title).font(.footnote).foregroundStyle(.secondary)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 20).padding(.top, 21).padding(.bottom, 5)
+            // On iOS 26 the bars leave the page a little less room: 3 points
+            // less above each title keep a 375 × 812 phone at one screen.
+            .padding(.horizontal, 20).padding(.top, LiquidGlass.isActive ? 18 : 21).padding(.bottom, 5)
             .accessibilityAddTraits(.isHeader)
     }
 
@@ -115,8 +139,12 @@ struct SettingsView: View {
                 NavigationLink { AppearanceSettingsView(store: store) } label: {
                     LabeledContent("外观与颜色", value: "\(store.settings.appearance.title) · \(store.settings.accentTheme.title)")
                 }.accessibilityIdentifier("appearanceSettingsLink")
+                // 2.4: the dictionary's own text size, also under the 字号 button on its pages.
+                NavigationLink { DictionaryTextSizeSettingsView() } label: {
+                    LabeledContent("词典字号", value: DictionaryTextStep.title(store.settings.dictionaryTextStep))
+                }.accessibilityIdentifier("dictionaryTextSizeSettingsLink")
             } footer: {
-                Text("译文显示可调整字体、字号、间距和日语注音；外观与颜色可选择深浅色和主题色。")
+                Text("译文显示可调整字体、字号、间距和日语注音；外观与颜色可选择深浅色和主题色；词典字号只改变词典里的文字。")
             }
         }.settingsList()
             .navigationTitle("外观与阅读").navigationBarTitleDisplayMode(.inline)

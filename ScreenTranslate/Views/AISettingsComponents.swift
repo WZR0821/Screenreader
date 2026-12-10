@@ -136,7 +136,7 @@ struct DisclosureRow: View {
     @Binding var isExpanded: Bool
 
     var body: some View {
-        Button { withAnimation { isExpanded.toggle() } } label: {
+        Button { withAnimation(Motion.animation()) { isExpanded.toggle() } } label: {
             HStack {
                 Text(title).foregroundStyle(Color.primary)
                 Spacer()
@@ -208,7 +208,7 @@ struct SettingsFeedback: View {
                         .accessibilityIdentifier("settingsNotice")
                 }
             }
-            .padding(.horizontal, 16).padding(.bottom, 6).background(Theme.background)
+            .padding(.horizontal, 16).padding(.bottom, 6).topNoticeBar()
         }
     }
 }

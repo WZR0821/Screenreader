@@ -70,13 +70,84 @@ enum ReaderFont: String, Codable, CaseIterable, Identifiable {
     case system, serif, rounded
     var id: String { rawValue }
     var title: String { switch self { case .system: return "系统字体"; case .serif: return "衬线字体"; case .rounded: return "圆角字体" } }
+    /// The full-text window's font list (in the simulator the CJK faces of
+    /// `WebFonts` come first; on a phone it is as in 2.3.1).
     var cssFamily: String {
         switch self {
-        case .system: return "-apple-system,BlinkMacSystemFont,\"Hiragino Sans\",\"PingFang SC\",sans-serif"
-        case .serif: return "ui-serif,\"New York\",\"Hiragino Mincho ProN\",\"Songti SC\",serif"
-        case .rounded: return "ui-rounded,\"SF Pro Rounded\",-apple-system,\"Hiragino Sans\",\"PingFang SC\",sans-serif"
+        case .system: return WebFonts.cjk + "-apple-system,BlinkMacSystemFont,\"Hiragino Sans\",\"PingFang SC\",sans-serif"
+        case .serif: return WebFonts.cjkSerif + "ui-serif,\"New York\",\"Hiragino Mincho ProN\",\"Songti SC\",serif"
+        case .rounded: return WebFonts.cjk + "ui-rounded,\"SF Pro Rounded\",-apple-system,\"Hiragino Sans\",\"PingFang SC\",sans-serif"
         }
     }
+}
+
+/// Chinese, Japanese and Korean in the HTML the app writes (全文窗口, 原图直译),
+/// in the simulator only. The iOS 26.3 simulator's WebKit draws these
+/// characters as "?" boxes when a font list starts with -apple-system,
+/// system-ui, ui-serif or ui-rounded (its own Safari does the same; a plain
+/// `sans-serif`, "PingFang SC" or "Hiragino Sans" draws them, and the iOS 18.2
+/// simulator draws them all). Tests measure that text, so there the lists start
+/// with faces that cover only CJK characters, by `unicode-range`, taken with
+/// `local()` from PingFang, Hiragino and Apple SD Gothic. On a phone nothing of
+/// this is compiled in: the pages are written exactly as in 2.3.1.
+enum WebFonts {
+    #if targetEnvironment(simulator)
+    static let isNeeded: Bool = {
+        if #available(iOS 26.0, *) { return true }
+        return false
+    }()
+
+    /// Han, kana, CJK punctuation and full-width forms. General punctuation
+    /// (“ ” …) is left to the system font, as before.
+    private static let han = "U+2E80-2FDF, U+3000-30FF, U+3100-312F, U+3190-31FF, U+3200-33FF, U+3400-4DBF, U+4E00-9FFF, U+F900-FAFF, U+FE30-FE4F, U+FF00-FFEF, U+20000-2FA1F"
+    private static let hangul = "U+1100-11FF, U+3130-318F, U+A960-A97F, U+AC00-D7AF, U+D7B0-D7FF"
+
+    /// The sans-serif CJK families with a comma after them, to start a font list.
+    static var cjk: String { isNeeded ? "\"Reader Hangul\",\"Reader Han\",\"Reader Han 2\"," : "" }
+    /// The serif ones: Mincho or Songti where there is one, else the sans faces.
+    static var cjkSerif: String { isNeeded ? "\"Reader Hangul\",\"Reader Han Serif\",\"Reader Han\",\"Reader Han 2\"," : "" }
+
+    /// The `@font-face` rules, each on a line of its own after `<style>`.
+    static func faces(japanese: Bool) -> String {
+        guard isNeeded else { return "" }
+        let pingFang = [300: ["PingFangSC-Light"], 400: ["PingFangSC-Regular"], 500: ["PingFangSC-Medium"],
+                        600: ["PingFangSC-Semibold"], 700: ["PingFangSC-Semibold"]]
+        let hiragino = [300: ["HiraginoSans-W3"], 400: ["HiraginoSans-W3"], 500: ["HiraginoSans-W5", "HiraginoSans-W6"],
+                        600: ["HiraginoSans-W6"], 700: ["HiraginoSans-W7", "HiraginoSans-W6"]]
+        let gothic = [300: ["AppleSDGothicNeo-Light"], 400: ["AppleSDGothicNeo-Regular"], 500: ["AppleSDGothicNeo-Medium"],
+                      600: ["AppleSDGothicNeo-SemiBold"], 700: ["AppleSDGothicNeo-Bold"]]
+        let mincho = [300: ["HiraginoMinchoProN-W3"], 400: ["HiraginoMinchoProN-W3"], 500: ["HiraginoMinchoProN-W3"],
+                      600: ["HiraginoMinchoProN-W6"], 700: ["HiraginoMinchoProN-W6"]]
+        let songti = [300: ["STSongti-SC-Light"], 400: ["STSongti-SC-Regular"], 500: ["STSongti-SC-Regular"],
+                      600: ["STSongti-SC-Bold"], 700: ["STSongti-SC-Bold"]]
+        func family(_ name: String, _ range: String, _ lists: [[Int: [String]]]) -> String {
+            [300, 400, 500, 600, 700].map { weight in
+                // Each weight lists its fonts in turn; a missing one is passed over.
+                let sources = lists.flatMap { $0[weight] ?? [] }.map { "local(\"\($0)\")" }.joined(separator: ", ")
+                return "@font-face { font-family:\"\(name)\"; font-weight:\(weight); src:\(sources); unicode-range:\(range); }"
+            }.joined(separator: "\n")
+        }
+        // Two families, not one face listing both fonts: a face takes the
+        // first font it finds and never asks the next for a missing glyph,
+        // and Hiragino has no 语 or 对. A character the first family lacks
+        // goes on to the second.
+        return [
+            family("Reader Han", han, [japanese ? hiragino : pingFang]),
+            family("Reader Han 2", han, [japanese ? pingFang : hiragino]),
+            family("Reader Han Serif", han, [japanese ? mincho : songti]),
+            family("Reader Hangul", hangul, [gothic])
+        ].map { "\n" + $0 }.joined()
+    }
+    #else
+    static let isNeeded = false
+    static let cjk = ""
+    static let cjkSerif = ""
+    static func faces(japanese: Bool) -> String { "" }
+    #endif
+
+    /// The pages' own font lists, as 2.3.1 wrote them, after the CJK families.
+    static var system: String { cjk + "-apple-system, BlinkMacSystemFont, sans-serif" }
+    static var systemShort: String { cjk + "-apple-system,sans-serif" }
 }
 
 struct ReaderPreferences: Codable, Equatable {

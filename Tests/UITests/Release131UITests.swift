@@ -25,7 +25,10 @@ final class Release131UITests: XCTestCase {
     }
     @MainActor private func dismissDialog() {
         let cancel = app.buttons.matching(NSPredicate(format: "label IN {'取消', 'Cancel'}")).firstMatch
-        XCTAssertTrue(cancel.waitForExistence(timeout: 3)); cancel.tap()
+        if cancel.waitForExistence(timeout: 3) { cancel.tap(); return }
+        // iOS 26 shows the dialog as a popover with no Cancel button; a tap outside it cancels.
+        let outside = app.otherElements["PopoverDismissRegion"]
+        XCTAssertTrue(outside.exists, "Neither a Cancel button nor a popover to tap outside of"); outside.tap()
     }
 
     @MainActor func testSettingsOverviewShowsCurrentValues() {

@@ -40,7 +40,7 @@ struct SpeedLogView: View {
         .confirmationDialog("清除全部速度记录？", isPresented: $confirmClear, titleVisibility: .visible) {
             Button("清除记录", role: .destructive) {
                 SpeedLog.clear()
-                withAnimation { records = [] }
+                withAnimation(Motion.animation()) { records = [] }
             }
         }
         .onAppear { records = SpeedLog.all() }

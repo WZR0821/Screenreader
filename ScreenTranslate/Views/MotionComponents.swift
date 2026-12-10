@@ -3,6 +3,143 @@ import SwiftUI
 /// Pieces of 2.2's motion. Every one is plain SwiftUI and steps aside when
 /// 减弱动态效果 is on.
 
+// MARK: - One way in (2.4)
+
+/// The app's motion in one place (Docs/SPEC_2.4.0.md section 4): springs of
+/// 0.2 to 0.45 seconds that leave the page usable while they run. With
+/// 减弱动态效果 on, what moves or grows only fades.
+enum Motion {
+    /// Most changes: a state that comes or goes, a card that changes height.
+    static let standard: Animation = .snappy(duration: 0.3)
+    /// A change of place or size the eye should follow, such as a card turning.
+    static let gentle: Animation = .smooth(duration: 0.38)
+    /// Small things: a button's press, a symbol.
+    static let quick: Animation = .snappy(duration: 0.2)
+    /// What every motion becomes with 减弱动态效果.
+    static let fade: Animation = .easeInOut(duration: 0.2)
+
+    /// For `withAnimation` in an action, where the environment is not at hand.
+    @MainActor static func animation(_ base: Animation = standard) -> Animation {
+        UIAccessibility.isReduceMotionEnabled ? fade : base
+    }
+}
+
+/// `animation(_:value:)` that fades instead with 减弱动态效果.
+private struct MotionAnimation<Value: Equatable>: ViewModifier {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    var animation: Animation
+    var value: Value
+
+    func body(content: Content) -> some View {
+        content.animation(reduceMotion ? Motion.fade : animation, value: value)
+    }
+}
+
+extension View {
+    /// Animates changes of `value`, and only fades with 减弱动态效果.
+    func motion<Value: Equatable>(_ animation: Animation = Motion.standard, value: Value) -> some View {
+        modifier(MotionAnimation(animation: animation, value: value))
+    }
+}
+
+/// Comes in fading and rising a few points (or growing a little); goes the
+/// same way. With 减弱动态效果 it only fades.
+struct LiftTransition: Transition {
+    var y: CGFloat = 8
+    var scale: CGFloat = 1
+    var anchor: UnitPoint = .center
+
+    func body(content: Content, phase: TransitionPhase) -> some View {
+        content.modifier(LiftEffect(active: !phase.isIdentity, y: y, scale: scale, anchor: anchor))
+    }
+}
+
+private struct LiftEffect: ViewModifier {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    var active: Bool
+    var y: CGFloat
+    var scale: CGFloat
+    var anchor: UnitPoint
+
+    func body(content: Content) -> some View {
+        let moves = active && !reduceMotion
+        content
+            .opacity(active ? 0 : 1)
+            .scaleEffect(moves ? scale : 1, anchor: anchor)
+            .offset(y: moves ? y : 0)
+    }
+}
+
+extension Transition where Self == LiftTransition {
+    /// Fades in rising 8 points.
+    static var lift: LiftTransition { LiftTransition() }
+    /// Fades in from `y` points lower and `scale` times the size.
+    static func lift(y: CGFloat = 8, scale: CGFloat = 1, anchor: UnitPoint = .center) -> LiftTransition {
+        LiftTransition(y: y, scale: scale, anchor: anchor)
+    }
+}
+
+/// A button the app draws itself: a little smaller and dimmer while pressed,
+/// and dimmed while disabled, as the `.plain` buttons it replaced were.
+struct PressableStyle: ButtonStyle {
+    var scale: CGFloat = 0.97
+    /// The button is a piece of interactive glass from iOS 26, which answers
+    /// the touch itself; it then takes no press of its own there.
+    var glass = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        PressableBody(configuration: configuration, scale: scale, glass: glass && LiquidGlass.isActive)
+    }
+
+    private struct PressableBody: View {
+        @Environment(\.accessibilityReduceMotion) private var reduceMotion
+        @Environment(\.isEnabled) private var isEnabled
+        let configuration: ButtonStyleConfiguration
+        let scale: CGFloat
+        let glass: Bool
+
+        var body: some View {
+            // Interactive glass shows the touch itself.
+            let pressed = configuration.isPressed && !glass
+            configuration.label
+                .opacity(isEnabled ? (pressed ? 0.72 : 1) : 0.4)
+                .scaleEffect(pressed && !reduceMotion ? scale : 1)
+                .animation(Motion.quick, value: configuration.isPressed)
+        }
+    }
+}
+
+/// Fades a part of a page in, rising a few points, `index` steps after the
+/// first, the first time it appears: a word's page builds up headword,
+/// meanings and the AI tiles one after another in under 0.45 seconds.
+private struct Reveal: ViewModifier {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// Nil: shown at once.
+    var index: Int?
+    @State private var shown = false
+
+    func body(content: Content) -> some View {
+        if let index {
+            content
+                .opacity(shown ? 1 : 0)
+                .offset(y: shown || reduceMotion ? 0 : 10)
+                .onAppear {
+                    guard !shown else { return }
+                    withAnimation((reduceMotion ? Motion.fade : .smooth(duration: 0.3)).delay(Double(min(index, 3)) * 0.05)) {
+                        shown = true
+                    }
+                }
+        } else {
+            content
+        }
+    }
+}
+
+extension View {
+    /// See `Reveal`. Nil leaves the view as it is.
+    func reveal(_ index: Int?) -> some View { modifier(Reveal(index: index)) }
+}
+
 /// Streamed text that arrives line by line: each new line fades and rises in,
 /// instead of characters popping in one by one.
 struct StreamingLinesText: View {

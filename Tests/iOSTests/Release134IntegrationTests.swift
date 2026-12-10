@@ -186,6 +186,30 @@ final class Release134IntegrationTests: XCTestCase {
         attachment.lifetime = .keepAlways; add(attachment)
     }
 
+    /// 2.4: the CJK font faces are written only in the iOS 26 simulator, whose
+    /// WebKit cannot draw CJK after -apple-system. Anywhere else (a phone, the
+    /// iOS 18 simulator) the pages keep the font lists 2.3.1 wrote.
+    func testPagesKeepTheirFontListsOutsideTheIOS26Simulator() {
+        let result = TranslationResult(original: "这个东西多少钱？", translated: "これはいくらですか。",
+            sourceLanguages: "中文", target: "日语", engine: "fixture", elapsed: 1, mode: .quick)
+        let html = String(decoding: TranslationDocument.html(result), as: UTF8.self)
+        let notice = String(decoding: TranslationDocument.notice("原文是韩语。"), as: UTF8.self)
+        if WebFonts.isNeeded {
+            XCTAssertTrue(html.contains("@font-face"))
+            XCTAssertTrue(html.contains("font:500 13px/1.45 \"Reader Hangul\",\"Reader Han\",\"Reader Han 2\",-apple-system, BlinkMacSystemFont, sans-serif"))
+        } else {
+            for page in [html, notice] {
+                XCTAssertFalse(page.contains("@font-face"))
+                XCTAssertFalse(page.contains("Reader Han"))
+                XCTAssertTrue(page.contains("<style>\n"), "nothing added after <style>")
+            }
+            XCTAssertTrue(html.contains("font:500 13px/1.45 -apple-system, BlinkMacSystemFont, sans-serif"))
+            XCTAssertTrue(html.contains("font:400 12px/1.5 -apple-system,sans-serif"))
+            XCTAssertTrue(html.contains("-apple-system,BlinkMacSystemFont,\"Hiragino Sans\",\"PingFang SC\",sans-serif"))
+            XCTAssertTrue(notice.contains("body { font: -apple-system-body; margin: 0;"))
+        }
+    }
+
     func testShortcutTextFollowsTheRuleAndPlainPipelineCallsDoNot() async throws {
         let (store, pipeline, log) = try context()
         let (shortcut, _) = try await IntentTranslationWork.text("这个东西多少钱？", store: store, pipeline: pipeline, mode: .quick)

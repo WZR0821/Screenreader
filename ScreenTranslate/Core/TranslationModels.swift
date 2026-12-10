@@ -557,6 +557,9 @@ struct AppSettings: Codable, Equatable {
     var accentTheme: AccentTheme = .blue
     var reader = ReaderPreferences()
     var customAccent: ThemeRGB = .hex(0x2B5F94)
+    /// 2.4: Dynamic Type steps the dictionary's text sits above the system's
+    /// size (`DictionaryTextStep`). 0, the system's size, until the user changes it.
+    var dictionaryTextStep: Int = DictionaryTextStep.standard
     var allowedModes: [TranslationMode] { translationService == .system ? [.quick] : TranslationMode.allCases }
 
     mutating func normalizePreferences() {
@@ -566,6 +569,7 @@ struct AppSettings: Codable, Equatable {
         languagePriority = Self.normalizedPriority(languagePriority, enabled: enabledLanguages)
         customAccent = customAccent.normalized
         reader.normalize()
+        dictionaryTextStep = DictionaryTextStep.clamped(dictionaryTextStep)
         modePrompts = modePrompts.filter { TranslationMode(rawValue: $0.key) != nil && !$0.value.isEmpty }
     }
     /// The settings one AI request runs with. 看图讲解 stays as it is; text
@@ -598,6 +602,7 @@ struct AppSettings: Codable, Equatable {
         case languagePriority, smartTarget
         case defaultModule, aiLayout, imageEngine, visualProofread, enabledLanguages, sourceLanguage
         case lastModule, dictionaryModel, actionNotification
+        case dictionaryTextStep
     }
 
     init(from decoder: Decoder) throws {
@@ -656,6 +661,8 @@ struct AppSettings: Codable, Equatable {
         visualProofread = try values.decodeIfPresent(Bool.self, forKey: .visualProofread) ?? true
         lastModule = (try values.decodeIfPresent(String.self, forKey: .lastModule)).flatMap(AppModule.init(rawValue:))
         dictionaryModel = try values.decodeIfPresent(String.self, forKey: .dictionaryModel) ?? ""
+        // Settings saved before 2.4 have no step: the system's size.
+        dictionaryTextStep = (try? values.decodeIfPresent(Int.self, forKey: .dictionaryTextStep)).flatMap { $0 } ?? DictionaryTextStep.standard
         if let saved = try values.decodeIfPresent(String.self, forKey: .defaultModule) {
             defaultModule = DefaultModule(rawValue: saved) ?? .automatic
             aiLayout = (try values.decodeIfPresent(String.self, forKey: .aiLayout)).flatMap(AILayoutPreference.init(rawValue:)) ?? .automatic
@@ -691,6 +698,7 @@ struct AppSettings: Codable, Equatable {
         try values.encode(imageEngine, forKey: .imageEngine); try values.encode(visualProofread, forKey: .visualProofread)
         try values.encodeIfPresent(lastModule?.rawValue, forKey: .lastModule)
         if !dictionaryModel.isEmpty { try values.encode(dictionaryModel, forKey: .dictionaryModel) }
+        if dictionaryTextStep != DictionaryTextStep.standard { try values.encode(dictionaryTextStep, forKey: .dictionaryTextStep) }
         try values.encode(enabledLanguages.map(\.rawValue), forKey: .enabledLanguages)
         try values.encode(tone, forKey: .tone); try values.encode(glossary, forKey: .glossary)
         try values.encode(customPrompt, forKey: .customPrompt); try values.encode(saveRecentResult, forKey: .saveRecentResult)

@@ -304,6 +304,7 @@ struct ImageModulePage: View {
     @State private var lookingUp = false
     @State private var review: TranslationReviewSelection?
     @State private var shared: SharedImage?
+    @State private var shareBounce = 0
 
     struct SharedImage: Identifiable { let id = UUID(); let image: Image }
 
@@ -343,7 +344,7 @@ struct ImageModulePage: View {
             .translationTask(model.provisionalConfiguration) { session in await model.runProvisional(session) }
             .sheet(item: $model.systemRequest) { request in
                 SystemTranslationView(request: request, completed: { model.completeSystem($0, outcome: $1) }, cancel: model.cancel)
-                    .presentationDragIndicator(.visible).presentationCornerRadius(28)
+                    .presentationDragIndicator(.visible).sheetCorners()
             }
             .sheet(isPresented: $showReader) {
                 if let result = model.result {
@@ -352,7 +353,7 @@ struct ImageModulePage: View {
                             ResultContent(result: result, store: store, compactHeading: true, isWorking: model.busy,
                                 onRetranslate: { showReader = false; model.translate(force: true) })
                                 .padding(20)
-                        }.background(Theme.canvas).navigationTitle("阅读").navigationBarTitleDisplayMode(.inline)
+                        }.pageBackground(Theme.canvas).navigationTitle("阅读").navigationBarTitleDisplayMode(.inline)
                             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { showReader = false } } }
                     }.environment(\.appTheme, theme).readerSheet()
                 }
@@ -384,7 +385,7 @@ struct ImageModulePage: View {
                         .font(.subheadline).contentTransition(.opacity)
                     Spacer()
                     Button("取消") { model.cancel() }.accessibilityIdentifier("cancelImageModule")
-                }.accessibilityIdentifier("imageModuleProgress")
+                }.accessibilityIdentifier("imageModuleProgress").transition(.lift)
             }
             if let error = model.error {
                 VStack(alignment: .leading, spacing: 8) {
@@ -397,18 +398,19 @@ struct ImageModulePage: View {
                         }
                         if model.data != nil { Button("重试") { model.translate(force: true) }.buttonStyle(.bordered) }
                     }
-                }.frame(maxWidth: .infinity, alignment: .leading)
+                }.frame(maxWidth: .infinity, alignment: .leading).transition(.lift)
             }
             if model.upgraded {
                 Label { Text("已换成 AI 译文").foregroundStyle(.secondary) } icon: {
                     Image(systemName: "sparkles").foregroundStyle(theme.accent)
                 }.font(.caption)
-                    .frame(maxWidth: .infinity, alignment: .leading).transition(.opacity)
+                    .frame(maxWidth: .infinity, alignment: .leading).transition(.lift)
                     .accessibilityIdentifier("imageModuleUpgraded")
             }
             if let notice = model.notice {
                 Label(notice, systemImage: "info.circle").font(.caption).foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading).accessibilityIdentifier("imageModuleNotice")
+                    .transition(.lift)
             }
             // 2.3.1: what 自动识别 guessed (a language that is off or has no
             // setting) and 语言优先级's change of target, as in the other modules.
@@ -416,35 +418,45 @@ struct ImageModulePage: View {
                 Label(note, systemImage: "arrow.triangle.branch").font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading).accessibilityIdentifier("imageModuleTargetNote")
+                    .transition(.lift)
             }
             if let warning = model.result?.warning {
                 Label(warning, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .frame(maxWidth: .infinity, alignment: .leading).transition(.lift)
             }
             if model.result != nil && !model.provisional {
-                HStack(spacing: 0) {
-                    barButton("阅读", image: "text.alignleft", id: "imageModuleRead") { showReader = true }
-                    barButton("查词", image: "character.book.closed", id: "imageModuleLookUp") { lookingUp = true }
-                    barButton("重新翻译", image: "arrow.clockwise", id: "imageModuleRetranslate") { model.translate(force: true) }
-                    barButton("分享", image: "square.and.arrow.up", id: "imageModuleShare") {
-                        if let image = model.renderedImage() { shared = .init(image: Image(uiImage: image)) }
-                    }
-                }.disabled(model.busy)
-                Text("双指缩放 · 点按译文核对").font(.caption2).foregroundStyle(.tertiary)
+                // One VStack, so the buttons and the hint come and go as one.
+                VStack(spacing: 10) {
+                    HStack(spacing: 0) {
+                        barButton("阅读", image: "text.alignleft", id: "imageModuleRead") { showReader = true }
+                        barButton("查词", image: "character.book.closed", id: "imageModuleLookUp") { lookingUp = true }
+                        barButton("重新翻译", image: "arrow.clockwise", id: "imageModuleRetranslate") { model.translate(force: true) }
+                        barButton("分享", image: "square.and.arrow.up", id: "imageModuleShare", bounce: shareBounce) {
+                            shareBounce += 1
+                            if let image = model.renderedImage() { shared = .init(image: Image(uiImage: image)) }
+                        }
+                    }.disabled(model.busy)
+                    Text("双指缩放 · 点按译文核对").font(.caption2).foregroundStyle(.tertiary)
+                }.transition(.lift(y: 6))
             }
-        }.padding(.horizontal, 16).padding(.vertical, 10).background(.bar)
-            .animation(.smooth(duration: 0.3), value: model.busy)
-            .animation(.smooth(duration: 0.3), value: model.upgraded)
+        }.padding(.horizontal, 16).padding(.vertical, 10).floatingBar()
+            .motion(.smooth(duration: 0.3), value: model.busy)
+            .motion(.smooth(duration: 0.3), value: model.upgraded)
+            .motion(.smooth(duration: 0.3), value: model.error)
+            .motion(.smooth(duration: 0.3), value: model.notice)
+            .motion(.smooth(duration: 0.3), value: model.result != nil)
+            .motion(.smooth(duration: 0.3), value: model.provisional)
     }
 
-    private func barButton(_ title: String, image: String, id: String, action: @escaping () -> Void) -> some View {
+    private func barButton(_ title: String, image: String, id: String, bounce: Int = 0, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             VStack(spacing: 3) {
                 // One icon height, so the four titles share a baseline.
                 Image(systemName: image).font(.system(size: 18)).frame(height: 24)
+                    .symbolEffect(.bounce, value: bounce)
                 Text(title).font(.caption2)
             }.frame(maxWidth: .infinity, minHeight: 44)
-        }.buttonStyle(.plain).foregroundStyle(theme.accent).accessibilityIdentifier(id)
+        }.buttonStyle(PressableStyle()).foregroundStyle(theme.accent).accessibilityIdentifier(id)
     }
 }
 

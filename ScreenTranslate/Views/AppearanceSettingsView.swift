@@ -54,6 +54,8 @@ struct AppearanceSettingsView: View {
             if let error { Section { ErrorBanner(message: error) } }
         }
         .settingsList()
+        // The colour picker row is a Form row, so it animates in by itself once this is on.
+        .motion(Motion.standard, value: store.settings.accentTheme == .custom)
         .navigationTitle("外观与颜色").navigationBarTitleDisplayMode(.inline)
     }
 

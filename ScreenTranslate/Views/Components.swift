@@ -34,14 +34,16 @@ extension EnvironmentValues {
 extension View {
     func readerSheet() -> some View {
         presentationDetents([.large]).presentationDragIndicator(.visible)
-            .presentationCornerRadius(28).presentationBackground(Theme.background)
+            .sheetSurface(Theme.background)
     }
 
     /// The look every settings list shares: taller rows than the system default,
     /// and less empty space above the first group and between groups.
     /// - Parameter icons: every row carries an icon, so rows get a little more height.
-    func settingsList(icons: Bool = false) -> some View {
-        modifier(SettingsListStyle(icons: icons))
+    /// - Parameter backdrop: on glass, the page's backdrop behind the list
+    ///   (the dictionary's lists) instead of the plain grouped background.
+    func settingsList(icons: Bool = false, backdrop: Bool = false) -> some View {
+        modifier(SettingsListStyle(icons: icons, backdrop: backdrop))
     }
 
     /// Only the spacing of `settingsList()`, for lists whose rows hold longer
@@ -81,16 +83,18 @@ enum ListMetrics {
 
 private struct SettingsListStyle: ViewModifier {
     @ScaledMetric private var rowHeight: CGFloat
+    private let backdrop: Bool
 
-    init(icons: Bool) {
+    init(icons: Bool, backdrop: Bool = false) {
         _rowHeight = ScaledMetric(wrappedValue: icons ? ListMetrics.iconRowHeight : ListMetrics.rowHeight,
                                   relativeTo: .body)
+        self.backdrop = backdrop
     }
 
     func body(content: Content) -> some View {
         content
             .listStyle(.insetGrouped)
-            .scrollContentBackground(.hidden).background(Theme.background)
+            .scrollContentBackground(.hidden).pageBackground(Theme.background, backdrop: backdrop)
             .environment(\.defaultMinListRowHeight, rowHeight)
             .groupedListSpacing()
     }
@@ -313,7 +317,7 @@ struct ResultContent: View {
         .sheet(isPresented: $showInformation) {
             TranslationInformationView(result: result)
                 .presentationDetents([.medium, .large]).presentationDragIndicator(.visible)
-                .presentationCornerRadius(28).presentationBackground(Theme.background)
+                .sheetSurface(Theme.background)
         }
     }
 

@@ -141,15 +141,15 @@ enum TranslationDocument {
         <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
         <meta name="color-scheme" content="\(colorScheme)">
         <title>读屏</title>
-        <style>
+        <style>\(WebFonts.faces(japanese: language == "ja"))
         :root { color-scheme:\(colorScheme); }
         body { margin:0; padding:14px max(18px, env(safe-area-inset-right)) max(24px, env(safe-area-inset-bottom)) max(18px, env(safe-area-inset-left)); background:var(--paper); color:var(--ink); -webkit-text-size-adjust:100%; font:\(reader.fontSize)px/\(reader.htmlLineHeight) \(reader.font.cssFamily); font-weight:\(reader.emphasized ? 500 : 400); line-break:strict; word-break:normal; }
         .reader { max-width:680px; margin:auto; }
-        .reader-header { display:flex; flex-wrap:wrap; justify-content:space-between; column-gap:8px; padding-bottom:8px; margin-bottom:12px; border-bottom:1px solid var(--line); font:500 13px/1.45 -apple-system, BlinkMacSystemFont, sans-serif; color:var(--muted); }
+        .reader-header { display:flex; flex-wrap:wrap; justify-content:space-between; column-gap:8px; padding-bottom:8px; margin-bottom:12px; border-bottom:1px solid var(--line); font:500 13px/1.45 \(WebFonts.system); color:var(--muted); }
         .reader-header strong { color:var(--ink); font-weight:600; }
         .reader-header .close-hint { flex-basis:100%; font-weight:400; font-size:12px; }
-        .target-note { margin:-4px 0 12px; font:400 13px/1.5 -apple-system, BlinkMacSystemFont, sans-serif; color:var(--muted); }
-        .reader-warning { padding:8px 12px; margin:0 0 12px; border-inline-start:3px solid var(--accent); background:var(--tint); color:var(--ink); font:400 14px/1.5 -apple-system,sans-serif; white-space:pre-wrap; }
+        .target-note { margin:-4px 0 12px; font:400 13px/1.5 \(WebFonts.system); color:var(--muted); }
+        .reader-warning { padding:8px 12px; margin:0 0 12px; border-inline-start:3px solid var(--accent); background:var(--tint); color:var(--ink); font:400 14px/1.5 \(WebFonts.systemShort); white-space:pre-wrap; }
         main { margin:0; }
         h1,p,li { white-space:pre-wrap; overflow-wrap:anywhere; margin:0 0 \(reader.paragraphSpacing)px; }
         h1 { font-size:\(reader.fontSize + 3)px; font-weight:600; }
@@ -188,8 +188,8 @@ enum TranslationDocument {
         #show-furigana, #show-original { position:absolute; width:1px; height:1px; opacity:0; }
         #show-furigana:checked + label, #show-original:checked + label { color:var(--accent); border-color:var(--accent); }
         #show-furigana:focus-visible + label, #show-original:focus-visible + label { outline:2px solid var(--accent); outline-offset:3px; }
-        label[for="show-furigana"], label[for="show-original"] { display:inline-flex; align-items:center; min-height:44px; box-sizing:border-box; margin:0 8px 18px 0; padding:0 16px; border:1px solid var(--line); border-radius:22px; background:var(--tint); color:var(--muted); font:500 14px/1.5 -apple-system, BlinkMacSystemFont, sans-serif; cursor:pointer; }
-        .reader-footer { margin:28px 0 0; padding-top:10px; border-top:1px solid var(--line); color:var(--muted); font:400 12px/1.5 -apple-system,sans-serif; font-variant-numeric:tabular-nums; }
+        label[for="show-furigana"], label[for="show-original"] { display:inline-flex; align-items:center; min-height:44px; box-sizing:border-box; margin:0 8px 18px 0; padding:0 16px; border:1px solid var(--line); border-radius:22px; background:var(--tint); color:var(--muted); font:500 14px/1.5 \(WebFonts.system); cursor:pointer; }
+        .reader-footer { margin:28px 0 0; padding-top:10px; border-top:1px solid var(--line); color:var(--muted); font:400 12px/1.5 \(WebFonts.systemShort); font-variant-numeric:tabular-nums; }
         main .src, main tr.src, .original { display:none; }
         #show-original:checked ~ main .src, #show-original:checked ~ .original { display:block; }
         #show-original:checked ~ main tr.src { display:table-row; }
@@ -224,8 +224,8 @@ enum TranslationDocument {
         <!doctype html><html lang="zh-Hans"><head><meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
         <meta name="color-scheme" content="\(scheme)"><title>读屏</title>
-        <style>
-        body { font: -apple-system-body; margin: 0; padding: 32px 24px; line-height: 1.6; }
+        <style>\(WebFonts.faces(japanese: false))
+        body { font: -apple-system-body; \(WebFonts.isNeeded ? "font-family: \(WebFonts.system); " : "")margin: 0; padding: 32px 24px; line-height: 1.6; }
         h1 { font-size: 1.2em; margin: 0 0 12px; }
         p { margin: 0 0 10px; color: #555; }
         @media (prefers-color-scheme: dark) { p { color: #aaa; } }

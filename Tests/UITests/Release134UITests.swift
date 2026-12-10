@@ -106,7 +106,7 @@ final class Release134UITests: XCTestCase {
         attach("1.3.4-语言优先级页面")
 
         // Drag 英语 above 日语 with the system reorder handle.
-        let handle = app.buttons.matching(NSPredicate(format: "label BEGINSWITH '重新排序' OR label BEGINSWITH 'Reorder'")).element(boundBy: 2)
+        let handle = app.buttons.matching(NSPredicate(format: "label CONTAINS '重新排序' OR label BEGINSWITH 'Reorder'")).element(boundBy: 2)
         XCTAssertTrue(handle.waitForExistence(timeout: 5))
         handle.press(forDuration: 0.6, thenDragTo: row(2), withVelocity: .slow, thenHoldForDuration: 0.4)
         XCTAssertEqual(row(1).value as? String, "中文"); XCTAssertEqual(row(2).value as? String, "英语")

@@ -9,6 +9,13 @@ import UIKit
 /// nothing to scroll, and the last thing on it just above the tab bar.
 @MainActor
 final class OneScreenSizeTests: XCTestCase {
+    // 2.4: the space under each page is read off the pixels; the theme
+    // colour's glow behind iOS 26 pages would make no two of them alike.
+    // A window snapshot does not draw glass, so a glass card's edge shows
+    // only with its card colour opaque.
+    override func setUp() async throws { LiquidGlass.backdropOverride = 0; LiquidGlass.cardOverride = 1 }
+    override func tearDown() async throws { LiquidGlass.backdropOverride = nil; LiquidGlass.cardOverride = nil }
+
     private struct Phone {
         var name: String, width: CGFloat, height: CGFloat, top: CGFloat, bottom: CGFloat
     }

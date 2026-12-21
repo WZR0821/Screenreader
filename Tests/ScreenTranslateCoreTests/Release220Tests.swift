@@ -202,9 +202,11 @@ final class Release220Tests: XCTestCase {
         XCTAssertThrowsError(try chat.finish()) { XCTAssertEqual($0 as? TranslationError, .incompleteTranslation) }
         _ = try chat.consume(line: #"data: {"choices":[{"delta":{"content":" 过去式: went"},"finish_reason":"stop"}]}"#)
         XCTAssertEqual(try chat.finish().text, "• 过去式: went")
-        // A compatible server that never sends finish_reason is believed when it closes.
+        // An EOF cannot certify a complete reply. Compatible endpoints may use [DONE].
         var plain = TranslationStreamAccumulator(style: .chatCompletions)
         _ = try plain.consume(line: #"data: {"choices":[{"delta":{"content":"你好，世界"}}]}"#)
+        XCTAssertThrowsError(try plain.finish())
+        _ = try plain.consume(line: "data: [DONE]")
         XCTAssertEqual(try plain.finish().text, "你好，世界")
         var responses = TranslationStreamAccumulator(style: .responses)
         _ = try responses.consume(line: #"data: {"type":"response.output_text.delta","delta":"Hi"}"#)
@@ -215,12 +217,12 @@ final class Release220Tests: XCTestCase {
         XCTAssertEqual(try anthropic.finish().text, "Hi")
     }
 
-    func testLinesSplitOnlyAtNewline() {
+    func testLinesSplitOnlyAtNewline() throws {
         var splitter = ServerEventLineSplitter()
         let raw = "data: {\"t\":\"a\u{2028}b\u{0085}c\"}\r\ndata: [DONE]\npartial"
         var lines: [String] = []
-        for byte in Array(raw.utf8) { if let line = splitter.push(byte) { lines.append(line) } }
-        if let rest = splitter.flush() { lines.append(rest) }
+        for byte in Array(raw.utf8) { if let line = try splitter.push(byte) { lines.append(line) } }
+        if let rest = try splitter.flush() { lines.append(rest) }
         XCTAssertEqual(lines, ["data: {\"t\":\"a\u{2028}b\u{0085}c\"}", "data: [DONE]", "partial"])
         var chat = TranslationStreamAccumulator(style: .chatCompletions)
         XCTAssertTrue(try chat.consume(line: "data: {\"choices\":[{\"delta\":{\"content\":\"一\u{2028}二\"}}]}"))

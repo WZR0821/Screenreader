@@ -95,7 +95,7 @@ struct DictionaryTabView: View {
 
     @ViewBuilder private var found: some View {
         if searching && results.isEmpty {
-            Section { ProgressView().frame(maxWidth: .infinity).listRowBackground(Color.clear) }
+            Section { ReaderLoading(title: "正在查词…").listRowBackground(Color.clear) }
         } else if results.isEmpty {
             Section {
                 ContentUnavailableView {
@@ -363,7 +363,7 @@ struct WordbookView: View {
         }
         .overlay {
             if dictionary.wordbook.isEmpty {
-                ContentUnavailableView("生词本是空的", systemImage: "star", description: Text("在词典卡上点星标，就会收进这里。"))
+                ReaderEmptyState(title: "生词本是空的", symbol: "star", detail: "在词典卡上点星标，就会收进这里。")
             }
         }
         .safeAreaInset(edge: .top) {
@@ -418,7 +418,7 @@ private struct ReviewDeck: Identifiable {
 struct FlashcardReviewView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.appTheme) private var theme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.readerReduceMotion) private var reduceMotion
     @State private var pile: [WordbookEntry]
     @State private var flipped = false
     @State private var leaving = false
@@ -648,7 +648,7 @@ private struct FlyAwayTransition: Transition {
     }
 
     private struct FlyAway: ViewModifier {
-        @Environment(\.accessibilityReduceMotion) private var reduceMotion
+        @Environment(\.readerReduceMotion) private var reduceMotion
         var active: Bool
         var sign: Double
 

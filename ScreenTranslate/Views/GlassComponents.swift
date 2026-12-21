@@ -2,16 +2,9 @@ import SwiftUI
 
 // MARK: - Liquid Glass (2.4.0, Docs/SPEC_2.4.0.md section 3)
 
-/// iOS 26 Liquid Glass. Every iOS 26 check lives in this file; the rest of the
-/// app asks these helpers and never writes `glassEffect` itself. On iOS 18, or
-/// when built with an SDK older than iOS 26, everything draws as 2.3.1 did.
-///
-/// The rules: system parts change with the SDK by themselves; the controls and
-/// cards the app draws become `.regular` glass (never `.clear`); text on glass
-/// keeps a wash of the card colour under it; no glass inside glass, so buttons
-/// in a glass card stay filled. The system glass follows 降低透明度 and
-/// 增强对比度 by itself; what the app draws around it reads them too and turns
-/// opaque, with a clear edge, when they are on.
+/// Navigation, interactive controls and floating bars may use system glass.
+/// Reading surfaces stay opaque. Reduced transparency or increased contrast
+/// selects the accessible fallback for custom controls.
 enum LiquidGlass {
     /// The system draws Liquid Glass. Worked out once: it cannot change while the app runs.
     static let isActive: Bool = {
@@ -65,19 +58,28 @@ enum LiquidGlass {
 }
 
 extension View {
-    /// A row of the dictionary's system lists. On glass a little of the page
-    /// comes through it, unless Reduce Transparency or Increase Contrast is on;
-    /// before iOS 26 it is the system's row.
+    /// A dictionary row always has a solid reading surface.
     func glassListRow() -> some View { modifier(GlassListRow()) }
 }
 
-private struct GlassListRow: ViewModifier {
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @Environment(\.colorSchemeContrast) private var contrast
+extension EnvironmentValues {
+    // UI tests can opt into the same fallback without changing system preferences.
+    static var reducedFixture: Bool {
+        #if DEBUG
+        DebugFixtures.enabled && ProcessInfo.processInfo.arguments.contains("--fixture-reduced")
+        #else
+        false
+        #endif
+    }
 
+    var readerReduceMotion: Bool { accessibilityReduceMotion || Self.reducedFixture }
+    var readerReduceTransparency: Bool { accessibilityReduceTransparency || Self.reducedFixture }
+}
+
+private struct GlassListRow: ViewModifier {
     func body(content: Content) -> some View {
         if LiquidGlass.isActive {
-            content.listRowBackground(reduceTransparency || contrast == .increased ? Theme.card : Theme.card.opacity(0.74))
+            content.listRowBackground(Theme.card)
         } else {
             content
         }
@@ -86,12 +88,9 @@ private struct GlassListRow: ViewModifier {
 
 // MARK: Cards
 
-/// A card in `shape`: `.regular` glass from iOS 26, with a light wash of the
-/// card colour under its text; before iOS 26, whatever `otherwise` draws (the
-/// card as it was). With 降低透明度 the glass gives way to the opaque card
-/// colour and a hairline edge; with 增强对比度 the glass keeps an edge you can see.
+/// Reading surfaces stay opaque. Interactive controls and overlays can use glass.
 struct GlassCardSurface<S: InsettableShape, Fallback: View>: ViewModifier {
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.readerReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var contrast
     let shape: S
     /// A colour the glass takes on, for a selected tile.
@@ -105,7 +104,7 @@ struct GlassCardSurface<S: InsettableShape, Fallback: View>: ViewModifier {
     func body(content: Content) -> some View {
         #if compiler(>=6.2)
         if #available(iOS 26.0, *), LiquidGlass.isActive {
-            if reduceTransparency {
+            if reduceTransparency || contrast == .increased || (readable && !interactive) {
                 content
                     .background(tint ?? .clear, in: shape)
                     .background(Theme.card, in: shape)
@@ -115,11 +114,6 @@ struct GlassCardSurface<S: InsettableShape, Fallback: View>: ViewModifier {
                     .background(readable && tint == nil ? Theme.card.opacity(LiquidGlass.cardReadability) : .clear, in: shape)
                     .clipShape(shape)
                     .glassEffect(Self.glass(tint: tint, interactive: interactive), in: shape)
-                    .overlay {
-                        if contrast == .increased {
-                            shape.strokeBorder(Color.primary.opacity(0.5), lineWidth: 1).allowsHitTesting(false)
-                        }
-                    }
             }
         } else {
             otherwise(AnyView(content))
@@ -189,20 +183,29 @@ extension View {
 
 // MARK: Buttons
 
-extension View {
-    /// The system glass button from iOS 26 (`prominent`: tinted with the
-    /// theme colour); before, whatever `otherwise` makes of it.
-    @ViewBuilder
-    func glassButton<Fallback: View>(prominent: Bool = false, @ViewBuilder otherwise: (Self) -> Fallback) -> some View {
+private struct AdaptiveGlassButton<Label: View, Fallback: View>: View {
+    @Environment(\.readerReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
+    let label: Label
+    let prominent: Bool
+    let otherwise: (Label) -> Fallback
+
+    @ViewBuilder var body: some View {
         #if compiler(>=6.2)
-        if #available(iOS 26.0, *), LiquidGlass.isActive {
-            if prominent { buttonStyle(.glassProminent) } else { buttonStyle(.glass) }
+        if #available(iOS 26.0, *), LiquidGlass.isActive, !reduceTransparency, contrast != .increased {
+            if prominent { label.buttonStyle(.glassProminent) } else { label.buttonStyle(.glass) }
         } else {
-            otherwise(self)
+            otherwise(label)
         }
         #else
-        otherwise(self)
+        otherwise(label)
         #endif
+    }
+}
+
+extension View {
+    func glassButton<Fallback: View>(prominent: Bool = false, @ViewBuilder otherwise: @escaping (Self) -> Fallback) -> some View {
+        AdaptiveGlassButton(label: self, prominent: prominent, otherwise: otherwise)
     }
 }
 
@@ -211,7 +214,7 @@ extension View {
 /// A bar that floats over the bottom of a page: glass with a margin on each
 /// side from iOS 26; before, the system bar material edge to edge.
 struct FloatingBar: ViewModifier {
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.readerReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var contrast
     var cornerRadius: CGFloat = 28
 
@@ -221,22 +224,19 @@ struct FloatingBar: ViewModifier {
         #if compiler(>=6.2)
         if #available(iOS 26.0, *), LiquidGlass.isActive {
             Group {
-                if reduceTransparency {
+                if reduceTransparency || contrast == .increased {
                     content.background(Theme.card, in: shape)
                         .overlay { shape.strokeBorder(Color(uiColor: .separator), lineWidth: contrast == .increased ? 1 : 0.5) }
                 } else {
                     content.glassEffect(.regular, in: shape)
-                        .overlay {
-                            if contrast == .increased { shape.strokeBorder(Color.primary.opacity(0.5), lineWidth: 1).allowsHitTesting(false) }
-                        }
                 }
             }
             .padding(.horizontal, 12).padding(.bottom, 6)
         } else {
-            content.background(.bar)
+            if reduceTransparency { content.background(Theme.card) } else { content.background(.bar) }
         }
         #else
-        content.background(.bar)
+        if reduceTransparency { content.background(Theme.card) } else { content.background(.bar) }
         #endif
     }
 }
@@ -247,7 +247,7 @@ struct TopNoticeBar: ViewModifier {
     @ViewBuilder
     func body(content: Content) -> some View {
         if LiquidGlass.isActive {
-            content.glassCard(RoundedRectangle(cornerRadius: 20, style: .continuous), fallback: Theme.background)
+            content.glassCard(RoundedRectangle(cornerRadius: 20, style: .continuous), fallback: Theme.background, readable: false)
                 .padding(.horizontal, 12).padding(.top, 4).padding(.bottom, 6)
         } else {
             content.background(Theme.background)
@@ -263,12 +263,11 @@ extension View {
     func topNoticeBar() -> some View { modifier(TopNoticeBar()) }
 
     /// A sheet's background: `color` and a corner radius of 28 before iOS 26.
-    /// From iOS 26 a sheet at half height is the system's glass, and turns
-    /// opaque by itself as it is pulled to full height; a colour would cover it.
+    /// Full text and history sheets use a solid base at every detent.
     @ViewBuilder
     func sheetSurface(_ color: Color = Theme.background) -> some View {
         if LiquidGlass.isActive {
-            self
+            presentationBackground(color)
         } else {
             presentationCornerRadius(28).presentationBackground(color)
         }
@@ -301,7 +300,7 @@ extension View {
     /// - Parameter backdrop: false keeps `color` on glass too.
     @ViewBuilder
     func pageBackground(_ color: Color = Theme.background, backdrop: Bool = true) -> some View {
-        if LiquidGlass.isActive && backdrop {
+        if LiquidGlass.isActive && backdrop && color == Theme.background {
             background { GlassBackdrop() }
         } else {
             background(color)
@@ -318,7 +317,7 @@ extension View {
 struct GlassBackdrop: View {
     @Environment(\.appTheme) private var theme
     @Environment(\.colorScheme) private var scheme
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.readerReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var contrast
 
     /// The glow's colour: the theme's own, or a cool grey for 石墨, whose

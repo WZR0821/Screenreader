@@ -679,11 +679,11 @@ struct APIClient {
                     try Task.checkCancellation()
                     guard splitter.bufferedBytes < 4 * 1024 * 1024 else { throw TranslationError.streamFailure("响应单行过长") }
                 }
-                guard let line = splitter.push(byte) else { continue }
+                guard let line = try splitter.push(byte) else { continue }
                 try Task.checkCancellation()
                 try handle(line)
             }
-            if let line = splitter.flush() { try handle(line) }
+            if let line = try splitter.flush() { try handle(line) }
             try Task.checkCancellation()
             if isEventStream == true { return try accumulator.finish() }
             return try Self.parseTranslation(Data(plainBody.joined(separator: "\n").utf8), style: style)
@@ -700,6 +700,7 @@ struct APIClient {
         guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw TranslationError.malformedResponse
         }
+        if let error = root["error"], !(error is NSNull) { throw TranslationError.malformedResponse }
         var text: String
         let warning: String? = nil
         if style == .anthropicMessages {
@@ -716,7 +717,7 @@ struct APIClient {
             else if let content = message["content"] as? [[String: Any]] {
                 text = content.compactMap { $0["text"] as? String }.joined(separator: "\n")
             } else { text = "" }
-            if first["finish_reason"] as? String == "length" { throw TranslationError.incompleteTranslation }
+            if let reason = first["finish_reason"] as? String, reason != "stop" { throw TranslationError.incompleteTranslation }
         } else {
             guard let output = root["output"] as? [[String: Any]] else {
                 throw TranslationError.malformedResponse
@@ -727,7 +728,7 @@ struct APIClient {
                 .filter { $0["type"] as? String == "output_text" }
                 .compactMap { $0["text"] as? String }
             text = parts.joined(separator: "\n")
-            if root["status"] as? String == "incomplete" { throw TranslationError.incompleteTranslation }
+            if let status = root["status"] as? String, status != "completed", status != "failed" { throw TranslationError.incompleteTranslation }
             if root["status"] as? String == "failed" { throw TranslationError.emptyResponse }
         }
         text = TranslationFormatting.normalized(text)

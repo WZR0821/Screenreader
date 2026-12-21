@@ -33,7 +33,7 @@ struct LanguagePacksView: View {
                     ForEach(TargetLanguage.allCases.filter { languages.contains($0) || $0 == target }) { Text($0.title).tag($0) }
                 }.accessibilityIdentifier("languagePackTargetPicker")
                 LabeledContent("状态", value: statusText).accessibilityIdentifier("languagePackStatus")
-                if checking || preparing { ProgressView(preparing ? "正在准备语言包…" : "正在检查…") }
+                if checking || preparing { ReaderLoading(title: preparing ? "正在准备语言包…" : "正在检查…") }
                 if status == .supported && source != target {
                     Button("下载语言包") {
                         failure = nil; notice = nil; preparing = true
@@ -44,7 +44,7 @@ struct LanguagePacksView: View {
             }.disabled(preparing)
             Section {
                 Text("语言包安装后可在本机离线快速翻译。下载由 iOS 提供，需要按系统提示确认。此页面不会发送文字或图片到 AI 服务。")
-                Text("快速模块和“读屏快速”快捷指令都用这些语言包；可在这里提前准备常用的语言组合。")
+                Text("语言包按所选方向检查。可为快速模块和快捷指令提前下载，切换原文与目标语言后请重新确认状态。")
                 if let notice { Label(notice, systemImage: "checkmark.circle").foregroundStyle(.green) }
                 if let failure { ErrorBanner(message: failure) }
             }.font(.footnote)

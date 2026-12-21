@@ -64,7 +64,7 @@ struct PromptSettingsView: View {
                         .font(.caption).frame(minHeight: 44).accessibilityIdentifier("resetPromptButton")
                 }.buttonStyle(.borderless)
             } header: { Text("\(selectedMode.title)的要求").sectionTitle() } footer: {
-                Text("留空即使用默认要求。可调整措辞与术语，事实、目标语言和排版结构仍会保留。保存后三套提示词同时用于 App 和操作按钮。")
+                Text("留空即使用默认要求。可调整措辞与术语，事实、目标语言和排版结构仍会保留。保存时不会发送请求。翻译时只发送本次使用的提示词，看图讲解还会发送图片。")
             }
             Section {
                 DisclosureGroup("可用变量") {

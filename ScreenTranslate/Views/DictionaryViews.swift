@@ -127,6 +127,7 @@ func dictionaryReading(_ reading: String, english: Bool) -> String {
 /// One dictionary entry: headword, reading, meanings grouped by part of
 /// speech, where they come from, and on request what an AI model adds.
 struct DictionaryEntryCard: View {
+    @Environment(\.readerReduceMotion) private var reducedMotion
     @Environment(\.appTheme) private var theme
     @ObservedObject var dictionary = DictionaryService.shared
     @ObservedObject private var voice = Pronunciation.shared
@@ -141,7 +142,7 @@ struct DictionaryEntryCard: View {
         VStack(alignment: .leading, spacing: 0) {
             if LiquidGlass.isActive {
                 // 2.4: the entry on a glass card, the AI tiles below it on the page.
-                entryBody.padding(18).frame(maxWidth: .infinity, alignment: .leading)
+                entryBody.padding(ReaderDesign.inset).frame(maxWidth: .infinity, alignment: .leading)
                     .glassCard(RoundedRectangle(cornerRadius: LiquidGlass.cardRadius, style: .continuous), fallback: Theme.card)
                     .reveal(0)
                 DictionaryAISection(entry: entry, context: context, store: store ?? SettingsStore.shared)
@@ -197,13 +198,13 @@ struct DictionaryEntryCard: View {
             Spacer(minLength: 0)
             Button { Pronunciation.speak(entry) } label: {
                 Image(systemName: "speaker.wave.2").font(.title3)
-                    .symbolEffect(.variableColor.iterative, isActive: voice.speaking == entry.id)
+                    .symbolEffect(.variableColor.iterative, isActive: !reducedMotion && voice.speaking == entry.id)
                     .frame(width: 44, height: 44).contentShape(Rectangle())
             }.foregroundStyle(theme.accent).accessibilityLabel("朗读").accessibilityIdentifier("dictionarySpeak")
             Button { withAnimation(Motion.animation()) { dictionary.toggleSaved(entry, sentence: context) } } label: {
                 Image(systemName: saved ? "star.fill" : "star").font(.title3)
-                    .contentTransition(.symbolEffect(.replace))
-                    .symbolEffect(.bounce, value: saved)
+                    .contentTransition(reducedMotion ? .identity : .symbolEffect(.replace))
+                    .symbolEffect(.bounce, value: !reducedMotion && saved)
                     .frame(width: 44, height: 44).contentShape(Rectangle())
             }.foregroundStyle(theme.accent).accessibilityLabel(saved ? "移出生词本" : "加入生词本")
                 .accessibilityIdentifier("dictionarySaveWord")
@@ -651,6 +652,7 @@ private struct DictionaryFormsTable: View {
 /// When the bundled dictionaries have no entry: AI 查词 writes one (kept on
 /// the phone), with the system translation and dictionary beside it.
 private struct DictionaryMissView: View {
+    @Environment(\.readerReduceMotion) private var reducedMotion
     @Environment(\.appTheme) private var theme
     @ObservedObject var dictionary = DictionaryService.shared
     let word: String
@@ -721,7 +723,7 @@ private struct DictionaryMissView: View {
                     VStack(alignment: .leading, spacing: 14) {
                         Label("AI 正在查“\(word)”", systemImage: "sparkles")
                             .font(.subheadline.weight(.medium)).foregroundStyle(theme.accent)
-                            .symbolEffect(.pulse, options: .repeating)
+                            .symbolEffect(.pulse, options: .repeating, isActive: !reducedMotion)
                         LoadingLines(widths: [0.45, 1, 0.8])
                     }
                     .padding(16).frame(maxWidth: .infinity, alignment: .leading)

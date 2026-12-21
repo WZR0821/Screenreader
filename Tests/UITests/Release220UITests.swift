@@ -74,6 +74,7 @@ final class Release220UITests: XCTestCase {
         let current = app.descendants(matching: .any)["actionButtonCurrentModule"].firstMatch
         XCTAssertTrue(current.waitForExistence(timeout: 5))
         XCTAssertTrue(current.label.contains("快速"), current.label)
+        for _ in 0..<3 where !app.buttons["importMainShortcut"].exists { app.swipeUp() }
         XCTAssertTrue(app.buttons["importMainShortcut"].exists)
         attach("2.2-操作按钮-读屏")
         for identifier in ["importFullShortcut", "importQuickShortcut", "importImageShortcut"] {

@@ -10,6 +10,13 @@ final class SettingsStore: ObservableObject {
         return SettingsStore()
     }()
     @Published private(set) var settings: AppSettings
+    @Published private(set) var historyUnavailable = false
+    private(set) var settingsUnavailable = false
+    var storageWarning: String? {
+        if settingsUnavailable { return "设置无法读取，已保留原数据。请恢复可用副本后重新打开读屏。" }
+        if historyUnavailable { return "翻译记录暂时无法读取，原文件已保留。请检查存储空间或恢复副本后重试。" }
+        return nil
+    }
     @Published private(set) var history: [TranslationResult] = []
     /// Provider entries that have an API key. Filled by `refreshKeys()`, which
     /// the settings pages call; nothing reads the keychain at launch.
@@ -34,11 +41,15 @@ final class SettingsStore: ObservableObject {
                                     in: .userDomainMask)[0].appendingPathComponent("ScreenTranslate", isDirectory: true)
         if let data = defaults.data(forKey: settingsKey),
            let saved = try? JSONDecoder().decode(AppSettings.self, from: data) { settings = saved }
-        else { settings = AppSettings() }
+        else {
+            settings = AppSettings()
+            settingsUnavailable = defaults.object(forKey: settingsKey) != nil
+        }
         refreshRecent()
     }
 
     func save(_ value: AppSettings, keys: [String: String]) throws {
+        guard !settingsUnavailable else { throw TranslationError.persistence }
         var value = value
         value.normalizePreferences()
         guard value.glossary.count <= 4_000 else { throw TranslationError.tooMuchGlossary }
@@ -63,7 +74,10 @@ final class SettingsStore: ObservableObject {
                 try keychain.write(key, account: account)
                 written.append(account)
             }
-            if !value.saveRecentResult && settings.saveRecentResult { try clearRecent() }
+            if !value.saveRecentResult && settings.saveRecentResult {
+                _ = try loadHistory()
+                try clearRecent()
+            }
             else if let trimmed { try writeHistory(trimmed); history = trimmed }
         } catch {
             var failed = false
@@ -220,7 +234,10 @@ final class SettingsStore: ObservableObject {
                 return [try JSONDecoder().decode(TranslationResult.self, from: Data(contentsOf: recentURL))]
             }
             return []
-        } catch { throw TranslationError.persistence }
+        } catch {
+            historyUnavailable = true
+            throw TranslationError.persistence
+        }
     }
 
     private func writeHistory(_ results: [TranslationResult]) throws {
@@ -228,6 +245,7 @@ final class SettingsStore: ObservableObject {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             try JSONEncoder().encode(results.map(\.historyValue)).write(to: historyURL,
                 options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            historyUnavailable = false
             // Once the new file is safely written, the legacy file is no longer authoritative.
             if FileManager.default.fileExists(atPath: recentURL.path) { try FileManager.default.removeItem(at: recentURL) }
         } catch { throw TranslationError.persistence }
@@ -239,13 +257,14 @@ final class SettingsStore: ObservableObject {
                 try FileManager.default.removeItem(at: url)
             }
             deletedResults.formUnion(history.map(\.id))
-            history = []; unsaved = nil
+            history = []; unsaved = nil; historyUnavailable = false
         } catch { throw TranslationError.persistence }
     }
 
     func refreshRecent() {
         guard settings.saveRecentResult else { history = []; return }
         guard let saved = try? loadHistory() else { return }
+        historyUnavailable = false
         history = Array(saved.prefix(settings.historyLimit))
         if !saved.isEmpty && !FileManager.default.fileExists(atPath: historyURL.path) {
             try? writeHistory(history)

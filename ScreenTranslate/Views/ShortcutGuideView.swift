@@ -35,14 +35,11 @@ struct ShortcutGuideContent: View {
         store.settings.actionModule(hasAIKey: !store.apiKey(for: store.settings.activeID).isEmpty)
     }
 
-    private func detail(_ module: AppModule) -> String {
-        let notify = store.settings.actionNotification
-        switch module {
-        case .quick: return notify ? "快速：在本机识字，用系统翻译，译文以通知显示。最快，不花额度。"
-            : "快速：在本机识字，用系统翻译，弹窗看原文和译文。最快，不花额度。"
-        case .ai: return notify ? "AI：用 AI 大模型翻译，译文以通知显示，点开在读屏里看段落和表格。最准确。"
-            : "AI：用 AI 大模型翻译，弹窗看全文，保留段落和表格。最准确。"
-        case .image: return "识图：打开读屏，擦掉截图上的原文，把译文写在原来的位置上。看得最清楚。"
+    private var behavior: String {
+        switch action.module {
+        case .quick: return "快速 · 当前应用上方弹窗"
+        case .ai: return "AI · 当前应用上方弹窗"
+        case .image: return "识图 · 打开原图页"
         }
     }
 
@@ -53,27 +50,30 @@ struct ShortcutGuideContent: View {
                     ShareLink(item: file) { Label("安装“读屏弹窗” · 推荐", systemImage: "rectangle.on.rectangle") }
                         .accessibilityIdentifier("importCardShortcut")
                 }
-                LabeledContent("现在按下会用") {
-                    Text(action.module.title).contentTransition(.numericText())
+                VStack(alignment: .leading, spacing: ReaderDesign.gap) {
+                    Text("跟随翻译页").font(ReaderDesign.caption).foregroundStyle(.secondary)
+                    if #available(iOS 26, *) {
+                        Text(behavior).font(ReaderDesign.title)
+                    } else {
+                        Text(action.module.title).font(ReaderDesign.title)
+                    }
+                    if let note = action.note { Text(note).font(ReaderDesign.caption) }
                 }
+                .accessibilityElement(children: .combine)
                 .accessibilityIdentifier("actionButtonCurrentModule")
+            } header: {
+                if #available(iOS 26, *) { Text("推荐入口").sectionTitle() }
+                else { Text("当前模块").sectionTitle() }
+            } footer: {
+                if #available(iOS 26, *) {
+                    Text("已绑定“读屏弹窗”可继续使用。快速缺包时点“查看详情”准备语言包。识图直接打开本次截图。实际绑定请在系统设置中查看。")
+                }
+            }
+            Section {
                 if let file = Bundle.main.url(forResource: "读屏", withExtension: "shortcut") {
                     ShareLink(item: file) { Label("安装“读屏”", systemImage: "square.and.arrow.down") }
                         .accessibilityIdentifier("importMainShortcut")
                 }
-            } header: {
-                Text("读屏 · 跟着 App 走").sectionTitle()
-            } footer: {
-                VStack(alignment: .leading, spacing: 6) {
-                    if #available(iOS 26, *) {
-                        Text("“读屏弹窗”跟随翻译页的选择，无需重新绑定。快速和 AI 在当前应用上方显示译文，可对照原文、原地重译。快速缺语言包时点“查看详情”准备。识图直接打开本次截图，不受“原图直译”开关影响。")
-                        Text("点“查看详情”打开读屏全文，可按原字号读长文、横滑宽表、看日语注音、缩放原图和分享文稿。点“切换语言”在同一页重译，右上角的更多按钮可进入逐段核对。")
-                    }
-                    Text(action.note ?? detail(action.module))
-                    Text("在读屏的翻译页选快速、AI 或识图，按操作按钮就用哪一个，不用换快捷指令。适合想使用通知、全文排版或直接打开识图的人。")
-                }
-            }
-            Section {
                 Toggle("用通知显示结果", isOn: notificationBinding)
                     .accessibilityIdentifier("actionNotificationToggle")
                 Toggle("先在系统卡片选语言（iOS 26）", isOn: Binding(get: { store.settings.actionLanguagePicker }, set: { on in
@@ -82,9 +82,10 @@ struct ShortcutGuideContent: View {
                 })).accessibilityIdentifier("actionLanguageToggle")
                     .disabled(store.settings.actionNotification)
             } header: {
-                Text("旧版“读屏”的结果显示").sectionTitle()
+                Text("原有入口 · 读屏").sectionTitle()
             } footer: {
                 VStack(alignment: .leading, spacing: 6) {
+                    Text("这两个开关仅供旧版“读屏”使用，不影响“读屏弹窗”。")
                     Text(notificationFooter)
                     if store.settings.actionNotification {
                         Text("点开已保存的通知结果，可在读屏里选语言重译。")
@@ -119,7 +120,7 @@ struct ShortcutGuideContent: View {
                     }
                 }
             } header: {
-                Text("单独的快捷指令").sectionTitle()
+                Text("独立入口").sectionTitle()
             } footer: {
                 Text("全文、快速、识图各有固定用途，可以绑到“轻\u{2060}点\u{2060}背\u{2060}面”（设置 → 辅助功能 → 触控 → 轻点背面）或放进控制中心。已经在用的不用重装，更新 App 后照常能用。")
             }

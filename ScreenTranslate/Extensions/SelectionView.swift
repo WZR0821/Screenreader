@@ -4,6 +4,7 @@ import SwiftUI
 /// Extensions have their own sandbox. Sharing text never implicitly authorizes
 /// uploading it, even when a DeepSeek key was saved on an earlier invocation.
 struct SelectionView: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     let text: String
     let allowsReplacement: Bool
     var systemHeader = false
@@ -20,34 +21,40 @@ struct SelectionView: View {
     private let keys = KeychainStore(service: "reader.selection.deepseek")
 
     var body: some View {
-        VStack(spacing: 12) {
+        VStack(spacing: ReaderDesign.controlSpacing) {
             if !systemHeader {
                 HStack {
-                    Label("读屏翻译", systemImage: "character.bubble").font(.headline)
+                    Label("读屏翻译", systemImage: "character.bubble").font(ReaderDesign.title)
                     Spacer()
                     Button("完成") { request = nil; finish(nil) }
                         .accessibilityIdentifier("selectionClose")
                 }
             }
             ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: ReaderDesign.contentSpacing) {
                     if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                         Text("没有收到文字，请在原应用里选中文字后再试。")
                     } else {
                         Text(text).lineLimit(4).foregroundStyle(.secondary).textSelection(.enabled)
-                        HStack {
+                        let pair = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout())
+                        pair {
                             Picker("原文", selection: $source) {
                                 ForEach(SourceLanguage.allCases) { Text($0.title).tag($0) }
                             }
-                            Image(systemName: "arrow.right").foregroundStyle(.secondary)
+                            Image(systemName: typeSize.isAccessibilitySize ? "arrow.down" : "arrow.right").foregroundStyle(.secondary).accessibilityHidden(true)
                             Picker("译文", selection: $target) {
                                 ForEach(TargetLanguage.allCases) { Text($0.title).tag($0) }
                             }
                         }
-                        Picker("翻译方式", selection: $ai) {
+                        let methodPicker = Picker("翻译方式", selection: $ai) {
                             Text("系统翻译").tag(false)
                             Text("DeepSeek").tag(true)
-                        }.pickerStyle(.segmented)
+                        }
+                        if typeSize.isAccessibilitySize {
+                            methodPicker.pickerStyle(.menu)
+                        } else {
+                            methodPicker.pickerStyle(.segmented)
+                        }
                         if ai {
                             Text("点翻译会把所选文字发送至 DeepSeek。此入口单独保管密钥。").font(.footnote)
                             if saved {
@@ -79,12 +86,12 @@ struct SelectionView: View {
                             Button("翻译") { clear(); request = UUID() }
                                 .buttonStyle(.borderedProminent).disabled(ai && key.isEmpty)
                         }
-                        if let error { Text(error).foregroundStyle(.red) }
+                        if let error { Label(error, systemImage: "exclamationmark.triangle").font(ReaderDesign.message).foregroundStyle(.primary) }
                         if !result.isEmpty {
                             Divider()
                             Text(result).font(.title3).textSelection(.enabled)
                             HStack {
-                                ShareLink(item: result) { Label("分享", systemImage: "square.and.arrow.up") }
+                                ShareLink(item: result) { Label("分享译文", systemImage: "square.and.arrow.up") }
                                 Spacer()
                                 if allowsReplacement { Button("用译文替换") { finish(result) } }
                             }
@@ -93,7 +100,7 @@ struct SelectionView: View {
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .padding()
+        .padding(ReaderDesign.inset).background(Color(uiColor: .systemBackground))
         .onAppear {
             guard !configured else { return }
             configured = true

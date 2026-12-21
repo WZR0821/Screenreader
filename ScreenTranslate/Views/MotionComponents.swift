@@ -20,23 +20,23 @@ enum Motion {
 
     /// For `withAnimation` in an action, where the environment is not at hand.
     @MainActor static func animation(_ base: Animation = standard) -> Animation {
-        UIAccessibility.isReduceMotionEnabled ? fade : base
+        UIAccessibility.isReduceMotionEnabled || EnvironmentValues.reducedFixture ? fade : base
     }
 }
 
-/// `animation(_:value:)` that fades instead with 减弱动态效果.
+/// Disable implicit animation with 减弱动态效果.
 private struct MotionAnimation<Value: Equatable>: ViewModifier {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.readerReduceMotion) private var reduceMotion
     var animation: Animation
     var value: Value
 
     func body(content: Content) -> some View {
-        content.animation(reduceMotion ? Motion.fade : animation, value: value)
+        content.animation(reduceMotion ? nil : animation, value: value)
     }
 }
 
 extension View {
-    /// Animates changes of `value`, and only fades with 减弱动态效果.
+    /// Animate value changes only when motion is enabled.
     func motion<Value: Equatable>(_ animation: Animation = Motion.standard, value: Value) -> some View {
         modifier(MotionAnimation(animation: animation, value: value))
     }
@@ -55,7 +55,7 @@ struct LiftTransition: Transition {
 }
 
 private struct LiftEffect: ViewModifier {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.readerReduceMotion) private var reduceMotion
     var active: Bool
     var y: CGFloat
     var scale: CGFloat
@@ -92,7 +92,7 @@ struct PressableStyle: ButtonStyle {
     }
 
     private struct PressableBody: View {
-        @Environment(\.accessibilityReduceMotion) private var reduceMotion
+        @Environment(\.readerReduceMotion) private var reduceMotion
         @Environment(\.isEnabled) private var isEnabled
         let configuration: ButtonStyleConfiguration
         let scale: CGFloat
@@ -104,7 +104,7 @@ struct PressableStyle: ButtonStyle {
             configuration.label
                 .opacity(isEnabled ? (pressed ? 0.72 : 1) : 0.4)
                 .scaleEffect(pressed && !reduceMotion ? scale : 1)
-                .animation(Motion.quick, value: configuration.isPressed)
+                .animation(reduceMotion ? nil : Motion.quick, value: configuration.isPressed)
         }
     }
 }
@@ -113,13 +113,13 @@ struct PressableStyle: ButtonStyle {
 /// first, the first time it appears: a word's page builds up headword,
 /// meanings and the AI tiles one after another in under 0.45 seconds.
 private struct Reveal: ViewModifier {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.readerReduceMotion) private var reduceMotion
     /// Nil: shown at once.
     var index: Int?
     @State private var shown = false
 
     func body(content: Content) -> some View {
-        if let index {
+        if let index, !reduceMotion {
             content
                 .opacity(shown ? 1 : 0)
                 .offset(y: shown || reduceMotion ? 0 : 10)
@@ -143,7 +143,7 @@ extension View {
 /// Streamed text that arrives line by line: each new line fades and rises in,
 /// instead of characters popping in one by one.
 struct StreamingLinesText: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.readerReduceMotion) private var reduceMotion
     let text: String
     var font: Font = .body
     var lineSpacing: CGFloat = 4
@@ -166,7 +166,7 @@ struct StreamingLinesText: View {
 
 /// Grey lines that breathe while an answer is on its way, in place of a spinner.
 struct LoadingLines: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.readerReduceMotion) private var reduceMotion
     var widths: [CGFloat] = [1, 0.86, 0.58]
 
     var body: some View {
@@ -186,14 +186,14 @@ struct LoadingLines: View {
 
 /// A faint moving edge in the colours of Apple Intelligence while the AI model works.
 struct AIWorkingGlow: ViewModifier {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.readerReduceMotion) private var reduceMotion
     var active: Bool
     var cornerRadius: CGFloat
     @State private var turn = false
 
     func body(content: Content) -> some View {
         content.overlay {
-            if active {
+            if active && !reduceMotion {
                 GeometryReader { proxy in
                     let side = hypot(proxy.size.width, proxy.size.height)
                     AngularGradient(colors: [.purple, .blue, .cyan, .mint, .orange, .pink, .purple], center: .center)
@@ -212,7 +212,7 @@ struct AIWorkingGlow: ViewModifier {
                 .onDisappear { turn = false }
             }
         }
-        .animation(.easeInOut(duration: 0.35), value: active)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.35), value: active)
     }
 }
 

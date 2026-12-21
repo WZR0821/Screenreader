@@ -108,12 +108,34 @@ private struct SettingsListStyle: ViewModifier {
     }
 }
 
+struct ReaderEmptyState: View {
+    let title: String
+    let symbol: String
+    let detail: String
+
+    var body: some View {
+        ContentUnavailableView {
+            Label(title, systemImage: symbol).font(ReaderDesign.title)
+        } description: {
+            Text(detail).font(ReaderDesign.message).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+struct ReaderLoading: View {
+    let title: String
+    var body: some View {
+        ProgressView { Text(title).font(ReaderDesign.message) }
+            .frame(maxWidth: .infinity)
+    }
+}
+
 struct Surface<Content: View>: View {
     @ViewBuilder var content: Content
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) { content }
-            .padding(18).frame(maxWidth: .infinity, alignment: .leading)
-            .background(Theme.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        VStack(alignment: .leading, spacing: ReaderDesign.contentSpacing) { content }
+            .padding(ReaderDesign.inset).frame(maxWidth: .infinity, alignment: .leading)
+            .background(Theme.card, in: RoundedRectangle(cornerRadius: ReaderDesign.radius, style: .continuous))
     }
 }
 
@@ -123,18 +145,22 @@ struct ErrorBanner: View {
         // Red marks the state; the message itself stays in the primary colour so
         // a long provider message remains easy to read.
         Label {
-            Text(message).font(.subheadline).foregroundStyle(.primary)
+            Text(message).font(ReaderDesign.message).foregroundStyle(.primary)
                 .fixedSize(horizontal: false, vertical: true)
         } icon: {
             Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.red)
         }
-        .padding(.horizontal, 14).padding(.vertical, 12).frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.red.opacity(0.1), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .padding(.horizontal, ReaderDesign.contentSpacing).padding(.vertical, ReaderDesign.controlSpacing)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.card, in: RoundedRectangle(cornerRadius: 14))
+        .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(Color.red.opacity(0.45)) }
+        .accessibilityElement(children: .combine)
         .accessibilityIdentifier("errorBanner")
     }
 }
 
 struct ResultContent: View {
+    @Environment(\.readerReduceMotion) private var reducedMotion
     @Environment(\.appTheme) private var theme
     @ScaledMetric(relativeTo: .body) private var textScale = 1.0
     @State private var showInformation = false
@@ -357,7 +383,7 @@ struct ResultContent: View {
             copyCount += 1
         } label: {
             Image(systemName: copied ? "checkmark" : "doc.on.doc").font(.system(size: 17)).frame(width: 44, height: 44)
-                .contentTransition(.symbolEffect(.replace))
+                .contentTransition(reducedMotion ? .identity : .symbolEffect(.replace))
         }.foregroundStyle(copied ? theme.accent : Color.secondary)
             .disabled(languageBusy)
             .accessibilityLabel("复制译文").accessibilityValue(copied ? "已复制" : "")
@@ -515,9 +541,10 @@ struct RecentResultView: View {
             }
             .groupedListSpacing()
             .overlay {
-                if !store.settings.saveRecentResult {
-                    ContentUnavailableView("翻译记录已关闭", systemImage: "clock",
-                        description: Text("可在设置的“缓存与记录”中开启。"))
+                if let issue = store.storageWarning {
+                    ErrorBanner(message: issue).padding()
+                } else if !store.settings.saveRecentResult {
+                    ReaderEmptyState(title: "翻译记录已关闭", symbol: "clock", detail: "可在设置的“缓存与记录”中开启。")
                 } else if filtered.isEmpty {
                     ContentUnavailableView(query.isEmpty ? "还没有翻译记录" : "没有匹配的记录", systemImage: query.isEmpty ? "clock" : "magnifyingglass",
                         description: Text(query.isEmpty ? "完成翻译后自动保存，最多保留 \(store.settings.historyLimit) 条。" : "试试其他原文或译文关键词。"))

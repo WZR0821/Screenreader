@@ -154,6 +154,14 @@ struct SettingsView: View {
 
     private var dataSettings: some View {
         Form {
+            if let issue = store.storageWarning {
+                Section {
+                    ErrorBanner(message: issue)
+                    if store.historyUnavailable {
+                        Button("重读翻译记录") { store.refreshRecent() }
+                    }
+                }
+            }
             Section {
                 Toggle("复用近期译文与识字", isOn: Binding(get: { store.settings.cacheTranslations }, set: { on in
                     guard apply({ $0.cacheTranslations = on }), !on else { return }
@@ -170,14 +178,14 @@ struct SettingsView: View {
                     }
                 }.accessibilityIdentifier("clearTranslationCache")
             } header: { Text("翻译速度").sectionTitle() } footer: {
-                Text("20 分钟内复用相同条件下的译文与识字结果。识字缓存最多 8 条，切换目标语言可继续复用；更换原文语言、方向或术语后重新识字。缓存仅存于内存，保留文字与位置，不保存图片。关闭后会立即清除缓存。")
+                Text("相同条件下可复用 20 分钟，识字缓存最多 8 条。关闭或清除只移除内存中的译文和识字结果，保留历史、生词本和密钥。查词记录和 AI 查词缓存请到“词典”设置管理。")
             }
             Section {
                 NavigationLink { SpeedLogView() } label: {
                     LabeledContent("速度记录", value: speedLogSummary)
                 }.accessibilityIdentifier("speedLogLink")
             } footer: {
-                Text("每次翻译记下识字、翻译各用了多久，方便看出慢在哪一步。")
+                Text("速度记录按阶段计时。翻译诊断只记请求次数、耗时和错误类别，两者可分别清除。")
             }
             Section {
                 Toggle("保存翻译记录", isOn: Binding(get: { store.settings.saveRecentResult }, set: { on in
@@ -185,7 +193,7 @@ struct SettingsView: View {
                     else { apply { $0.saveRecentResult = on } }
                 })).accessibilityIdentifier("saveRecentToggle")
                 Picker("保留条数", selection: Binding(get: { store.settings.historyLimit }, set: { limit in
-                    if limit < store.history.count { historyChange = .limit(limit) }
+                    if limit < store.settings.historyLimit { historyChange = .limit(limit) }
                     else { apply { $0.historyLimit = limit } }
                 })) {
                     ForEach([10, 30, 100], id: \.self) { Text("\($0) 条").tag($0) }
@@ -211,7 +219,7 @@ struct SettingsView: View {
                         if apply({ $0.saveRecentResult = false }) { notice = "已关闭翻译记录。" }
                     }
                 case .limit(let limit):
-                    Button("删除较早的 \(max(store.history.count - limit, 0)) 条", role: .destructive) {
+                    Button(store.history.count > limit ? "删除较早的 \(store.history.count - limit) 条" : "确认调整", role: store.history.count > limit ? .destructive : nil) {
                         apply { $0.historyLimit = limit }
                     }
                 }
@@ -238,7 +246,7 @@ struct SettingsView: View {
         switch change {
         case .clearAll: return "已保存的 \(count) 条记录会被删除，无法恢复。"
         case .disable: return "关闭后不再保存新的翻译，已保存的 \(count) 条记录也会被删除，无法恢复。"
-        case .limit(let limit): return "较早的 \(max(count - limit, 0)) 条记录会被删除，无法恢复。"
+        case .limit(let limit): return count > limit ? "较早的 \(count - limit) 条记录会被删除，无法恢复。" : "现有记录都将保留，超过新上限时才会删除最早的记录。"
         }
     }
 
@@ -269,7 +277,7 @@ struct SettingsView: View {
                 LabeledContent("操作按钮", value: actionButtonSummary)
                     .accessibilityIdentifier("actionButtonFollowsSummary")
             } header: { Text("模块").sectionTitle() } footer: {
-                Text("翻译页记住上次选的模块，下次打开还是它。装好“读屏”快捷指令后，按操作按钮也用这个模块：快速走系统翻译，AI 走大模型，识图打开读屏看原图。")
+                Text("翻译页记住上次选的模块，下次打开还是它。“读屏弹窗”和旧版“读屏”都跟随本次选择。具体绑定以系统设置为准。")
             }
             Section {
                 Toggle("AI 每次运行时选择排版", isOn: setting(\.askModeInShortcuts))
@@ -277,7 +285,7 @@ struct SettingsView: View {
                 Toggle("全文窗口附带原图直译", isOn: setting(\.imageOverlay))
                     .accessibilityIdentifier("imageOverlayToggle")
             } header: { Text("操作按钮").sectionTitle() } footer: {
-                Text("按操作按钮走 AI 时，用大模型翻译并在系统窗口里显示（在“设置 › 操作按钮”可改成用通知显示）。开启附带原图直译后，窗口里也能看译文盖在截图上的样子，打开会慢一点。")
+                Text("旧版“读屏”可在“操作按钮”里改成通知显示。“读屏弹窗”始终在当前应用上方显示 AI 结果。开启附带原图直译后，窗口里也能看译文盖在截图上的样子，打开会慢一点。")
             }
             Section {
                 NavigationLink { LanguagePacksView(source: store.settings.source, target: store.settings.target, languages: store.settings.enabledLanguages) } label: {

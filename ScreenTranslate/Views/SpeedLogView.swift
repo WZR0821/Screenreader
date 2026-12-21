@@ -10,9 +10,12 @@ struct SpeedLogView: View {
 
     var body: some View {
         List {
-            if records.isEmpty {
-                ContentUnavailableView("还没有记录", systemImage: "gauge.with.dots.needle.33percent",
-                    description: Text("用快速、AI、识图或操作按钮翻译一次，这里就会记下每一步用了多久。"))
+            let damaged = SpeedLog.unreadableRecords()
+            if damaged.speed || damaged.diagnostics {
+                ErrorBanner(message: "部分记录无法读取，已保留原数据。恢复副本或清除对应记录后可继续写入。")
+            }
+            if records.isEmpty && !damaged.speed {
+                ReaderEmptyState(title: "还没有记录", symbol: "gauge.with.dots.needle.33percent", detail: "用快速、AI、识图或操作按钮翻译一次，这里就会记下每一步用了多久。")
                     .listRowBackground(Color.clear)
                     .accessibilityIdentifier("speedLogEmpty")
             } else {
@@ -30,7 +33,7 @@ struct SpeedLogView: View {
                     Text("从开始识字算到译文可以看。操作按钮那一路不含系统弹出窗口本身的时间。记录只存在本机，最多 40 条。")
                 }
             }
-            if !diagnostics.isEmpty {
+            if !diagnostics.isEmpty || damaged.diagnostics {
                 Section {
                     ForEach(diagnostics.indices, id: \.self) { index in
                         Text(diagnostics[index].detail).font(.footnote).monospacedDigit()
@@ -38,7 +41,7 @@ struct SpeedLogView: View {
                     Button("清除诊断", role: .destructive) { clearDiagnostics = true }
                         .accessibilityIdentifier("clearDiagnostics")
                 } header: { Text("翻译诊断").sectionTitle() } footer: {
-                    Text("仅在本机保留最近 40 条。补跑按去重后的请求计数。清除诊断保留速度记录和历史译文。")
+                    Text("仅在本机保留最近 40 条，不含原文、截图或密钥。补跑按去重后的请求计数。清除诊断保留速度记录和历史译文。")
                 }
             }
         }
@@ -48,7 +51,7 @@ struct SpeedLogView: View {
         .listStyle(.insetGrouped)
         .settingsList().navigationTitle("速度记录").navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            if !records.isEmpty {
+            if !records.isEmpty || SpeedLog.unreadableRecords().speed {
                 Button("清除", role: .destructive) { confirmClear = true }
                     .accessibilityIdentifier("clearSpeedLog")
             }

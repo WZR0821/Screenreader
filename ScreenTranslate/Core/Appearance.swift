@@ -230,3 +230,21 @@ struct ReaderPreferences: Codable, Equatable {
         normalize()
     }
 }
+
+#if canImport(SwiftUI)
+import SwiftUI
+
+/// Shared by the app and the text selection extensions. Reading sizes remain user controlled.
+enum ReaderDesign {
+    static let title = Font.headline
+    static let action = Font.subheadline.weight(.semibold)
+    static let message = Font.subheadline
+    static let caption = Font.footnote
+    static let gap: CGFloat = 6
+    static let controlSpacing: CGFloat = 12
+    static let contentSpacing: CGFloat = 14
+    static let inset: CGFloat = 18
+    static let radius: CGFloat = 18
+    static let hit: CGFloat = 44
+}
+#endif

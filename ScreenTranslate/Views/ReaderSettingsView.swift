@@ -40,7 +40,19 @@ struct ReaderSettingsView: View {
                     VStack(alignment: .leading, spacing: reader.paragraphSpacing) {
                         Text("让译文读起来更舒服").font(reader.displayFont(scale: textScale, heading: true))
                         Text("保留原文的段落与重点。字号、行距和段距，可以按你的阅读习惯分别调整。")
-                        Text("• 标题清晰，列表有序\n• 原文逐行对照，方便核对")
+                        Divider()
+                        VStack(alignment: .leading, spacing: ReaderDesign.gap) {
+                            Text("双语对照").font(ReaderDesign.caption).foregroundStyle(.secondary)
+                            Text("Please keep your ticket.").font(reader.displayFont(scale: textScale * 0.82)).foregroundStyle(.secondary)
+                            Text("请保留车票。")
+                        }.accessibilityIdentifier("readerPairPreview")
+                        ScrollView(.horizontal) {
+                            Grid(alignment: .leading, horizontalSpacing: ReaderDesign.inset, verticalSpacing: reader.lineSpacing) {
+                                GridRow { Text("商品"); Text("数量"); Text("金额") }.fontWeight(.semibold)
+                                GridRow { Text("咖啡"); Text("2"); Text("960 円").gridColumnAlignment(.trailing) }
+                                GridRow { Text("抹茶"); Text("1"); Text("620 円") }
+                            }.monospacedDigit().fixedSize()
+                        }.accessibilityIdentifier("readerTablePreview")
                     }
                     .font(reader.displayFont(scale: textScale)).lineSpacing(reader.lineSpacing * textScale)
                     .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
@@ -49,8 +61,8 @@ struct ReaderSettingsView: View {
                 // A growing preview must not move a slider out from under the finger.
                 .frame(height: 190 * min(textScale, 1.5))
                 .accessibilityIdentifier("readerPreview")
-            } header: { Text("实时预览 · 可上下滚动").sectionTitle() } footer: {
-                Text("即选即保存，应用于阅读模式、翻译记录与下次全文窗口。原图直译按文字区域自动适配字号，可放大查看。")
+            } header: { Text("实时预览 · 单语、对照与表格").sectionTitle() } footer: {
+                Text("上下滚动查看全文字号下的样例，宽表可横滑。更改即保存，弹窗缩放不影响这里。")
             }
             Section {
                 Toggle("日语假名注音", isOn: Binding(get: { reader.showJapaneseFurigana }, set: { value in update { $0.showJapaneseFurigana = value } }))

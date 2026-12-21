@@ -137,7 +137,7 @@ final class ImageTranslationCanvasView: UIView {
     /// Everything at once and without animation (sharing, the document, tests).
     var immediate = false
     var preparedScene: ImageOverlayScene?
-    private var animates: Bool { !immediate && window != nil }
+    private var animates: Bool { !immediate && window != nil && !UIAccessibility.isReduceMotionEnabled }
 
     override init(frame: CGRect) {
         super.init(frame: frame)

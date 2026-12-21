@@ -197,6 +197,7 @@ struct AddModelView: View {
     @State private var fetched: [String] = []
     @State private var showFetched = false
     @State private var selectedModel: String?
+    @State private var submitted = false
     @State private var busy = false
     @State private var error: String?
     @State private var job: Task<Void, Never>?
@@ -261,12 +262,13 @@ struct AddModelView: View {
                 FetchedModelPicker(models: fetched, kept: kept) { selectedModel = $0 }.imageHandoffPresentation()
             }
         }
+        .interactiveDismissDisabled(busy || !typed.isEmpty)
         .onDisappear { stopConnection() }
     }
 
     private func add(_ id: String) {
         editing = false
-        guard !id.isEmpty, !kept.contains(id) else { return }
+        guard !busy, !submitted, !id.isEmpty, !kept.contains(id) else { return }
         do {
             try store.change {
                 $0.updateConfiguration(for: entryID) { configuration in
@@ -274,6 +276,7 @@ struct AddModelView: View {
                     configuration.upsert(SavedModel(id: id, style: configuration.style), provider: kind)
                 }
             }
+            submitted = true
             onAdded("已添加 \(id)。")
             dismiss()
         } catch { self.error = error.localizedDescription }
@@ -292,10 +295,10 @@ struct AddModelView: View {
         let id = UUID(); jobID = id
         editing = false; busy = true; error = nil
         let configuration = store.settings.configuration(for: entryID)
-        let apiKey = store.apiKey(for: entryID)
         job = Task {
             defer { if jobID == id { busy = false; job = nil; jobID = nil } }
             do {
+                let apiKey = try store.keychain.read(account: entryID)
                 let models = try await TranslationPipeline().client.models(configuration: configuration, apiKey: apiKey)
                 try Task.checkCancellation()
                 guard jobID == id else { return }
@@ -370,7 +373,7 @@ struct ModelDetailView: View {
                 if testing { Button("停止测试") { stopTesting() } }
                 testStatus
             } footer: {
-                Text("发送一句“Hello.”看这个模型能不能用，可能产生少量 API 费用。")
+                Text("仅发送测试文字“Hello.”，不发送图片或历史。费用以供应商账单为准。")
             }
             Section {
                 Button { activate() } label: {
@@ -470,10 +473,11 @@ struct ModelDetailView: View {
         // A request reads the top-level fields, so point them at this model.
         var configuration = store.settings.configuration(for: entryID)
         configuration.model = item.id; configuration.style = item.style; configuration.reasoning = item.reasoning
-        let apiKey = store.apiKey(for: entryID), base = store.settings
+        let base = store.settings
         job = Task {
             defer { if id == jobID { testing = false; job = nil; jobID = nil } }
             do {
+                let apiKey = try store.keychain.read(account: entryID)
                 let seconds = try await ConnectionCheck.run(settings: base, entryID: entryID,
                                                                 configuration: configuration, apiKey: apiKey)
                 if id == jobID { outcome = .passed(seconds) }

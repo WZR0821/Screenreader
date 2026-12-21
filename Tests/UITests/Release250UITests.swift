@@ -876,3 +876,101 @@ extension Release250UITests {
         XCTAssertTrue(app.buttons["originalPairsToggle"].waitForExistence(timeout: 8))
     }
 }
+
+extension Release250UITests {
+    func testStepThreeCancelSmallerHistoryLimitPreservesRows() {
+        start(["--fixture-history-limit"])
+        settings("dataSettingsLink")
+        let limit = button("historyLimitPicker")
+        reveal(limit)
+        let previous = limit.value as? String
+        for _ in 0..<2 {
+            limit.tap()
+            tap("10 条")
+            XCTAssertTrue(button("删除较早的 2 条").waitForExistence(timeout: 6))
+            tap("取消")
+            XCTAssertTrue(app.alerts.firstMatch.waitForNonExistence(timeout: 6))
+            XCTAssertEqual(limit.value as? String, previous)
+        }
+        shot("取消后保留十二条")
+    }
+
+    func testStepThreeProviderDraftSurvivesScreenshotHandoff() {
+        start(["--fixture-handoff", "--fixture-image-system"])
+        settings("apiSettingsLink")
+        tap("addProviderButton")
+        app.segmentedControls["addProviderMode"].buttons["自定义"].tap()
+        let name = app.textFields["providerNameField"]
+        XCTAssertTrue(name.waitForExistence(timeout: 6))
+        name.tap()
+        name.typeText("Draft300")
+        XCUIDevice.shared.press(.home)
+        XCTAssertTrue(app.wait(for: .runningBackground, timeout: 10))
+        app.activate()
+        XCTAssertTrue(app.staticTexts["pendingImageEditor"].waitForExistence(timeout: 10))
+        XCTAssertEqual(name.value as? String, "Draft300")
+        shot("外部截图等待模型草稿")
+        tap("cancelAddProvider")
+        XCTAssertTrue(button("closeImageModule").waitForExistence(timeout: 15))
+    }
+
+    func testStepThreeAX5ReducedDarkGuideAndReadingPreview() {
+        start(["--fixture-dark", "--fixture-reduced", "-UIPreferredContentSizeCategoryName",
+               "UICTContentSizeCategoryAccessibilityXXXL"])
+        tab("设置")
+        let guide = button("fullScreenShortcutLink")
+        reveal(guide)
+        guide.tap()
+        let module = app.descendants(matching: .any).matching(identifier: "actionButtonCurrentModule").firstMatch
+        XCTAssertTrue(module.waitForExistence(timeout: 8))
+        reveal(module)
+        XCTAssertTrue(module.label.contains("跟随翻译页"))
+        XCTAssertLessThanOrEqual(module.frame.maxX, app.frame.width)
+        shot("AX5-减少动效与透明度-操作按钮")
+        back()
+        let display = button("displaySettingsLink")
+        reveal(display)
+        display.tap()
+        reveal(button("readerSettingsLink"))
+        tap("readerSettingsLink")
+        let compact = app.switches["cardCompactScale"].firstMatch
+        reveal(compact)
+        XCTAssertTrue(compact.isEnabled)
+        let preview = app.scrollViews["readerPreview"].firstMatch
+        reveal(preview)
+        XCTAssertTrue(preview.isHittable)
+        XCTAssertLessThanOrEqual(preview.frame.maxX, app.frame.width)
+        shot("AX5-阅读设置")
+        let table = app.scrollViews["readerTablePreview"].firstMatch
+        for _ in 0..<8 where !table.isHittable { preview.swipeUp() }
+        XCTAssertTrue(table.isHittable)
+        let amount = app.staticTexts["960 円"].firstMatch
+        for _ in 0..<4 where !amount.isHittable { table.swipeLeft() }
+        XCTAssertTrue(amount.exists)
+        shot("AX5-阅读宽表")
+    }
+
+    func testStepThreeLandscapeInputAndKeyboardDismissal() {
+        start(["--fixture-reduced"])
+        defer { XCUIDevice.shared.orientation = .portrait }
+        let editor = app.textViews["sourceEditor"]
+        XCTAssertTrue(editor.waitForExistence(timeout: 8))
+        editor.tap()
+        editor.typeText("Tea")
+        XCUIDevice.shared.orientation = .landscapeLeft
+        let deadline = Date().addingTimeInterval(10)
+        while app.frame.width <= app.frame.height && Date() < deadline {
+            RunLoop.current.run(until: min(deadline, Date().addingTimeInterval(0.1)))
+        }
+        XCTAssertGreaterThan(app.frame.width, app.frame.height)
+        if button("完成").isHittable { tap("完成") }
+        let action = button("translateButton")
+        for _ in 0..<5 where !action.isHittable { app.swipeUp() }
+        XCTAssertTrue(action.isHittable)
+        XCTAssertTrue(action.isEnabled)
+        XCTAssertLessThanOrEqual(action.frame.maxX, app.frame.width)
+        shot("浅色-横屏主操作")
+        action.tap()
+        XCTAssertTrue(app.staticTexts["translationResult"].waitForExistence(timeout: 15))
+    }
+}

@@ -8,7 +8,7 @@ import UniformTypeIdentifiers
 /// with the translation on it.
 struct TranslationView: View {
     @Environment(\.appTheme) private var theme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.readerReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var typeSize
     @ObservedObject var store: SettingsStore
     @ObservedObject private var router = AppRouter.shared
@@ -247,7 +247,7 @@ struct TranslationView: View {
                 // 看图讲解: the model looks at the picture itself. Always there
                 // for a picture, and suggested when the text was hard to read.
                 Button { lookAtPicture() } label: {
-                    Label(canAskToLook ? "文字不清晰？让 AI 看图" : "让 AI 看图讲解", systemImage: "eye")
+                    Label(canAskToLook ? "文字不清晰？发图给 AI 讲解" : "发图给 AI 讲解", systemImage: "eye")
                 }.glassButton { $0 }
                     .font(.subheadline).frame(minHeight: 40).padding(.top, LiquidGlass.isActive ? 8 : 2)
                     .transition(.lift)
@@ -282,9 +282,9 @@ struct TranslationView: View {
                     .accessibilityLabel(module.detail)
                 if !stacked { Spacer(minLength: 4) }
                 // 2.2: the 读屏 shortcut takes the same path.
-                Label("操作按钮同步", systemImage: "button.programmable").labelStyle(.titleAndIcon)
+                Label("跟随模块", systemImage: "button.programmable").labelStyle(.titleAndIcon)
                     .font(.caption2).foregroundStyle(.tertiary)
-                    .accessibilityLabel("操作按钮也会用这个模式").accessibilityIdentifier("moduleFollowsActionButton")
+                    .accessibilityLabel("读屏弹窗和读屏快捷指令跟随这个模式").accessibilityIdentifier("moduleFollowsActionButton")
             }.font(.caption).foregroundStyle(.secondary).padding(.horizontal, 4)
                 .lineLimit(stacked ? nil : 1).minimumScaleFactor(0.8)
                 .fixedSize(horizontal: false, vertical: stacked)
@@ -337,7 +337,7 @@ struct TranslationView: View {
                 Button {
                     UIPasteboard.general.string = quick.output; quickCopied += 1; quick.recordIfNeeded()
                 } label: {
-                    Image(systemName: "doc.on.doc").symbolEffect(.bounce, value: quickCopied).frame(width: 40, height: 40)
+                    Image(systemName: "doc.on.doc").symbolEffect(.bounce, value: reduceMotion ? 0 : quickCopied).frame(width: 40, height: 40)
                 }
                     .disabled(quick.output.isEmpty).accessibilityLabel("复制译文").accessibilityIdentifier("quickCopy")
                     .sensoryFeedback(.success, trigger: quickCopied)
@@ -457,7 +457,7 @@ struct TranslationView: View {
             HStack(spacing: 6) {
                 Text(opensResult ? "查看译文" : (model.imageData != nil && model.text.isEmpty ? "识字并翻译" : "翻译"))
                 Image(systemName: opensResult ? "doc.text" : "arrow.right").accessibilityHidden(true)
-            }.font(.subheadline.weight(.semibold))
+            }.font(ReaderDesign.action)
                 .foregroundStyle(hasInput ? theme.onAccent : Color.secondary)
                 .padding(.horizontal, 6).frame(minHeight: 22)
         }.modifier(TranslateButtonLook(enabled: hasInput, accent: theme.accent))
@@ -572,10 +572,18 @@ struct TranslationView: View {
 
     // MARK: Shared pieces
 
+    private var aiInputLabel: String {
+        if model.imageData != nil && model.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && store.settings.visualProofread {
+            return "原文 · 校对时可能发送图片"
+        }
+        return "原文 · 仅发送文字"
+    }
+
     private var inputHeader: some View {
-        HStack(spacing: 10) {
-            Text("原文").font(.caption.weight(.medium)).foregroundStyle(.secondary)
-            Spacer()
+        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: ReaderDesign.gap)) : AnyLayout(HStackLayout(spacing: 10))
+        return layout {
+            Text(module == .ai ? aiInputLabel : "原文").font(.caption.weight(.medium)).foregroundStyle(.secondary)
+            if !typeSize.isAccessibilitySize { Spacer() }
             if !model.text.isEmpty {
                 Text("\(model.text.count) / 16000").font(.caption2.monospacedDigit())
                     .foregroundStyle(model.text.count > 16000 ? Color.orange : Color.secondary)
@@ -847,6 +855,7 @@ struct TranslationView: View {
     }
 
     private func openCamera() {
+        guard !cameraStarting, !showCamera, !model.busy else { return }
         editing = false
         guard UIImagePickerController.isSourceTypeAvailable(.camera) else {
             model.error = "当前设备无法使用相机，请选择照片或粘贴图片。"; return
@@ -855,7 +864,7 @@ struct TranslationView: View {
         Task { @MainActor in
             let granted = await CameraAccess.request()
             cameraStarting = false
-            guard !showImagePage, router.pendingImage == nil else { return }
+            guard !showImagePage, router.pendingImage == nil, router.tab == .translate else { return }
             if granted { cameraResult = nil; showCamera = true } else { cameraDenied = true }
         }
     }
@@ -1061,7 +1070,7 @@ private struct LiveTranslationReader: View {
                     }
                     if model.imageData != nil, !model.busy, model.result?.mode != .visual,
                        model.result?.uncertainOCR == true || model.ocrWarning != nil || model.error == TranslationError.noText.localizedDescription {
-                        Button(action: retryVisual) { Label("让 AI 看图", systemImage: "eye") }
+                        Button(action: retryVisual) { Label("发图给 AI 讲解", systemImage: "eye") }
                             .glassButton { $0 }
                             .frame(minHeight: 44).transition(.lift).accessibilityIdentifier("retryVisualMode")
                     }
@@ -1101,6 +1110,7 @@ private struct LiveTranslationReader: View {
 }
 
 private struct TranslationProgressContent: View {
+    @Environment(\.readerReduceMotion) private var reducedMotion
     @Environment(\.dynamicTypeSize) private var typeSize
     @ObservedObject var model: TranslationViewModel
 
@@ -1111,8 +1121,8 @@ private struct TranslationProgressContent: View {
             HStack(alignment: .top, spacing: 12) {
                 Image(systemName: model.phase == .recognizing ? "text.viewfinder" : "sparkles")
                     .font(.title3).foregroundStyle(.tint).padding(.top, 2)
-                    .symbolEffect(.pulse, options: .repeating)
-                    .contentTransition(.symbolEffect(.replace))
+                    .symbolEffect(.pulse, options: .repeating, isActive: !reducedMotion)
+                    .contentTransition(reducedMotion ? .identity : .symbolEffect(.replace))
                     .accessibilityHidden(true)
                 TimelineView(.periodic(from: model.startedAt, by: 1)) { context in
                     VStack(alignment: .leading, spacing: 5) {

@@ -15,7 +15,7 @@ struct LanguagesSettingsView: View {
                     let locked = isInUse(language)
                     Toggle(isOn: Binding(get: { enabled.contains(language) }, set: { on in set(language, on: on) })) {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(language.title)
+                            Text(language.cardTitle)
                             Text(locked ? "\(language.nativeName) · 正在使用" : language.nativeName)
                                 .font(.caption).foregroundStyle(.secondary)
                         }
@@ -28,8 +28,14 @@ struct LanguagesSettingsView: View {
             }
             Section {
                 Text("法语、意大利语这类用拉丁字母的语言一律照常翻译，结果里注明像是哪种语言；没开启的，开启后识字更准。韩语、俄语没开启时，读屏会说明并给出“开启并翻译”；读屏读不了的文字（如泰语、阿拉伯语）只说明是哪种语言，不发出请求。")
-                Text("快速模块用的系统翻译，第一次翻译某种语言时要按系统提示下载语言包。")
-            } header: { Text("说明").sectionTitle() }.font(.footnote)
+                Text("手动选择优先。使用自动识别时，按已开启的语言和优先级判断。")
+            } header: { Text("说明").sectionTitle() }.font(ReaderDesign.caption)
+            Section {
+                NavigationLink("语言优先级") { LanguagePriorityView(store: store) }
+                NavigationLink("本机语言包") {
+                    LanguagePacksView(source: store.settings.source, target: store.settings.target, languages: enabled)
+                }
+            } header: { Text("自动选向与离线翻译").sectionTitle() }
         }
         .settingsList()
         .navigationTitle("语言").navigationBarTitleDisplayMode(.inline)
@@ -94,6 +100,8 @@ struct DictionarySettingsView: View {
                     }
                 if let message = dictionary.storageError { ErrorBanner(message: message) }
                 if let notice { Label(notice, systemImage: "checkmark.circle").foregroundStyle(.green).font(.footnote) }
+            } footer: {
+                Text("清除最近查过只移除搜索记录。清除 AI 内容会移除缓存的查词和详解。两项都保留生词本、离线词库和密钥。")
             }
             Section {
                 VStack(alignment: .leading, spacing: 6) {

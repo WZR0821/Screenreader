@@ -45,7 +45,7 @@ struct AIModelsView: View {
                 }
                 .accessibilityIdentifier("addProviderButton")
             } header: { Text("供应商").sectionTitle() } footer: {
-                Text("每个供应商各自保存密钥、地址和模型。点开可以增删模型，或改接口格式和思考强度。")
+                Text("密钥、地址和模型按供应商分开保存。用量及费用以供应商账单为准。")
             }
         }
         .settingsList(icons: true)
@@ -64,11 +64,13 @@ struct AIModelsView: View {
     }
 
     @ViewBuilder private var activeFooter: some View {
-        if !store.keyedIDs.contains(settings.activeID) {
+        if store.keychainUnavailable {
+            Label("钥匙串暂时无法读取，请解锁设备后再试。", systemImage: "lock")
+        } else if !store.keyedIDs.contains(settings.activeID) {
             Label("这个供应商还没有填 API Key，填好后才能翻译。", systemImage: "exclamationmark.circle")
                 .foregroundStyle(.orange).accessibilityIdentifier("missingKeyHint")
-        } else if settings.translationService == .system {
-            Text("翻译服务目前选的是“系统翻译”：App 内的快速翻译不经过这里的模型，操作按钮仍然用它。")
+        } else {
+            Text("密钥已保存。点供应商和模型可测试连接。快速翻译只用本机语言包。")
         }
     }
 

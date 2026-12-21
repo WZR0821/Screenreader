@@ -19,7 +19,11 @@ enum SpeedLog {
     static func add(_ record: SpeedRecord) {
         defer { NotificationCenter.default.post(name: changed, object: nil) }
         lock.lock(); defer { lock.unlock() }
-        let saved = defaults.data(forKey: key).flatMap { try? JSONDecoder().decode([SpeedRecord].self, from: $0) } ?? []
+        let saved: [SpeedRecord]
+        if let data = defaults.data(forKey: key) {
+            guard let existing = try? JSONDecoder().decode([SpeedRecord].self, from: data) else { return }
+            saved = existing
+        } else { saved = [] }
         if let data = try? JSONEncoder().encode(SpeedRecord.adding(record, to: saved)) { defaults.set(data, forKey: key) }
     }
 
@@ -179,8 +183,17 @@ extension SpeedLog {
     static func diagnose(_ item: TranslationDiagnostic) {
         defer { NotificationCenter.default.post(name: changed, object: nil) }
         lock.lock(); defer { lock.unlock() }
+        if let data = defaults.data(forKey: diagnosticKey),
+           (try? JSONDecoder().decode([TranslationDiagnostic].self, from: data)) == nil { return }
         let next = Array(([item] + diagnostics()).prefix(diagnosticLimit))
         if let bytes = try? JSONEncoder().encode(next) { defaults.set(bytes, forKey: diagnosticKey) }
+    }
+
+    static func unreadableRecords() -> (speed: Bool, diagnostics: Bool) {
+        lock.lock(); defer { lock.unlock() }
+        let speed = defaults.data(forKey: key).map { (try? JSONDecoder().decode([SpeedRecord].self, from: $0)) == nil } ?? false
+        let diagnostics = defaults.data(forKey: diagnosticKey).map { (try? JSONDecoder().decode([TranslationDiagnostic].self, from: $0)) == nil } ?? false
+        return (speed, diagnostics)
     }
 
     static func clearDiagnostics() {

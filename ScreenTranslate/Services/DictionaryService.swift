@@ -34,11 +34,19 @@ final class DictionaryService: ObservableObject {
     @Published private var notes = NoteArchive()
     @Published private var wordbookError: String?
     @Published private var cacheError: String?
-    var storageError: String? { wordbookError ?? cacheError }
+    private var unreadableNotes = false
+    private var unreadableEntries = false
+    private var unreadableHistory = false
+    var storageError: String? {
+        if let wordbookError { return wordbookError }
+        if unreadableHistory { return "最近查过无法读取，已暂停写入。恢复副本后请重开读屏。" }
+        if unreadableNotes || unreadableEntries { return "部分 AI 缓存无法读取，已保留原文件。请恢复副本或清除 AI 缓存后重试。" }
+        return cacheError
+    }
     private var unreadableWordbook = false
     /// AI 查词 replies by the word asked and by the headword, newest last.
     @Published private var aiEntries: [AIEntryRecord] = []
-    var hasAIContent: Bool { !notes.values.isEmpty || !aiEntries.isEmpty }
+    var hasAIContent: Bool { unreadableNotes || unreadableEntries || !notes.values.isEmpty || !aiEntries.isEmpty }
     private let directory: URL
     private let defaults: UserDefaults
     private let historyKey = "screenTranslate.dictionary.history"
@@ -73,11 +81,17 @@ final class DictionaryService: ObservableObject {
             } else if let legacy = try? JSONDecoder().decode([String: String].self, from: data) {
                 // Earlier files have no timestamps. All legacy entries precede every new write.
                 notes = NoteArchive(values: legacy, order: legacy.keys.sorted())
-            }
+            } else { unreadableNotes = true }
+        } else if FileManager.default.fileExists(atPath: notesURL.path) { unreadableNotes = true }
+        if FileManager.default.fileExists(atPath: aiEntriesURL.path) {
+            do { aiEntries = try JSONDecoder().decode([AIEntryRecord].self, from: Data(contentsOf: aiEntriesURL)) }
+            catch { unreadableEntries = true }
         }
-        aiEntries = (try? JSONDecoder().decode([AIEntryRecord].self, from: Data(contentsOf: aiEntriesURL))) ?? []
-        if let data = defaults.data(forKey: historyKey), let saved = try? JSONDecoder().decode([DictionaryHistoryItem].self, from: data) {
-            history = saved
+        if defaults.object(forKey: historyKey) != nil {
+            if let data = defaults.data(forKey: historyKey),
+               let saved = try? JSONDecoder().decode([DictionaryHistoryItem].self, from: data) {
+                history = saved
+            } else { unreadableHistory = true }
         } else if let words = defaults.stringArray(forKey: legacyRecentsKey) {
             // Fill in what 2.0.0 did not keep; a word the dictionary no longer finds is dropped.
             history = words.prefix(30).compactMap { word in store.lookup(word).first.map { DictionaryHistoryItem($0) } }
@@ -120,6 +134,7 @@ final class DictionaryService: ObservableObject {
     // MARK: 最近查过
 
     func noteLookup(_ entry: DictionaryEntry) {
+        guard !unreadableHistory else { return }
         history.removeAll { $0.id == entry.id || $0.headword == entry.headword }
         history.insert(DictionaryHistoryItem(entry), at: 0)
         history = Array(history.prefix(50))
@@ -128,9 +143,10 @@ final class DictionaryService: ObservableObject {
 
     func removeHistory(_ id: String) { history.removeAll { $0.id == id }; saveHistory() }
 
-    func clearHistory() { history = []; defaults.removeObject(forKey: historyKey) }
+    func clearHistory() { unreadableHistory = false; history = []; defaults.removeObject(forKey: historyKey) }
 
     private func saveHistory() {
+        guard !unreadableHistory else { return }
         if let data = try? JSONEncoder().encode(history) { defaults.set(data, forKey: historyKey) }
     }
 
@@ -178,8 +194,9 @@ final class DictionaryService: ObservableObject {
 
     /// 生词本 as a file to share: CSV for spreadsheets, or tab-separated text
     /// that Anki imports as front and back.
-    func export(anki: Bool) throws -> URL {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("wordbook-export", isDirectory: true)
+    func export(anki: Bool, directory: URL? = nil) throws -> URL {
+        guard !unreadableWordbook else { throw TranslationError.persistence }
+        let folder = directory ?? FileManager.default.temporaryDirectory.appendingPathComponent("wordbook-export", isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let url = folder.appendingPathComponent(anki ? "读屏生词本-Anki.txt" : "读屏生词本.csv")
         let text: String
@@ -207,7 +224,9 @@ final class DictionaryService: ObservableObject {
                  field(word.added.formatted(.iso8601.year().month().day()))].joined(separator: ",")
             }.joined(separator: "\n")
         }
-        try Data(text.utf8).write(to: url, options: .atomic)
+        let bytes = Data(text.utf8)
+        try bytes.write(to: url, options: .atomic)
+        guard try Data(contentsOf: url) == bytes else { throw TranslationError.persistence }
         return url
     }
 
@@ -224,7 +243,7 @@ final class DictionaryService: ObservableObject {
     }
 
     func saveNote(_ text: String, for key: String) {
-        guard DictionaryReplyCheck.isUsable(text) else { return }
+        guard !unreadableNotes, DictionaryReplyCheck.isUsable(text) else { return }
         var next = notes
         next.values[key] = text
         next.order.removeAll { $0 == key }
@@ -241,9 +260,9 @@ final class DictionaryService: ObservableObject {
     func clearNotes() -> Bool {
         do {
             if FileManager.default.fileExists(atPath: notesURL.path) { try FileManager.default.removeItem(at: notesURL) }
-            notes = NoteArchive()
+            notes = NoteArchive(); unreadableNotes = false
             if FileManager.default.fileExists(atPath: aiEntriesURL.path) { try FileManager.default.removeItem(at: aiEntriesURL) }
-            aiEntries = []
+            aiEntries = []; unreadableEntries = false
             cacheError = nil
             return true
         } catch {
@@ -267,7 +286,7 @@ final class DictionaryService: ObservableObject {
 
     func saveAIEntry(_ reply: String, query: String, entry: DictionaryEntry) {
         let keys = Array(Set([Self.aiKey(query), Self.aiKey(entry.headword)]).filter { !$0.isEmpty })
-        guard !keys.isEmpty else { return }
+        guard !unreadableEntries, !keys.isEmpty else { return }
         var next = aiEntries.filter { Set($0.keys).isDisjoint(with: keys) }
         next.append(AIEntryRecord(keys: keys, reply: reply, query: query))
         if next.count > 500 { next.removeFirst(next.count - 500) }

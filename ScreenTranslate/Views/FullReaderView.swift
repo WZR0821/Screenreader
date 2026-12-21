@@ -33,9 +33,9 @@ struct FullReaderView: View {
             }
             if let page {
                 ReaderDocumentView(page: page, session: session, working: working, showSource: showSource, loaded: $loaded)
-                    .overlay { if !loaded { ProgressView("正在排版…") } }
+                    .overlay { if !loaded { ReaderLoading(title: "正在排版…") } }
             } else {
-                ProgressView("正在排版…").frame(maxWidth: .infinity, maxHeight: .infinity)
+                ReaderLoading(title: "正在排版…").frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         .onChange(of: session.pending?.id, initial: true) { _, id in if id != nil { adjusting = true } }

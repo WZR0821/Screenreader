@@ -10,6 +10,7 @@ struct AddProviderView: View {
     @State private var customDraft = ProviderSetupForm.Draft()
     @State private var connecting = false
     @State private var showHelp = false
+    @State private var finished = false
 
     private enum Mode: String, CaseIterable, Identifiable {
         case preset = "预设", custom = "自定义"
@@ -86,6 +87,8 @@ struct AddProviderView: View {
     }
 
     private func finish(_ message: String) {
+        guard !finished else { return }
+        finished = true
         onAdded(message)
         dismiss()
     }
@@ -113,6 +116,7 @@ struct ProviderSetupForm: View {
     @State private var fetched: [String] = []
     @State private var showFetched = false
     @State private var advanced = false
+    @State private var submitted = false
     @State private var loaded = false
     @State private var busy = false
     @State private var notice: String?
@@ -153,7 +157,7 @@ struct ProviderSetupForm: View {
             Section {
                 Button("测试连接") { testConnection() }.accessibilityIdentifier("testConnectionButton")
             } footer: {
-                Text("用上面填写的内容发送一句“Hello.”，可能产生少量 API 费用。")
+                Text("仅发送测试文字“Hello.”，不发送图片或历史。费用以供应商账单为准。")
             }
             .disabled(busy)
             if !isCustom {
@@ -189,7 +193,9 @@ struct ProviderSetupForm: View {
             stopConnection()
         }
         // Typed details are not lost to a stray swipe; 取消 still closes the sheet.
-        .interactiveDismissDisabled(busy || !(key.isEmpty && name.isEmpty && modelID.isEmpty))
+        .interactiveDismissDisabled(busy || !key.isEmpty || !name.isEmpty || !modelID.isEmpty || baseURL != kind.defaultURL || style != kind.defaultStyle)
+        .onChange(of: draft) { _, _ in notice = nil; error = nil }
+        .onChange(of: key) { _, _ in notice = nil; error = nil }
     }
 
     @ViewBuilder private var presetFields: some View {
@@ -287,11 +293,13 @@ struct ProviderSetupForm: View {
     }
 
     private func add() {
+        guard !busy, !submitted, canAdd else { return }
         editing = false
         let value = draft
         do {
             let title = isCustom ? (value.name ?? kind.title) : kind.title
             let result = try store.addProvider(kind, configuration: value, key: key)
+            submitted = true
             finish(result.activated ? "已添加 \(title)，现在用它翻译。" : "已添加 \(title)。要用它，点“换模型”。")
         } catch { self.error = error.localizedDescription; notice = nil }
     }

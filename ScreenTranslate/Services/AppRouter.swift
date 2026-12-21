@@ -132,7 +132,7 @@ private struct ImageHandoffPresentation: ViewModifier {
             .safeAreaInset(edge: .top) {
                 if editor && router.pendingImage != nil {
                     Text("已暂存最新截图。结束编辑后自动打开，截图保留两分钟。")
-                        .font(.footnote).padding(8).background(.regularMaterial)
+                        .font(ReaderDesign.caption).padding(8).background(Theme.card)
                         .accessibilityIdentifier("pendingImageEditor")
                 }
             }

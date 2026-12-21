@@ -365,6 +365,7 @@ private extension TranslationError {
 }
 
 struct ImageModulePage: View {
+    @Environment(\.readerReduceMotion) private var reducedMotion
     @Environment(\.dismiss) private var dismiss
     @Environment(\.appTheme) private var theme
     @ObservedObject private var router = AppRouter.shared
@@ -398,7 +399,7 @@ struct ImageModulePage: View {
                     .id(model.openID)
                     // The zoom view inside keeps its own identifier, imageTranslationZoom.
                 } else if model.error == nil {
-                    ProgressView("正在准备原图").frame(maxWidth: .infinity, maxHeight: .infinity)
+                    ReaderLoading(title: "正在准备原图").frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     Color.clear
                 }
@@ -570,7 +571,7 @@ struct ImageModulePage: View {
             let layout = typeSize.isAccessibilitySize ? AnyLayout(HStackLayout(spacing: 4)) : AnyLayout(VStackLayout(spacing: 3))
             layout {
                 Image(systemName: image).font(.body)
-                    .symbolEffect(.bounce, value: bounce)
+                    .symbolEffect(.bounce, value: reducedMotion ? 0 : bounce)
                 Text(title).font(.caption2).fixedSize(horizontal: false, vertical: true)
             }.frame(maxWidth: .infinity, minHeight: 44)
         }.buttonStyle(PressableStyle()).foregroundStyle(theme.accent).accessibilityIdentifier(id)

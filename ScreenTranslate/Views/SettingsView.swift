@@ -1,9 +1,11 @@
 import SwiftUI
 
 struct SettingsView: View {
+    @ObservedObject private var dictionary = DictionaryService.shared
     @ObservedObject var store: SettingsStore
     // Every page here applies a change as soon as it is made.
     @State private var glossary = ""
+    @State private var latestSpeed = SpeedLog.all().first
     @State private var notice: String?
     @State private var error: String?
     @State private var historyChange: HistoryChange?
@@ -50,7 +52,7 @@ struct SettingsView: View {
                         groupTitle("数据与帮助")
                         group(rows: 3) {
                             overviewLink("缓存与记录", value: store.settings.saveRecentResult ? "\(store.history.count) 条" : "已关闭", icon: "clock.fill", color: .orange, id: "dataSettingsLink", position: .first, edge: margin) { dataSettings }
-                            overviewLink("词典", value: "生词 \(DictionaryService.shared.wordbook.count) 个", icon: "character.book.closed.fill", color: .brown, id: "dictionarySettingsLink", position: .middle, edge: margin) { DictionarySettingsView(store: store) }
+                            overviewLink("词典", value: "生词 \(dictionary.wordbook.count) 个", icon: "character.book.closed.fill", color: .brown, id: "dictionarySettingsLink", position: .middle, edge: margin) { DictionarySettingsView(store: store) }
                             overviewLink("使用说明", icon: "questionmark", color: .blue, id: "usageGuideLink", position: .last, edge: margin) { UsageGuideView() }
                         }
                     }
@@ -195,8 +197,9 @@ struct SettingsView: View {
         }.settingsList()
             .navigationTitle("缓存与记录").navigationBarTitleDisplayMode(.inline)
             .safeAreaInset(edge: .top, spacing: 0) { feedback }
-            .confirmationDialog(historyChangeTitle, isPresented: Binding(get: { historyChange != nil }, set: { if !$0 { historyChange = nil } }),
-                                titleVisibility: .visible, presenting: historyChange) { change in
+            .alert(historyChangeTitle, isPresented: Binding(get: { historyChange != nil }, set: { if !$0 { historyChange = nil } }),
+                                presenting: historyChange) { change in
+                Button("取消", role: .cancel) {}
                 switch change {
                 case .clearAll:
                     Button("清空记录", role: .destructive) {
@@ -215,7 +218,10 @@ struct SettingsView: View {
             } message: { change in
                 Text(historyChangeMessage(change))
             }
-            .onAppear { notice = nil; error = nil }
+            .onAppear { notice = nil; error = nil; latestSpeed = SpeedLog.all().first }
+            .onReceive(NotificationCenter.default.publisher(for: SpeedLog.changed).receive(on: RunLoop.main)) { _ in
+                latestSpeed = SpeedLog.all().first
+            }
             .task { await refreshCacheStats() }
     }
 
@@ -286,7 +292,7 @@ struct SettingsView: View {
                 }.accessibilityIdentifier("aiLayoutPicker")
                 Picker("表达风格", selection: setting(\.tone)) {
                     ForEach(TranslationTone.allCases) { Text($0.title).tag($0) }
-                }
+                }.accessibilityIdentifier("tonePicker")
                 Toggle("识字不清时看图校对", isOn: setting(\.visualProofread))
                     .accessibilityIdentifier("visualProofreadToggle")
                 Toggle("过滤屏幕控件", isOn: setting(\.cleanScreenText))
@@ -318,13 +324,14 @@ struct SettingsView: View {
         }
         .onChange(of: editing) { _, focused in if !focused { commitGlossary() } }
         .onAppear { glossary = store.settings.glossary; notice = nil; error = nil }
-        .onDisappear { commitGlossary() }
+        .modifier(UnsavedChangesGuard(hasChanges: glossary.count > 4_000, save: { apply { $0.glossary = glossary } }))
+        .onDisappear { if glossary.count <= 4_000 { commitGlossary() } }
     }
 
     private var feedback: some View { SettingsFeedback(error: error, notice: notice) }
 
     private var speedLogSummary: String {
-        guard let latest = SpeedLog.all().first else { return "暂无" }
+        guard let latest = latestSpeed else { return "暂无" }
         return "上次 \(SpeedRecord.format(latest.total))"
     }
 

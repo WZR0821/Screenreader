@@ -20,7 +20,7 @@ struct LocalTranslationPlan {
         parts = result
         var firstIndex: [String: Int] = [:], sourceIndices: [Int: Int] = [:]
         var requests: [Request] = []
-        for (index, part) in result.enumerated() where !part.text.isEmpty {
+        for (index, part) in result.enumerated() where !part.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             if let existing = firstIndex[part.text] { sourceIndices[index] = existing }
             else {
                 firstIndex[part.text] = index; sourceIndices[index] = index
@@ -33,7 +33,7 @@ struct LocalTranslationPlan {
     func completedParts(responseIDs: Set<Int>) -> Int { sourceIndices.values.filter { responseIDs.contains($0) }.count }
     func restored(_ responses: [Int: String]) throws -> String {
         try parts.enumerated().map { index, part in
-            guard !part.text.isEmpty else { return part.separator }
+            guard !part.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return part.text + part.separator }
             guard let sourceIndex = sourceIndices[index], let translated = responses[sourceIndex],
                   !translated.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 throw TranslationError.incompleteSystemTranslation

@@ -20,10 +20,14 @@ struct CameraCaptureView: UIViewControllerRepresentable {
         func imagePickerControllerDidCancel(_ picker: UIImagePickerController) { captured(nil) }
         func imagePickerController(_ picker: UIImagePickerController,
                                    didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
-            guard let image = info[.originalImage] as? UIImage, let data = image.jpegData(compressionQuality: 0.9) else {
+            guard let image = info[.originalImage] as? UIImage else {
                 captured(.failure(TranslationError.invalidImage)); return
             }
-            captured(.success(data))
+            Task { @MainActor [captured] in
+                let data = await Task.detached(priority: .userInitiated) { image.jpegData(compressionQuality: 0.9) }.value
+                guard let data else { captured(.failure(TranslationError.invalidImage)); return }
+                captured(.success(data))
+            }
         }
     }
 }

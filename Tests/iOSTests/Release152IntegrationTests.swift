@@ -46,7 +46,7 @@ final class Release152IntegrationTests: XCTestCase {
     func testThePageOpensWithTheTranslationAloneAndTheButtonShowsTheSource() async throws {
         let html = TranslationDocument.html(screenshotResult())
         let page = String(decoding: html, as: UTF8.self)
-        XCTAssertTrue(page.contains("id=\"show-original\"><label for=\"show-original\" class=\"original-toggle\">对照原文</label>"))
+        XCTAssertTrue(page.contains("id=\"show-original\"><label for=\"show-original\" class=\"original-toggle\" lang=\"zh-Hans\">对照原文</label>"))
         XCTAssertFalse(page.contains("<script"), "Quick Look runs no scripts")
         let view = try await load(html)
         let initial = try await visibleSources(view)
@@ -87,5 +87,47 @@ final class Release152IntegrationTests: XCTestCase {
         // The stylesheet always names #show-original; the button is the input.
         XCTAssertFalse(page.contains("id=\"show-original\""), "Nothing differs from the translation: no button")
         XCTAssertFalse(page.contains("class=\"src\""))
+    }
+}
+
+extension Release152IntegrationTests {
+    @MainActor func testFullReaderKeepsLegacyLayoutAndSharesWithoutSessionLinks() async throws {
+        var settings = AppSettings()
+        settings.reader = .init(textSize: .large, spacing: .relaxed, showOriginal: true)
+        settings.appearance = .dark
+        let id = UUID()
+        let blocks: [ReadingBlock] = [
+            .init(id: 1, text: "列车时刻表", kind: .heading, original: "Train schedules"),
+            .init(id: 2, text: "快车\n普通车", original: "Express\nLocal"),
+            .init(id: 3, text: "请先买票", kind: .listItem, original: "Buy tickets"),
+            .init(id: 4, text: "车站\t出发\t到达\t票价", kind: .tableHeader, original: "Station\tDeparts\tArrives\tFare"),
+            .init(id: 5, text: "东京\t08:10\t10:20\t1000", kind: .tableRow, original: "Tokyo\t08:10\t10:20\t1000")
+        ]
+        var result = screenshotResult()
+        result.blocks = blocks
+        result.original = "Train schedules"
+        result.translated = blocks.map(\.text).joined(separator: "\n")
+        let page = ReaderPage(result: result, settings: settings, image: nil, timing: "共 1.2 秒", id: id,
+                              readingFirst: true, compareImage: false)
+        let html = String(decoding: page.html, as: UTF8.self)
+        XCTAssertTrue(html.contains(id.uuidString))
+        XCTAssertTrue(html.contains("在本页重译"))
+        XCTAssertFalse(html.contains("打开读屏重译"))
+        let view = try await load(page.html)
+        let rows = try await view.evaluateJavaScript("[...document.querySelectorAll('.flow > div')].map(el => el.textContent)") as? [String]
+        XCTAssertEqual(rows, ["Express", "快车", "Local", "普通车"])
+        let wide = try await view.evaluateJavaScript("const w=document.querySelector('.table-scroll'); w.scrollWidth > w.clientWidth") as? Bool
+        XCTAssertEqual(wide, true)
+        let expected = try await view.evaluateJavaScript("""
+            document.querySelector('li').textContent.includes('请先买票') &&
+            document.querySelector('.reader-footer').textContent === '共 1.2 秒' &&
+            getComputedStyle(document.body).fontSize === '20px' &&
+            getComputedStyle(document.body).backgroundColor === 'rgb(28, 28, 30)'
+            """) as? Bool
+        XCTAssertEqual(expected, true)
+        let shared = String(decoding: page.sharedHTML(), as: UTF8.self)
+        XCTAssertFalse(shared.contains(id.uuidString))
+        XCTAssertFalse(shared.contains("screenreader-translate:"))
+        XCTAssertTrue(shared.contains("东京"))
     }
 }

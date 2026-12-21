@@ -22,14 +22,18 @@ enum ClipboardInput {
                     return .image(bytes)
                 }
                 try Task.checkCancellation()
-                if let bytes = try? await fileData(from: provider, type: type), try validImage(bytes) {
-                    return .image(bytes)
-                }
+                do {
+                    let bytes = try await fileData(from: provider, type: type)
+                    if try validImage(bytes) { return .image(bytes) }
+                } catch TranslationError.imageTooLarge { throw TranslationError.imageTooLarge }
+                catch { try Task.checkCancellation() }
             }
             if provider.canLoadObject(ofClass: UIImage.self),
-               let image = try? await image(from: provider),
-               let bytes = image.pngData(), try validImage(bytes) {
-                return .image(bytes)
+               let image = try? await image(from: provider) {
+                try Task.checkCancellation()
+                guard image.size.width * image.size.height * image.scale * image.scale <= 100_000_000
+                    else { throw TranslationError.imageTooLarge }
+                if let bytes = image.pngData(), try validImage(bytes) { return .image(bytes) }
             }
         }
         try Task.checkCancellation()
@@ -37,8 +41,8 @@ enum ClipboardInput {
         if offeredImage { throw TranslationError.clipboardImageUnavailable }
         if !imagesOnly {
             for provider in providers where provider.canLoadObject(ofClass: NSString.self) {
-                let value: String = try await withCheckedThrowingContinuation { continuation in
-                    _ = provider.loadObject(ofClass: NSString.self) { object, error in
+                let value: String = try await loadCancellable { continuation in
+                    provider.loadObject(ofClass: NSString.self) { object, error in
                         if let error { continuation.resume(throwing: error) }
                         else if let text = object as? String { continuation.resume(returning: text) }
                         else { continuation.resume(throwing: TranslationError.emptyText) }
@@ -48,6 +52,30 @@ enum ClipboardInput {
             }
         }
         throw imagesOnly ? TranslationError.imageRequired : TranslationError.emptyText
+    }
+
+    private final class Transfer: @unchecked Sendable {
+        private let lock = NSLock()
+        private var progress: Progress?
+        private var cancelled = false
+        func install(_ value: Progress) {
+            lock.lock(); progress = value; let stop = cancelled; lock.unlock()
+            if stop { value.cancel() }
+        }
+        func cancel() {
+            lock.lock(); cancelled = true; let pending = progress; lock.unlock()
+            pending?.cancel()
+        }
+    }
+
+    private static func loadCancellable<T>(_ start: (CheckedContinuation<T, Error>) -> Progress) async throws -> T {
+        let transfer = Transfer()
+        return try await withTaskCancellationHandler {
+            try Task.checkCancellation()
+            let value: T = try await withCheckedThrowingContinuation { transfer.install(start($0)) }
+            try Task.checkCancellation()
+            return value
+        } onCancel: { transfer.cancel() }
     }
 
     private static func validImage(_ data: Data) throws -> Bool {
@@ -61,8 +89,8 @@ enum ClipboardInput {
     }
 
     private static func image(from provider: NSItemProvider) async throws -> UIImage {
-        try await withCheckedThrowingContinuation { continuation in
-            _ = provider.loadObject(ofClass: UIImage.self) { object, error in
+        try await loadCancellable { continuation in
+            provider.loadObject(ofClass: UIImage.self) { object, error in
                 if let image = object as? UIImage { continuation.resume(returning: image) }
                 else { continuation.resume(throwing: error ?? TranslationError.invalidImage) }
             }
@@ -70,7 +98,7 @@ enum ClipboardInput {
     }
 
     private static func fileData(from provider: NSItemProvider, type: String) async throws -> Data {
-        try await withCheckedThrowingContinuation { continuation in
+        try await loadCancellable { continuation in
             provider.loadFileRepresentation(forTypeIdentifier: type) { url, error in
                 do {
                     guard let url else { throw error ?? TranslationError.invalidImage }
@@ -84,7 +112,7 @@ enum ClipboardInput {
     }
 
     private static func data(from provider: NSItemProvider, type: String) async throws -> Data {
-        try await withCheckedThrowingContinuation { continuation in
+        try await loadCancellable { continuation in
             provider.loadDataRepresentation(forTypeIdentifier: type) { data, error in
                 if let error { continuation.resume(throwing: error) }
                 else if let data { continuation.resume(returning: data) }

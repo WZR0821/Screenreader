@@ -8,7 +8,10 @@ struct OCRReviewView: View {
     let apply: ([Int: String]) -> Void
     @State private var drafts: [Int: String] = [:]
     @State private var confirmed = Set<Int>()
-    @State private var crops: [Int: Data] = [:]
+    @State private var crops: [Int: UIImage] = [:]
+    @State private var showDiscard = false
+    @State private var expandedItem: Int?
+    private var dirty: Bool { !confirmed.isEmpty || items.contains { (drafts[$0.id] ?? $0.text) != $0.text } }
     @FocusState private var editing: Int?
 
     var body: some View {
@@ -20,7 +23,7 @@ struct OCRReviewView: View {
                 }
                 ForEach(items) { item in
                     Section {
-                        if let data = crops[item.id], let image = UIImage(data: data) {
+                        if let image = crops[item.id] {
                             Image(uiImage: image).resizable().scaledToFit().frame(maxWidth: .infinity, maxHeight: 260)
                                 .accessibilityLabel("待复核文字的原图区域")
                         }
@@ -30,9 +33,25 @@ struct OCRReviewView: View {
                             .textInputAutocapitalization(.never).autocorrectionDisabled()
                             .accessibilityIdentifier("reviewText-\(item.id)")
                         if !item.alternatives.isEmpty {
-                            Menu("其他识字候选") {
-                                ForEach(item.alternatives, id: \.self) { alternative in
-                                    Button(alternative) { drafts[item.id] = alternative; confirmed.remove(item.id) }
+                            Button {
+                                editing = nil
+                                expandedItem = expandedItem == item.id ? nil : item.id
+                            } label: {
+                                HStack {
+                                    Text("其他识字候选")
+                                    Spacer()
+                                    Image(systemName: expandedItem == item.id ? "chevron.up" : "chevron.down")
+                                }.contentShape(Rectangle())
+                            }
+                            .accessibilityIdentifier("ocrAlternatives-\(item.id)")
+                            .accessibilityValue(expandedItem == item.id ? "已展开" : "已收起")
+                            if expandedItem == item.id {
+                                ForEach(Array(item.alternatives.enumerated()), id: \.offset) { _, alternative in
+                                    Button(alternative) {
+                                        drafts[item.id] = alternative
+                                        confirmed.remove(item.id)
+                                        expandedItem = nil
+                                    }
                                 }
                             }
                         }
@@ -44,7 +63,7 @@ struct OCRReviewView: View {
                 }
             }.groupedListSpacing().navigationTitle("复核不确定文字").navigationBarTitleDisplayMode(.inline)
                 .toolbar {
-                    ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                    ToolbarItem(placement: .cancellationAction) { Button("取消") { if dirty { showDiscard = true } else { dismiss() } } }
                     ToolbarItem(placement: .confirmationAction) {
                         Button("应用 \(confirmed.count) 项") {
                             apply(Dictionary(uniqueKeysWithValues: items.filter { confirmed.contains($0.id) }.map { ($0.id, drafts[$0.id] ?? $0.text) }))
@@ -53,13 +72,18 @@ struct OCRReviewView: View {
                     }
                     ToolbarItemGroup(placement: .keyboard) { Spacer(); Button("完成") { editing = nil } }
                 }
+                .interactiveDismissDisabled(dirty)
+                .alert("放弃本次复核？", isPresented: $showDiscard) {
+                    Button("放弃修改", role: .destructive) { dismiss() }
+                    Button("继续编辑", role: .cancel) {}
+                }
                 .task {
                     crops = await Task.detached(priority: .userInitiated) { Self.makeCrops(imageData, items: items) }.value
                 }
         }
     }
 
-    nonisolated private static func makeCrops(_ data: Data, items: [OCRReviewItem]) -> [Int: Data] {
+    nonisolated private static func makeCrops(_ data: Data, items: [OCRReviewItem]) -> [Int: UIImage] {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
               let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
                 kCGImageSourceCreateThumbnailFromImageAlways: true,
@@ -67,12 +91,12 @@ struct OCRReviewView: View {
                 kCGImageSourceThumbnailMaxPixelSize: 4096
               ] as CFDictionary) else { return [:] }
         let w = Double(image.width), h = Double(image.height)
-        var output: [Int: Data] = [:]
+        var output: [Int: UIImage] = [:]
         for item in items {
             let box = item.box
             let rect = CGRect(x: box.x * w, y: (1 - box.y - box.height) * h, width: box.width * w, height: box.height * h)
                 .insetBy(dx: -10, dy: -10).intersection(CGRect(x: 0, y: 0, width: w, height: h)).integral
-            if let crop = image.cropping(to: rect) { output[item.id] = UIImage(cgImage: crop).pngData() }
+            if let crop = image.cropping(to: rect) { output[item.id] = UIImage(cgImage: crop) }
         }
         return output
     }

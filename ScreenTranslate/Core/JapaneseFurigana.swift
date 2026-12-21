@@ -22,6 +22,19 @@ enum JapaneseFurigana {
         ["ja", "ja-jp", "japanese", "日语", "日本語"].contains(target.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
     }
 
+    /// Shortcuts displays plain SwiftUI text. Keep readings out of the stored translation.
+    static func inlineReading(_ text: String) -> String {
+        let value = text as NSString
+        var cursor = 0, output = ""
+        for note in annotations(for: text) {
+            let end = NSMaxRange(note.range)
+            output += value.substring(with: NSRange(location: cursor, length: end - cursor))
+            output += "（" + note.reading + "）"
+            cursor = end
+        }
+        return output + value.substring(from: cursor)
+    }
+
     static func annotations(for text: String) -> [Annotation] {
         guard text.contains(where: isKanji) else { return [] }
         if let cached = cache.values.object(forKey: text as NSString) { return cached.annotations }

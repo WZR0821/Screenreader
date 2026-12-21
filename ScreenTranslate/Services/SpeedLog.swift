@@ -4,9 +4,10 @@ import Foundation
 /// own process, so the steps of one 读屏 shortcut run can be timed across
 /// its actions: the first action marks the start, later ones read it.
 enum SpeedLog {
+    static let changed = Notification.Name("ScreenTranslate.speedLogChanged")
     private static let key = "screenTranslate.speedLog"
     private static let runKey = "screenTranslate.speedLog.run"
-    private static let lock = NSLock()
+    private static let lock = NSRecursiveLock()
     nonisolated(unsafe) static var defaults: UserDefaults = .standard
 
     static func all() -> [SpeedRecord] {
@@ -16,12 +17,14 @@ enum SpeedLog {
     }
 
     static func add(_ record: SpeedRecord) {
+        defer { NotificationCenter.default.post(name: changed, object: nil) }
         lock.lock(); defer { lock.unlock() }
         let saved = defaults.data(forKey: key).flatMap { try? JSONDecoder().decode([SpeedRecord].self, from: $0) } ?? []
         if let data = try? JSONEncoder().encode(SpeedRecord.adding(record, to: saved)) { defaults.set(data, forKey: key) }
     }
 
     static func clear() {
+        defer { NotificationCenter.default.post(name: changed, object: nil) }
         lock.lock(); defer { lock.unlock() }
         defaults.removeObject(forKey: key)
     }
@@ -61,6 +64,7 @@ enum SpeedLog {
 
     /// Records how long a step took and when it ended.
     static func mark(_ name: String, seconds: Double, now: Date = Date()) {
+        lock.lock(); defer { lock.unlock() }
         var run = currentRun(now: now)
         run.marks[name] = seconds
         run.lastStep = now

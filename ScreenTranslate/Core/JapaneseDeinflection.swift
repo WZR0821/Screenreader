@@ -125,6 +125,9 @@ enum JapaneseDeinflection {
     /// The word itself first, then shallower guesses before deeper ones.
     static func candidates(_ word: String, depth: Int = 4) -> [Candidate] {
         var result = [Candidate(term: word, kind: .any, reasons: [])]
+        if depth > 0, let base = ["した":"する", "して":"する", "します":"する", "きます":"くる"][word] {
+            result.append(Candidate(term: base, kind: .verb, reasons: [word == "した" ? "过去式" : word == "して" ? "て形" : "敬体"]))
+        }
         var frontier = result
         var seen: Set<String> = [word]
         for _ in 0..<depth {

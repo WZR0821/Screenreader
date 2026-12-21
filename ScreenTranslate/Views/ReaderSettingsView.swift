@@ -18,6 +18,7 @@ struct ReaderSettingsView: View {
 
     var body: some View {
         Form {
+            if let error { Section { ErrorBanner(message: error) } }
             Section {
                 adjustment("字号", value: reader.fontSize, range: ReaderPreferences.fontSizeRange,
                            id: "readerFontSize") { value in update { $0.customFontSize = value } }
@@ -65,7 +66,7 @@ struct ReaderSettingsView: View {
                 Picker("间距预设", selection: spacingPreset) {
                     ForEach(ReaderSpacing.allCases) { Text($0.title).tag(Optional($0)) }
                     Text("自定义").tag(nil as ReaderSpacing?)
-                }.pickerStyle(.segmented).accessibilityIdentifier("readerSpacingPicker")
+                }.modifier(AdaptivePickerStyle()).accessibilityIdentifier("readerSpacingPicker")
                 adjustment("行间距", value: reader.lineSpacing, range: ReaderPreferences.lineSpacingRange,
                            id: "readerLineSpacing") { value in update { $0.customLineSpacing = value } }
                 adjustment("段落间距", value: reader.paragraphSpacing, range: ReaderPreferences.paragraphSpacingRange,
@@ -79,9 +80,8 @@ struct ReaderSettingsView: View {
                 Button("恢复默认排版") { update { $0 = ReaderPreferences() } }
                     .accessibilityIdentifier("resetReaderPreferences")
             } header: { Text("原文与恢复").sectionTitle() } footer: {
-                Text("全文窗口里的“对照原文”和译文卡片右上角的“原文”，按一下就在每一行译文上方显示对应的原文，再按一下收起，只对当前这次结果有效。打开这个开关后，每次一打开就对照显示；关着时只显示译文。")
+                Text("开启后，读屏弹窗、读屏文字、全文窗口和 App 译文页都会在译文上方显示对应原文。点“对照原文”或译文页的“原文”可临时切换，只影响本次结果。")
             }
-            if let error { Section { ErrorBanner(message: error) } }
         }
         .settingsList()
         .navigationTitle("译文显示").navigationBarTitleDisplayMode(.inline)
@@ -112,7 +112,7 @@ struct ReaderSettingsView: View {
     }
 
     private func adjustment(_ title: String, value: Double, range: ClosedRange<Double>, id: String,
-                            set: @escaping (Double) -> Void) -> some View {
+                            set: @escaping @MainActor @Sendable (Double) -> Void) -> some View {
         VStack(spacing: 4) {
             HStack {
                 Text(title)

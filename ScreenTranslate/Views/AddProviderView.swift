@@ -7,6 +7,8 @@ struct AddProviderView: View {
     @ObservedObject var store: SettingsStore
     var onAdded: (String) -> Void
     @State private var mode = Mode.preset
+    @State private var customDraft = ProviderSetupForm.Draft()
+    @State private var connecting = false
     @State private var showHelp = false
 
     private enum Mode: String, CaseIterable, Identifiable {
@@ -18,14 +20,14 @@ struct AddProviderView: View {
         NavigationStack {
             Group {
                 if mode == .preset { presets } else {
-                    ProviderSetupForm(store: store, kind: .custom, finish: finish)
+                    ProviderSetupForm(store: store, kind: .custom, finish: finish, saved: $customDraft, connecting: $connecting)
                 }
             }
             .safeAreaInset(edge: .top, spacing: 0) {
                 Picker("添加方式", selection: $mode) {
                     ForEach(Mode.allCases) { Text($0.rawValue).tag($0) }
                 }
-                .pickerStyle(.segmented).padding(.horizontal, 16).padding(.top, 6).padding(.bottom, 10)
+                .disabled(connecting).pickerStyle(.segmented).padding(.horizontal, 16).padding(.top, 6).padding(.bottom, 10)
                 .background(Theme.background).accessibilityIdentifier("addProviderMode")
             }
             .navigationTitle("添加供应商").navigationBarTitleDisplayMode(.inline)
@@ -95,6 +97,12 @@ struct ProviderSetupForm: View {
     @ObservedObject var store: SettingsStore
     let kind: AIProvider
     var finish: (String) -> Void
+    struct Draft {
+        var name = "", key = "", address = "", model = ""
+        var style = APIStyle.chatCompletions
+    }
+    var saved: Binding<Draft>? = nil
+    var connecting: Binding<Bool>? = nil
 
     @State private var name = ""
     @State private var key = ""
@@ -110,6 +118,7 @@ struct ProviderSetupForm: View {
     @State private var notice: String?
     @State private var error: String?
     @State private var job: Task<Void, Never>?
+    @State private var jobID = UUID()
     @FocusState private var editing: Bool
 
     private var isCustom: Bool { kind == .custom }
@@ -169,8 +178,16 @@ struct ProviderSetupForm: View {
             loaded = true
             baseURL = kind.defaultURL; style = kind.defaultStyle
             chosen = Set(kind.models.map(\.id))
+            if let draft = saved?.wrappedValue {
+                name = draft.name; key = draft.key; modelID = draft.model
+                baseURL = draft.address; style = draft.style
+            }
         }
-        .onDisappear { job?.cancel() }
+        .onChange(of: busy) { _, value in connecting?.wrappedValue = value }
+        .onDisappear {
+            saved?.wrappedValue = Draft(name: name, key: key, address: baseURL, model: modelID, style: style)
+            stopConnection()
+        }
         // Typed details are not lost to a stray swipe; 取消 still closes the sheet.
         .interactiveDismissDisabled(busy || !(key.isEmpty && name.isEmpty && modelID.isEmpty))
     }
@@ -258,7 +275,7 @@ struct ProviderSetupForm: View {
     private var feedback: some View {
         VStack(spacing: 0) {
             if busy {
-                HStack { ProgressView(); Text("正在连接…"); Spacer(); Button("取消") { job?.cancel() } }
+                HStack { ProgressView(); Text("正在连接…"); Spacer(); Button("取消") { stopConnection() } }
                     .font(.subheadline).padding(.horizontal, 20).padding(.vertical, 10).topNoticeBar()
             }
             SettingsFeedback(error: error, notice: notice)
@@ -279,30 +296,40 @@ struct ProviderSetupForm: View {
         } catch { self.error = error.localizedDescription; notice = nil }
     }
 
+    private func stopConnection() {
+        jobID = UUID(); job?.cancel(); job = nil; busy = false
+    }
+
     private func fetchModels() {
+        guard !busy else { return }
+        let id = UUID(); jobID = id
         editing = false; busy = true; error = nil; notice = nil
         let value = draft, apiKey = key
         job = Task {
-            defer { busy = false }
+            defer { if jobID == id { busy = false } }
             do {
-                fetched = try await TranslationPipeline().client.models(configuration: value, apiKey: apiKey)
+                let models = try await TranslationPipeline().client.models(configuration: value, apiKey: apiKey)
                 try Task.checkCancellation()
-                showFetched = true
-            } catch is CancellationError {} catch { self.error = error.localizedDescription }
+                guard jobID == id else { return }
+                fetched = models; showFetched = true
+            } catch is CancellationError {} catch { if jobID == id { self.error = error.localizedDescription } }
         }
     }
 
     private func testConnection() {
+        guard !busy else { return }
+        let id = UUID(); jobID = id
         editing = false; busy = true; error = nil; notice = nil
         let value = draft, apiKey = key, base = store.settings
         job = Task {
-            defer { busy = false }
+            defer { if jobID == id { busy = false } }
             do {
                 guard !value.model.isEmpty else { throw TranslationError.missingModel }
                 let seconds = try await ConnectionCheck.run(settings: base, entryID: kind.rawValue,
                                                             configuration: value, apiKey: apiKey)
+                guard jobID == id else { return }
                 notice = String(format: "连接正常，用时 %.1f 秒。点“添加”保存。", seconds)
-            } catch is CancellationError {} catch { self.error = error.localizedDescription }
+            } catch is CancellationError {} catch { if jobID == id { self.error = error.localizedDescription } }
         }
     }
 }
@@ -324,6 +351,7 @@ struct FetchedModelPicker: View {
         NavigationStack {
             List {
                 Section {
+                    if shown.isEmpty { Text(query.isEmpty ? "服务没有返回可用模型" : "没有匹配的模型").foregroundStyle(.secondary) }
                     ForEach(shown, id: \.self) { model in
                         Button { choose(model); dismiss() } label: {
                             HStack {

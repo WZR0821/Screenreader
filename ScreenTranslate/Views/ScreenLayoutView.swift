@@ -14,8 +14,6 @@ struct ScreenLayoutReading: View {
     var isWorking = false
 
     private var em: Double { reader.fontSize * textScale }
-    /// The reader's spacing preset still widens or tightens the gaps.
-    private var spacingScale: Double { min(1.8, max(0.5, reader.paragraphSpacing / 14)) }
     private var positions: [Int: Int] {
         Dictionary((result.blocks ?? []).enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { first, _ in first })
     }
@@ -51,17 +49,9 @@ struct ScreenLayoutReading: View {
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.top, offset == 0 ? 0 : space(row.spaceBefore))
+                .padding(.top, offset == 0 ? 0 : row.topPadding(reader: reader, scale: textScale))
             }
         }.frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private func space(_ spacing: ScreenLayout.Spacing) -> Double {
-        switch spacing {
-        case .tight: return em * 0.12
-        case .small: return em * 0.5 * spacingScale
-        case .section: return em * 0.95 * spacingScale
-        }
     }
 
     @ViewBuilder private func piece(_ block: ReadingBlock, index: Int, wide: Bool = false) -> some View {
@@ -157,8 +147,10 @@ struct EvenColumnsLayout: Layout {
     }
 
     func frames(width: CGFloat, subviews: Subviews) -> [CGRect] {
-        let count = max(1, columns)
-        let column = max(0, (width - CGFloat(spacing) * CGFloat(count - 1)) / CGFloat(count))
+        let width = width.isFinite ? max(1, width) : 320
+        let gap = CGFloat(spacing)
+        let count = max(1, min(columns, Int(min(100, (width + gap) / (88 + gap)))))
+        let column = max(1, (width - CGFloat(spacing) * CGFloat(count - 1)) / CGFloat(count))
         var frames: [CGRect] = []
         var y: CGFloat = 0
         var start = 0

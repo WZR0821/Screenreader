@@ -5,7 +5,7 @@ import WebKit
 @testable import ScreenTranslate
 
 final class JapaneseIntegrationTests: XCTestCase {
-    @MainActor private func menuImage() -> Data {
+    @MainActor private static func menuImage() -> Data {
         let format = UIGraphicsImageRendererFormat(); format.scale = 1
         return UIGraphicsImageRenderer(size: CGSize(width: 900, height: 1900), format: format).pngData { context in
             UIColor.white.setFill(); context.fill(CGRect(x: 0, y: 0, width: 900, height: 1900))
@@ -29,7 +29,7 @@ final class JapaneseIntegrationTests: XCTestCase {
     }
 
     func testJapaneseAndEnglishMenuOCRKeepsPricesConditionsAndLastButton() async throws {
-        let data = await menuImage()
+        let data = await Self.menuImage()
         let recognized = try await OCRService().recognize(data, source: .japanese, mode: .professional)
         for token in ["Lunch menu", "ソースなし", "税込", "1,100", "必須選択", "Coffee", "450", "Tea", "400", "数量：1", "会員のみ", "2026/10/06", "併用できません", "追加"] {
             XCTAssertTrue(recognized.text.localizedCaseInsensitiveContains(token), "Missing \(token): \(recognized.text)")
@@ -108,7 +108,7 @@ final class JapaneseIntegrationTests: XCTestCase {
         XCTAssertEqual(result.blocks?.filter { $0.kind == .listItem }.count, 4)
         var shown = settings; shown.reader.showOriginal = true
         let html = String(decoding: TranslationDocument.html(result, settings: shown), as: UTF8.self)
-        XCTAssertTrue(html.contains("<h2>原文</h2>")); XCTAssertTrue(html.contains("特製ソース")); XCTAssertTrue(html.contains("<h1>画面大意</h1>"))
+        XCTAssertTrue(html.contains("<h2 lang=\"zh-Hans\">原文</h2>")); XCTAssertTrue(html.contains("特製ソース")); XCTAssertTrue(html.contains("<h1>画面大意</h1>"))
         // 1.5.2: without 默认对照原文 the source waits behind the 对照原文 button.
         XCTAssertTrue(String(decoding: TranslationDocument.html(result, settings: settings), as: UTF8.self).contains("id=\"show-original\"><label"))
         XCTAssertTrue(html.contains("不加酱汁")); XCTAssertFalse(html.contains("未生成本地 OCR"))

@@ -65,6 +65,37 @@ final class Release151Tests: XCTestCase {
         XCTAssertEqual(layout.rows[1].columns, 2)
     }
 
+    func testCardUsesFullReaderRowsWithAndWithoutSourceText() throws {
+        var blocks = [
+            block(1, "菜单", x: 0.1, y: 0.9, width: 0.2),
+            block(2, "咖啡", x: 0.1, y: 0.83, width: 0.2),
+            block(3, "茶", x: 0.6, y: 0.83, width: 0.2),
+            block(4, "果汁", x: 0.1, y: 0.78, width: 0.2),
+            block(5, "汽水", x: 0.6, y: 0.78, width: 0.2),
+            block(6, "品名\t数量\t金额", x: 0.1, y: 0.64, width: 0.8, kind: .tableHeader),
+            block(7, "茶\t\t100", x: 0.1, y: 0.60, width: 0.8, kind: .tableRow),
+            block(8, "12", x: 0.1, y: 0.57, width: 0.1),
+            block(9, "48", x: 0.4, y: 0.57, width: 0.1),
+            block(10, ">", x: 0.9, y: 0.57, width: 0.04)
+        ]
+        let sources = ["Menu", "Coffee", "Tea", "Juice", "Soda", "Item\tQty\tPrice", "Tea\t\t100", "12", "48", ">"]
+        for index in blocks.indices { blocks[index].original = sources[index] }
+        let result = TranslationResult(original: sources.joined(separator: "\n"), translated: blocks.map(\.text).joined(separator: "\n\n"),
+            sourceLanguages: "英语", target: "中文", engine: "fixture", elapsed: 0, blocks: blocks)
+        let card = CardReadingLayout(result)
+        XCTAssertTrue(card.compact)
+        XCTAssertEqual(card.rows, try XCTUnwrap(ScreenLayout.make(blocks)).rows)
+        XCTAssertEqual(card.rows.map(\.kind), [.line, .grid(columns: 2), .table, .line])
+        XCTAssertEqual(card.rows.map(\.spaceBefore), [.tight, .small, .section, .tight])
+        XCTAssertEqual(card.rows.last?.blocks.map(\.text), ["12", "48"])
+        XCTAssertEqual(card.rows[2].blocks.last?.tableCells, ["茶", "", "100"])
+        XCTAssertEqual(card.lines(for: blocks[1], paired: true).first?.original, "Coffee")
+        XCTAssertNil(card.lines(for: blocks[1], paired: false).first?.original)
+        XCTAssertNil(card.lines(for: blocks[7], paired: true).first?.original)
+        let spacing = card.rows.map { $0.topPadding(reader: .init(customFontSize: 20)) }
+        XCTAssertEqual(spacing, [2.4, 10, 19, 2.4])
+    }
+
     func testRowsThatDoNotLineUpStayLines() throws {
         let blocks = [
             block(1, "価格.com", x: 0.03, y: 0.90, width: 0.2),

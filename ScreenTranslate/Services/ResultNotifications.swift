@@ -104,10 +104,12 @@ final class NotificationRouting: NSObject, UNUserNotificationCenterDelegate, UIA
     }
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
-                                            withCompletionHandler completionHandler: @escaping () -> Void) {
+                                            withCompletionHandler completionHandler: @escaping @Sendable () -> Void) {
         let value = response.notification.request.content.userInfo[ResultNotifications.resultKey] as? String
         let id = value.flatMap(UUID.init(uuidString:))
-        Task { @MainActor in AppRouter.shared.openResult(id) }
-        completionHandler()
+        Task { @MainActor in
+            AppRouter.shared.openResult(id)
+            completionHandler()
+        }
     }
 }

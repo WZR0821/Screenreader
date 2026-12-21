@@ -41,6 +41,48 @@ struct RootView: View {
         }
         // 2.4: pages that scroll shrink the tab bar on iOS 26.
         .tabBarMinimizesOnScroll()
+        .onOpenURL { url in
+            if let session = ReaderSession.from(url: url) { router.openReader(session) }
+            else if url.scheme == "screenreader-translate" { router.invalidReaderLink = true }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
+            ReaderSession.releaseImages()
+        }
+        .alert("语言选择链接已失效", isPresented: $router.invalidReaderLink) {
+            Button("好", role: .cancel) {}
+        } message: {
+            Text("请重新读屏，在五分钟内打开最新结果，并选择已开启的语言。")
+        }
+        .sheet(item: $router.reader) { session in
+            ReaderPopup(session: session, store: store)
+        }
+        #if DEBUG
+        .task {
+            if DebugFixtures.enabled && ProcessInfo.processInfo.arguments.contains("--fixture-popup") && router.reader == nil {
+                var result = TranslationResult(original: "The train arrives at ten.", translated: "列车十点到达。",
+                    sourceLanguages: "英语", target: "中文", engine: "系统翻译", elapsed: 0.2,
+                    mode: .quick, module: .quick, sourceChoice: .automatic, targetChoice: .simplifiedChinese)
+                if ProcessInfo.processInfo.arguments.contains("--fixture-popup-block") {
+                    result.mode = .professional; result.module = .ai; result.engine = "UI fixture"
+                    result.blocks = [ReadingBlock(id: 1, text: result.translated, original: result.original)]
+                }
+                let overlay = ProcessInfo.processInfo.arguments.contains("--fixture-image-overlay")
+                if overlay {
+                    result.mode = .professional; result.module = .ai; result.engine = "UI fixture"
+                    result.translated = String(repeating: "列车十点到达。", count: 40)
+                    result.blocks = [ReadingBlock(id: 1, text: result.translated, original: result.original,
+                        sourceBox: OCRTextBox(x: 0.15, y: 0.70, width: 0.34, height: 0.05))]
+                }
+                let session = ReaderSession.begin(result, image: overlay ? DebugFixtures.image() : nil, store: store,
+                    resultCard: ProcessInfo.processInfo.arguments.contains("--fixture-full-reader"))
+                if ProcessInfo.processInfo.arguments.contains("--fixture-popup-japanese"),
+                   let url = URL(string: "screenreader-translate://reader/\(session.id.uuidString)?target=ja&go=1") {
+                    _ = ReaderSession.from(url: url)
+                }
+                router.openReader(session)
+            }
+        }
+        #endif
         .environment(\.appTheme, AppTheme(settings: store.settings))
         .tint(AppTheme(settings: store.settings).accent)
         .preferredColorScheme(AppTheme(settings: store.settings).colorScheme)

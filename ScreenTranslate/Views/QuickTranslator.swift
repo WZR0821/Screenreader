@@ -60,11 +60,15 @@ final class QuickTranslator: ObservableObject {
         let next = Job(text: clean, source: source, target: snapshot.target,
                        targetNote: LanguageIdentification.joined(languageNote, resolution.note),
                        settings: snapshot, origin: origin)
-        if let job, job.text == next.text, job.source == next.source, job.target == next.target, status != .idle { return }
+        if let job, (status == .done || status == .translating),
+           job.text == next.text, job.source == next.source, job.target == next.target,
+           job.settings == next.settings, job.origin == next.origin, job.targetNote == next.targetNote { return }
+        output = ""; result = nil; allowDownload = false
         job = next
         status = .translating
         if source == snapshot.target {
             // Apple does not translate a language into itself.
+            configuration = nil
             complete(next, translated: clean, seconds: 0); return
         }
         #if DEBUG
@@ -82,18 +86,20 @@ final class QuickTranslator: ObservableObject {
 
     /// Lets the next run ask iOS for the language pack; iOS shows its own prompt.
     func download() {
+        guard case .needsDownload = status, configuration != nil, job != nil else { return }
         allowDownload = true
         status = .translating
         configuration?.invalidate()
     }
 
     func reset() {
-        job = nil; output = ""; result = nil; status = .idle; enableSuggestion = nil
+        job = nil; configuration = nil; allowDownload = false
+        output = ""; result = nil; status = .idle; enableSuggestion = nil
     }
 
     /// Runs inside the page's `.translationTask`.
     func run(_ session: TranslationSession) async {
-        guard let job else { return }
+        guard let job, status == .translating, !Task.isCancelled else { return }
         let started = ProcessInfo.processInfo.systemUptime
         do {
             let availability = LanguageAvailability()
@@ -102,6 +108,7 @@ final class QuickTranslator: ObservableObject {
             if let source = job.source { state = await availability.status(from: Locale.Language(identifier: source.languageCode), to: target) }
             else { state = try await availability.status(for: job.text, to: target) }
             guard self.job?.id == job.id else { return }
+            try Task.checkCancellation()
             switch state {
             case .unsupported:
                 finish(notice: "系统翻译不支持\(job.source?.title ?? "这种语言")译成\(job.target.title)。可以换一个目标语言，或用 AI 翻译。"); return
@@ -110,6 +117,8 @@ final class QuickTranslator: ObservableObject {
                 if job.source != nil { try await session.prepareTranslation() }
             default: break
             }
+            guard self.job?.id == job.id else { return }
+            try Task.checkCancellation()
             let plan = LocalTranslationPlan(job.text)
             let batch = plan.requests.map { TranslationSession.Request(sourceText: $0.text, clientIdentifier: String($0.index)) }
             var responses: [Int: String] = [:]
@@ -120,11 +129,14 @@ final class QuickTranslator: ObservableObject {
                 // Show the paragraphs translated so far, in order.
                 output = plan.requests.compactMap { responses[$0.index] }.joined(separator: "\n\n")
             }
+            try Task.checkCancellation()
             let translated = try plan.restored(responses)
             complete(job, translated: translated, seconds: ProcessInfo.processInfo.systemUptime - started)
         } catch is CancellationError {
+            if self.job?.id == job.id { reset() }
         } catch {
             guard self.job?.id == job.id else { return }
+            if Task.isCancelled { reset(); return }
             finish(notice: "系统翻译未完成：\(error.localizedDescription)")
         }
     }
@@ -137,6 +149,8 @@ final class QuickTranslator: ObservableObject {
             target: job.target.title, engine: "系统翻译", elapsed: seconds, warning: nil)
         value.mode = .quick
         value.module = .quick
+        value.sourceChoice = job.settings.source
+        value.targetChoice = job.target
         value.targetNote = job.targetNote
         value.requestSeconds = seconds
         result = value
@@ -144,6 +158,7 @@ final class QuickTranslator: ObservableObject {
     }
 
     private func finish(notice: String) {
+        job = nil; configuration = nil; allowDownload = false
         output = ""; result = nil; status = .notice(notice)
     }
 

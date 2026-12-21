@@ -101,7 +101,7 @@ enum TranslationChunking {
         try await withThrowingTaskGroup(of: (Int, T).self) { group in
             var results = [T?](repeating: nil, count: count)
             var next = 0
-            while next < min(limit, count) {
+            while next < min(max(1, limit), count) {
                 let index = next
                 group.addTask { (index, try await operation(index)) }
                 next += 1

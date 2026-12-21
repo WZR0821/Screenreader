@@ -30,7 +30,7 @@ struct SpeedLogView: View {
             }
         }
         .listStyle(.insetGrouped)
-        .navigationTitle("速度记录").navigationBarTitleDisplayMode(.inline)
+        .settingsList().navigationTitle("速度记录").navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if !records.isEmpty {
                 Button("清除", role: .destructive) { confirmClear = true }
@@ -44,6 +44,9 @@ struct SpeedLogView: View {
             }
         }
         .onAppear { records = SpeedLog.all() }
+        .onReceive(NotificationCenter.default.publisher(for: SpeedLog.changed).receive(on: RunLoop.main)) { _ in
+            records = SpeedLog.all()
+        }
         .accessibilityIdentifier("speedLogList")
     }
 

@@ -104,7 +104,7 @@ enum DictionaryAILookup {
         let key = raw.uppercased().filter { !$0.isNumber && !$0.isWhitespace && !"().（）#.-_".contains($0) }
         guard !key.isEmpty, key.count <= 14 else { return nil }
         switch key {
-        case "WORD", "HEADWORD", "BASEFORM", "LEMMA", "词", "单词", "词条", "词头", "原形", "原型", "见出し", "単語": return .word
+        case "WORD", "HEADWORD", "BASEFORM", "LEMMA", "词", "单词", "词条", "词头", "原形", "原型", "見出し", "见出し", "単語": return .word
         case "LANGUAGE", "LANG", "语言", "语种", "言語": return .language
         case "READING", "PRONUNCIATION", "IPA", "KANA", "PINYIN", "读音", "发音", "音标", "读法", "假名", "拼音", "読み", "よみ": return .reading
         case "NOTE", "NOTES", "说明", "备注", "注", "注释", "メモ": return .note
@@ -158,7 +158,7 @@ enum DictionaryAILookup {
         let named = language.lowercased()
         let kind: DictionaryLanguage
         if named.hasPrefix("japan") { kind = .japanese }
-        else if named.hasPrefix("chinese") || named.hasPrefix("mandarin") { kind = .chinese }
+        else if named.contains("chinese") || named.hasPrefix("mandarin") { kind = .chinese }
         else if named.isEmpty { kind = DictionaryStore.isJapaneseOrKanji(headword) ? .japanese : .english }
         else { kind = .english }
         let shown = language.isEmpty ? (kind == .japanese ? "Japanese" : (kind == .chinese ? "Chinese" : "English")) : language
@@ -170,6 +170,7 @@ enum DictionaryAILookup {
     /// A voice for reading the word aloud, by the language the model named.
     static func voiceLanguage(_ entry: DictionaryEntry) -> String {
         let named = (entry.aiLanguage ?? "").lowercased()
+        if named.contains("traditional chinese") { return "zh-TW" }
         let voices = ["english": "en-US", "japanese": "ja-JP", "korean": "ko-KR", "french": "fr-FR", "german": "de-DE",
                       "spanish": "es-ES", "russian": "ru-RU", "italian": "it-IT", "portuguese": "pt-BR", "chinese": "zh-CN"]
         if let voice = voices.first(where: { named.hasPrefix($0.key) })?.value { return voice }

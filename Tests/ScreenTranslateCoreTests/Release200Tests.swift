@@ -42,7 +42,7 @@ final class Release200Tests: XCTestCase {
         // Versions before 2.0 read the target as a string and fall back to Chinese.
         value.target = .french
         let target = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(value)) as? [String: Any])["target"] as? String
-        XCTAssertNil(["简体中文", "English", "日本語"].first { $0 == target })
+        XCTAssertFalse(["简体中文", "English", "日本語"].contains { $0 == target })
     }
 
     func testEnabledLanguagesKeepTwoAndTheOnesInUse() {

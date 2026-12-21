@@ -53,7 +53,7 @@ final class ScreenreaderIntegrationTests: XCTestCase {
         for target in TargetLanguage.allCases {
             let result = TranslationResult(original: "Original", translated: "First\n\nLast item", sourceLanguages: "English", target: target.title, engine: "fixture", elapsed: 0.1)
             let html = String(decoding: TranslationDocument.html(result), as: UTF8.self)
-            let code = target == .english ? "en" : (target == .japanese ? "ja" : "zh-Hans")
+            let code = target.languageCode
             XCTAssertTrue(html.contains("<html lang=\"\(code)\""))
             XCTAssertTrue(html.contains("Last item")); XCTAssertFalse(html.contains("<details"))
             XCTAssertFalse(html.contains("fixture"), "Diagnostics must not fill the reading area")

@@ -28,9 +28,11 @@ final class TranslationViewModel: ObservableObject {
             case .understanding: return "正在理解图片"; case .preparing: return "正在准备图片" }
         }
     }
+    @Published private(set) var imageRevision = 0
     @Published var text = "" {
         didSet {
             guard text != oldValue, !busy, !applyingBlockReview else { return }
+            lastVisual = false; enableSuggestion = nil
             textCameFromOCR = false
             recognizedOCR = nil
             reviewedSourceBlocks = nil
@@ -105,6 +107,7 @@ final class TranslationViewModel: ObservableObject {
                 switch content {
                 case .image(let data): try acceptImage(data)
                 case .text(let value):
+                    lastVisual = false; enableSuggestion = nil
                     imageData = nil; preview = nil; recognizedOCR = nil; textCameFromOCR = false
                     reviewedSourceBlocks = nil
                     ocrWarning = nil; text = value
@@ -129,7 +132,7 @@ final class TranslationViewModel: ObservableObject {
         recognizedOCR = nil; textCameFromOCR = false
         reviewedSourceBlocks = nil; lastVisual = false
         preview = UIImage(cgImage: image)
-        imageData = data
+        imageData = data; imageRevision &+= 1; enableSuggestion = nil
         result = nil
         text = ""
         ocrWarning = nil
@@ -146,8 +149,16 @@ final class TranslationViewModel: ObservableObject {
         job = Task {
             do {
                 // 识字 in the AI part reads as its translation does, without 看图校对.
-                let recognized = try await pipeline.readScreenshot(data, settings: snapshot, key: nil, direction: direction,
+                var recognized = try await pipeline.readScreenshot(data, settings: snapshot, key: nil, direction: direction,
                                                                    cleanScreenText: false).result
+                #if DEBUG
+                if DebugFixtures.enabled && ProcessInfo.processInfo.arguments.contains("--fixture-ocr-candidate"),
+                   !recognized.reviewItems.isEmpty {
+                    for index in recognized.reviewItems.indices {
+                        recognized.reviewItems[index].alternatives = ["修正候选文字", "另一条候选"]
+                    }
+                }
+                #endif
                 try Task.checkCancellation()
                 guard id == jobID else { return }
                 text = recognized.text
@@ -202,6 +213,7 @@ final class TranslationViewModel: ObservableObject {
                 var translated: TranslationResult
                 let started = Date()
                 if visual, let image {
+                    clock.start()
                     translated = try await pipeline.image(image, settings: snapshot.0, key: snapshot.1, direction: direction, progress: { stage in
                         Task { @MainActor in
                             guard id == self.jobID, self.busy else { return }
@@ -247,6 +259,7 @@ final class TranslationViewModel: ObservableObject {
                 guard id == jobID else { return }
                 translated.elapsed = Date().timeIntervalSince(started)
                 translated.module = .ai
+                if reviewedBlocks != nil { translated.hasReviewedSource = true }
                 SpeedLog.add(SpeedRecord(route: visual ? "App · AI 看图" : "App · AI", stages: [
                     ("识字", translated.recognitionSeconds),
                     (translated.proofreadText == nil ? "看图校对（同时进行）" : "看图校对", translated.proofreadSeconds),
@@ -282,13 +295,17 @@ final class TranslationViewModel: ObservableObject {
         cancel()
         recognizedOCR = nil; textCameFromOCR = false
         reviewedSourceBlocks = nil
-        text = ""; imageData = nil; preview = nil; result = nil; error = nil; ocrWarning = nil; lastVisual = false
+        text = ""; imageData = nil; preview = nil; result = nil; error = nil; ocrWarning = nil; lastVisual = false; enableSuggestion = nil
     }
 
     /// The text and picture of this page, handed to another part: 快速 → AI keeps both.
     func adopt(text value: String, image: Data?) {
         cancel()
-        if let image, image != imageData { try? acceptImage(image) }
+        lastVisual = false; enableSuggestion = nil; reviewedSourceBlocks = nil
+        if let image, image != imageData {
+            do { try acceptImage(image) }
+            catch { clear(); self.error = error.localizedDescription; return }
+        }
         if image == nil { imageData = nil; preview = nil; recognizedOCR = nil }
         text = value
         textCameFromOCR = image != nil
@@ -310,7 +327,12 @@ final class TranslationViewModel: ObservableObject {
                 text = recognized.text
                 textCameFromOCR = true; recognizedOCR = recognized
                 ocrWarning = recognized.lowConfidence ? "部分文字可能识别不准确，可以核对，或用 AI 翻译。" : nil
-            } catch is CancellationError {} catch { if id == jobID { self.error = error.localizedDescription } }
+            } catch is CancellationError {} catch {
+                if id == jobID {
+                    self.error = error.localizedDescription
+                    enableSuggestion = (error as? TranslationError)?.disabledLanguage
+                }
+            }
             if id == jobID { phase = .idle }
         }
     }
@@ -362,21 +384,17 @@ final class TranslationViewModel: ObservableObject {
 
     func applyBlockReview(_ updated: TranslationResult, expected: TranslationResult) throws {
         guard !busy, result == expected, updated.id == expected.id else { throw TranslationError.reviewConflict }
-        var updated = updated
-        do { try store.replaceRecordedResult(expected, with: updated) }
+        do { installReviewedResult(try store.commitRevision(updated, replacing: expected)) }
         catch TranslationError.reviewConflict {
-            store.refreshRecent()
             if let saved = store.history.first(where: { $0.id == expected.id }) { installReviewedResult(saved) }
             throw TranslationError.reviewConflict
         }
-        catch { updated.warning = [updated.warning, "本段已重译，但翻译记录更新失败。"].compactMap { $0 }.joined(separator: "\n") }
-        installReviewedResult(updated)
     }
 
     func refreshReviewedResult() {
         guard !busy, let current = result,
               let saved = store.history.first(where: { $0.id == current.id }), saved != current,
-              saved.blocks?.contains(where: { $0.reviewEngine != nil }) == true else { return }
+              saved.manuallyTranslated == true || saved.blocks?.contains(where: { $0.reviewEngine != nil }) == true else { return }
         installReviewedResult(saved)
     }
 
@@ -384,7 +402,7 @@ final class TranslationViewModel: ObservableObject {
         applyingBlockReview = true
         text = updated.original
         applyingBlockReview = false
-        reviewedSourceBlocks = TranslationReview.sourceBlocks(in: updated)
+        reviewedSourceBlocks = updated.preservesReaderText ? TranslationReview.sourceBlocks(in: updated) : nil
         // Flat OCR lines no longer describe the edited source. Keep the corrected
         // blocks as the source of the next request, including their image bounds.
         recognizedOCR = nil

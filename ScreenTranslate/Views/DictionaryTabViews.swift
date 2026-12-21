@@ -29,6 +29,7 @@ struct DictionaryTabView: View {
     @State private var searching = false
     @State private var route: DictionaryRoute?
     @FocusState private var focused: Bool
+    @State private var clearRecents = false
 
     private var term: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
 
@@ -55,6 +56,13 @@ struct DictionaryTabView: View {
             .motion(.snappy(duration: 0.28), value: results)
             .motion(.snappy(duration: 0.28), value: dictionary.history)
             .navigationTitle("词典")
+            .onDisappear { focused = false }
+            .toolbar {
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("完成") { focused = false }.accessibilityIdentifier("dismissDictionaryKeyboard")
+                }
+            }
             .toolbar {
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     DictionaryTextSizeButton()
@@ -80,8 +88,8 @@ struct DictionaryTabView: View {
 
     /// Return: the word's own page; with nothing in the dictionary, AI 查词.
     private func submit() {
-        guard !term.isEmpty else { return }
         focused = false
+        guard !term.isEmpty else { return }
         route = DictionaryRoute(word: term, ai: .ifMissing)
     }
 
@@ -166,8 +174,11 @@ struct DictionaryTabView: View {
                 HStack(alignment: .firstTextBaseline) {
                     Text("最近查过")
                     Spacer()
-                    Button("清除") { dictionary.clearHistory() }.font(.footnote).tint(theme.accent).textCase(nil)
+                    Button("清除") { focused = false; clearRecents = true }.font(.footnote).tint(theme.accent).textCase(nil)
                         .accessibilityIdentifier("clearDictionaryHistory")
+                        .confirmationDialog("清除最近查过？", isPresented: $clearRecents) {
+                            Button("确认清除", role: .destructive) { dictionary.clearHistory() }
+                        }
                 }
             }
         }
@@ -278,6 +289,28 @@ struct WordbookView: View {
     @Environment(\.appTheme) private var theme
     @ObservedObject var dictionary = DictionaryService.shared
     @State private var deck: ReviewDeck?
+    @State private var exportFile: ExportFile?
+    @State private var exportError: String?
+
+    private struct ExportFile: Identifiable {
+        let id = UUID()
+        let url: URL
+    }
+
+    private struct ExportSheet: UIViewControllerRepresentable {
+        let file: URL
+        func makeUIViewController(context: Context) -> UIActivityViewController {
+            UIActivityViewController(activityItems: [file], applicationActivities: nil)
+        }
+        func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
+    }
+
+    private func export(anki: Bool) {
+        do {
+            exportFile = ExportFile(url: try dictionary.export(anki: anki))
+            exportError = nil
+        } catch { exportError = "导出失败，请检查可用空间后重试。\n" + error.localizedDescription }
+    }
 
     private struct Day: Identifiable {
         var id: Date
@@ -333,6 +366,9 @@ struct WordbookView: View {
                 ContentUnavailableView("生词本是空的", systemImage: "star", description: Text("在词典卡上点星标，就会收进这里。"))
             }
         }
+        .safeAreaInset(edge: .top) {
+            if let message = dictionary.storageError { ErrorBanner(message: message).padding(.horizontal) }
+        }
         .motion(.snappy(duration: 0.28), value: dictionary.wordbook)
         .dictionaryTextSize()
         .settingsList(backdrop: true).navigationTitle("生词本").navigationBarTitleDisplayMode(.inline)
@@ -341,16 +377,16 @@ struct WordbookView: View {
             if !dictionary.wordbook.isEmpty {
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
-                        if let csv = try? dictionary.export(anki: false) {
-                            ShareLink(item: csv) { Label("导出 CSV", systemImage: "tablecells") }
-                        }
-                        if let anki = try? dictionary.export(anki: true) {
-                            ShareLink(item: anki) { Label("导出给 Anki", systemImage: "rectangle.stack") }
-                        }
+                        Button { export(anki: false) } label: { Label("导出 CSV", systemImage: "tablecells") }
+                        Button { export(anki: true) } label: { Label("导出给 Anki", systemImage: "rectangle.stack") }
                     } label: { Image(systemName: "square.and.arrow.up") }.accessibilityLabel("导出生词本")
                 }
             }
         }
+        .sheet(item: $exportFile) { item in ExportSheet(file: item.url) }
+        .alert("未能导出生词本", isPresented: Binding(get: { exportError != nil }, set: { if !$0 { exportError = nil } })) {
+            Button("好") { exportError = nil }
+        } message: { Text(exportError ?? "") }
         .fullScreenCover(item: $deck) { deck in FlashcardReviewView(words: deck.words) }
     }
 
@@ -491,8 +527,9 @@ struct FlashcardReviewView: View {
                     Text("点按翻面").font(.footnote).foregroundStyle(.tertiary)
                 }
             }
-            .opacity(flipped ? 0 : 1)
+            .opacity(flipped ? 0 : 1).accessibilityHidden(flipped).allowsHitTesting(!flipped)
             face(surface: surface) {
+                ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     HStack(alignment: .firstTextBaseline, spacing: 10) {
                         Text(word.headword).font(.title.bold())
@@ -508,8 +545,9 @@ struct FlashcardReviewView: View {
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
+                }
             }
-            .opacity(flipped ? 1 : 0)
+            .opacity(flipped ? 1 : 0).accessibilityHidden(!flipped).allowsHitTesting(flipped)
             .rotation3DEffect(.degrees(reduceMotion ? 0 : 180), axis: (x: 0, y: 1, z: 0))
         }
     }

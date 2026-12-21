@@ -140,6 +140,13 @@ enum TargetLanguage: String, Codable, CaseIterable, Identifiable {
     case traditionalChinese = "繁體中文"
     /// A new install translates between these; the others are switched on under 设置 › 语言.
     static let defaultEnabled: [TargetLanguage] = [.simplifiedChinese, .english, .japanese]
+    static func named(_ name: String) -> TargetLanguage? {
+        let value = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return allCases.first { language in
+            [language.title, language.rawValue, language.promptName, language.languageCode].contains { $0.lowercased() == value }
+        }
+    }
+
     var languageCode: String {
         switch self {
         case .simplifiedChinese: return "zh-Hans"; case .english: return "en"; case .japanese: return "ja"
@@ -487,7 +494,9 @@ extension ProviderConfiguration {
 struct AppSettings: Codable, Equatable {
     /// The provider entry in use: a built-in provider's raw value, or the id
     /// of an extra custom service. It keys `configurations` and the keychain.
-    var activeID: String = AIProvider.deepSeek.rawValue
+    var activeID: String = AIProvider.deepSeek.rawValue {
+        didSet { if activeID != oldValue { dictionaryModel = "" } }
+    }
     /// Kind of the entry in use. Setting it switches to that provider's own entry.
     var provider: AIProvider {
         get { AIProvider.kind(of: activeID) }
@@ -534,6 +543,7 @@ struct AppSettings: Codable, Equatable {
     /// banner that closes by itself (and the Dynamic Island with it) instead
     /// of a window. Needs the 2.3 shortcut and notification permission.
     var actionNotification: Bool = false
+    var actionLanguagePicker = false
     /// Which part the translation page opened on before 2.2. Since 2.2 the
     /// page remembers the part last chosen (`lastModule`); this only decides
     /// the first opening.
@@ -601,7 +611,7 @@ struct AppSettings: Codable, Equatable {
         case activeProvider, providerList = "providers"
         case languagePriority, smartTarget
         case defaultModule, aiLayout, imageEngine, visualProofread, enabledLanguages, sourceLanguage
-        case lastModule, dictionaryModel, actionNotification
+        case lastModule, dictionaryModel, actionNotification, actionLanguagePicker
         case dictionaryTextStep
     }
 
@@ -649,6 +659,7 @@ struct AppSettings: Codable, Equatable {
             ?? (mode == .quick ? legacyEngine : .api)
         askModeInShortcuts = try values.decodeIfPresent(Bool.self, forKey: .askModeInShortcuts) ?? false
         imageOverlay = try values.decodeIfPresent(Bool.self, forKey: .imageOverlay) ?? false
+        actionLanguagePicker = try values.decodeIfPresent(Bool.self, forKey: .actionLanguagePicker) ?? false
         actionNotification = try values.decodeIfPresent(Bool.self, forKey: .actionNotification) ?? false
         historyLimit = try values.decodeIfPresent(Int.self, forKey: .historyLimit) ?? 30
         appearance = try values.decodeIfPresent(AppAppearance.self, forKey: .appearance) ?? .system
@@ -707,6 +718,7 @@ struct AppSettings: Codable, Equatable {
         try values.encode(cacheTranslations, forKey: .cacheTranslations)
         try values.encode(quickEngine, forKey: .quickEngine); try values.encode(askModeInShortcuts, forKey: .askModeInShortcuts)
         try values.encode(imageOverlay, forKey: .imageOverlay)
+        try values.encode(actionLanguagePicker, forKey: .actionLanguagePicker)
         try values.encode(actionNotification, forKey: .actionNotification)
         try values.encode(preferSpeed, forKey: .preferSpeed); try values.encode(imageMode, forKey: .imageMode)
         try values.encode(translationService, forKey: .translationService); try values.encode(historyLimit, forKey: .historyLimit)
@@ -839,6 +851,14 @@ struct TranslationResult: Codable, Equatable, Identifiable {
     var proofreadSeconds: TimeInterval? = nil
     /// 2.2: the reading 看图校对 corrected, when the translation used it.
     var proofreadText: String? = nil
+    // Language selection is per result. Missing fields remain valid for older records.
+    var sourceChoice: SourceLanguage? = nil
+    var targetChoice: TargetLanguage? = nil
+    var hasReviewedSource: Bool? = nil
+    var manuallyTranslated: Bool? = nil
+
+    var resolvedTarget: TargetLanguage? { targetChoice ?? TargetLanguage.named(target) }
+    var detectedSource: TargetLanguage? { sourceChoice?.targetLanguage ?? TargetLanguage.named(sourceLanguages) }
 }
 
 extension TranslationResult {
@@ -860,7 +880,7 @@ struct TranslationOutput: Equatable, Sendable {
 
 enum TranslationError: LocalizedError, Equatable {
     case missingKey, missingModel, invalidURL, emptyText, tooMuchText, tooMuchGlossary, tooMuchPrompt
-    case invalidImage, imageTooLarge, clipboardImageUnavailable, noText, malformedResponse, emptyResponse, visionUnsupported, unexpectedLanguage
+    case recognitionTimeout, invalidImage, imageTooLarge, clipboardImageUnavailable, noText, malformedResponse, emptyResponse, visionUnsupported, unexpectedLanguage
     case http(Int), network, timeout, credentialUnavailable, persistence
     /// An HTTP failure with the provider's own (sanitised, shortened) message.
     case httpDetail(Int, String)
@@ -892,10 +912,11 @@ enum TranslationError: LocalizedError, Equatable {
         case .tooMuchText: return "原文最多 16,000 字符，请裁剪图片或分段翻译。"
         case .tooMuchGlossary: return "术语表过长，请缩短到 4,000 字符以内。"
         case .tooMuchPrompt: return "提示词过长，请缩短到 8,000 字符以内。"
+        case .recognitionTimeout: return "识字超时，请稍后重试，或裁剪后分段识别。"
         case .invalidImage: return "无法读取图片，请使用 PNG、JPEG 或 HEIC 格式。"
         case .clipboardImageUnavailable: return "未能读取剪贴板中的图片，请重新复制图片，或保存到照片后选择。"
         case .imageTooLarge: return "图片过大，请裁剪后重试（文件上限 25 MB）。"
-        case .noText: return "没有识别到清晰文字。可以裁剪到文字区域再试，或点“让 AI 看图”获取画面大意。图里如果是读屏暂不支持的文字（如阿拉伯文、印地文），也会这样。"
+        case .noText: return "没有识别到清晰文字。可以裁剪到文字区域再试。图里如果是读屏暂不支持的文字（如阿拉伯文、印地文），也会这样。"
         case .visionUnsupported: return "当前模型不支持看图。请到“设置 › AI 大模型”换一个能看图的模型。"
         case .malformedResponse: return "接口返回格式不兼容。请检查接口格式、API 地址和模型名称。"
         case .unexpectedLanguage: return "模型未按所选目标语言输出，请重试或更换模型。"

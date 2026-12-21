@@ -119,21 +119,20 @@ final class DictionaryStore: @unchecked Sendable {
         let characters = Array(text)
         guard characters.indices.contains(offset) else { return nil }
         if Self.isJapaneseOrKanji(String(characters[offset])) {
-            let longest = min(12, characters.count - offset)
+            let longest = characters[offset...].prefix(12).prefix { Self.isJapaneseOrKanji(String($0)) }.count
             for length in stride(from: longest, through: 1, by: -1) {
                 let piece = String(characters[offset..<(offset + length)])
-                guard Self.isJapaneseOrKanji(piece) else { continue }
                 let found = lookupJapanese(piece)
                 if !found.isEmpty { return (offset..<(offset + length), found) }
             }
             return nil
         }
-        func isLetter(_ character: Character) -> Bool { character.isLetter && !Self.isJapaneseOrKanji(String(character)) || character == "'" || character == "-" }
+        func isLetter(_ character: Character) -> Bool { character.isLetter && !Self.isJapaneseOrKanji(String(character)) || character == "'" || character == "’" || character == "-" }
         guard isLetter(characters[offset]) else { return nil }
         var start = offset, end = offset + 1
         while start > 0, isLetter(characters[start - 1]) { start -= 1 }
         while end < characters.count, isLetter(characters[end]) { end += 1 }
-        let word = String(characters[start..<end]).trimmingCharacters(in: CharacterSet(charactersIn: "'-"))
+        let word = String(characters[start..<end]).trimmingCharacters(in: CharacterSet(charactersIn: "'’-"))
         let found = lookupEnglish(word)
         return found.isEmpty ? nil : (start..<end, found)
     }
@@ -163,11 +162,11 @@ final class DictionaryStore: @unchecked Sendable {
     // MARK: English
 
     private static let formNames = ["past": "过去式", "participle": "过去分词", "ing": "现在分词", "third": "第三人称单数",
-                                    "comparative": "比较级", "superlative": "最高级", "plural": "复数"]
+                                    "comparative": "比较级", "superlative": "最高级", "plural": "复数", "possessive": "所有格"]
 
     func lookupEnglish(_ word: String) -> [DictionaryEntry] {
         guard let english else { return [] }
-        let key = word.lowercased()
+        let key = word.lowercased().replacingOccurrences(of: "’", with: "'")
         var found: [DictionaryEntry] = []
         // The base word of an inflected form comes first, then the form's own
         // entry when it has meanings of its own (left, better).
@@ -290,30 +289,28 @@ final class DictionaryStore: @unchecked Sendable {
     func reverse(_ chinese: String, limit: Int = 8) -> (english: [DictionaryEntry], japanese: [DictionaryEntry]) {
         let query = chinese.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty, query.count <= 12, Self.isHanOnly(query) else { return ([], []) }
-        var englishFound: [(score: Int, order: Int, entry: DictionaryEntry)] = []
+        var englishFound: [(score: Int, order: Int, id: Int)] = []
         if let english {
             for row in Self.rows(english, "SELECT id, senses, rank FROM entries WHERE senses LIKE '%' || ?1 || '%' ORDER BY rank LIMIT 300", [query]) {
                 guard let id = row[0] as? Int, let senses = row[1] as? String, let rank = row[2] as? Int,
-                      let score = Self.meaningScore(query, in: senses.components(separatedBy: "\n").map { Self.englishSense($0).text }),
-                      let entry = englishEntry(id, note: nil) else { continue }
-                englishFound.append((score, rank, entry))
+                      let score = Self.meaningScore(query, in: senses.components(separatedBy: "\n").map { Self.englishSense($0).text }) else { continue }
+                englishFound.append((score, rank, id))
             }
         }
-        var japaneseFound: [(score: Int, order: Int, entry: DictionaryEntry)] = []
+        var japaneseFound: [(score: Int, order: Int, id: Int)] = []
         if let japanese {
             for row in Self.rows(japanese, "SELECT id, senses, common FROM entries WHERE senses LIKE '%' || ?1 || '%' ORDER BY common DESC, id LIMIT 400", [query]) {
                 guard let id = row[0] as? Int, let json = row[1] as? String,
                       let senses = try? JSONDecoder().decode([JapaneseSenseRow].self, from: Data(json.utf8)),
-                      let score = Self.meaningScore(query, in: senses.map(\.z)),
-                      let entry = japaneseEntry(id) else { continue }
+                      let score = Self.meaningScore(query, in: senses.map(\.z)) else { continue }
                 // Common words first; within them JMdict's order.
-                japaneseFound.append((score, ((row[2] as? Int) == 1 ? 0 : 1_000_000) + id / 10, entry))
+                japaneseFound.append((score, ((row[2] as? Int) == 1 ? 0 : 1_000_000) + id / 10, id))
             }
         }
-        func best(_ list: [(score: Int, order: Int, entry: DictionaryEntry)]) -> [DictionaryEntry] {
-            Array(list.sorted { $0.score != $1.score ? $0.score < $1.score : $0.order < $1.order }.prefix(limit).map(\.entry))
+        func best(_ list: [(score: Int, order: Int, id: Int)]) -> [Int] {
+            Array(list.sorted { $0.score != $1.score ? $0.score < $1.score : $0.order < $1.order }.prefix(max(0, limit)).map(\.id))
         }
-        return (best(englishFound), best(japaneseFound))
+        return (best(englishFound).compactMap { englishEntry($0, note: nil) }, best(japaneseFound).compactMap(japaneseEntry))
     }
 
     /// What the search field shows (2.2): the word as typed, its dictionary
@@ -380,12 +377,12 @@ final class DictionaryStore: @unchecked Sendable {
             else if let value = argument as? String { sqlite3_bind_text(statement, Int32(index + 1), value, -1, transient) }
         }
         var result: [[Any?]] = []
-        while sqlite3_step(statement) == SQLITE_ROW {
+        while !Task.isCancelled && sqlite3_step(statement) == SQLITE_ROW {
             var row: [Any?] = []
             for column in 0..<sqlite3_column_count(statement) {
                 switch sqlite3_column_type(statement, column) {
                 case SQLITE_INTEGER: row.append(Int(sqlite3_column_int64(statement, column)))
-                case SQLITE_TEXT: row.append(String(cString: sqlite3_column_text(statement, column)))
+                case SQLITE_TEXT: row.append(sqlite3_column_text(statement, column).map { String(cString: $0) })
                 default: row.append(nil)
                 }
             }
@@ -405,10 +402,10 @@ enum EnglishLemma {
     static func candidates(_ word: String) -> [(String, String)] {
         var list: [(String, String)] = []
         func add(_ base: String, _ kind: String) { if base.count >= 2, !list.contains(where: { $0.0 == base }) { list.append((base, kind)) } }
-        let w = word.lowercased()
-        if w.hasSuffix("'s") { add(String(w.dropLast(2)), "plural") }
+        let w = word.lowercased().replacingOccurrences(of: "’", with: "'")
+        if w.hasSuffix("'s") { add(String(w.dropLast(2)), "possessive"); return list }
         if w.hasSuffix("ies") { add(String(w.dropLast(3)) + "y", "plural") }
-        if w.hasSuffix("es") { add(String(w.dropLast(2)), "plural") }
+        if w.hasSuffix("es") { add(String(w.dropLast(2)), "possessive"); return list }
         if w.hasSuffix("s"), !w.hasSuffix("ss") { add(String(w.dropLast()), "plural") }
         if w.hasSuffix("ied") { add(String(w.dropLast(3)) + "y", "past") }
         if w.hasSuffix("ed") {

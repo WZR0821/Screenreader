@@ -26,7 +26,11 @@ final class GeneratedFixtureTests: XCTestCase {
             for fact in facts { XCTAssertTrue(result.text.localizedCaseInsensitiveContains(fact), "\(name) lost \(fact): \(result.text)") }
             if name == "05-email-en-ja" {
                 XCTAssertTrue(result.blocks.contains { $0.kind == .paragraph && $0.text.contains("09:30; the session starts at 10:00") })
-                XCTAssertTrue(result.blocks.contains { $0.kind == .listItem && $0.text.contains("refund before 10 October") })
+                let reminders = result.blocks.filter { $0.kind == .listItem }.map(\.text)
+                for fact in ["A17-2046", "Lunch is not provided", "refund before 10 October"] {
+                    XCTAssertEqual(reminders.filter { $0.contains(fact) }.count, 1, "\(fact) - \(result.blocks)")
+                }
+                XCTAssertFalse(reminders.contains { $0.contains("updated programme") })
                 XCTAssertFalse(result.blocks.contains { $0.text == "E" })
             }
             if name == "06-cafe-photo-ja-en" {

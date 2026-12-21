@@ -81,7 +81,11 @@ final class Release220UITests: XCTestCase {
             for _ in 0..<4 where !button.isHittable { app.swipeUp() }
             XCTAssertTrue(button.exists, identifier)
         }
-        app.tabBars.buttons["翻译"].tap()
+        // iOS 26 collapses the tab bar after scrolling past the new installers.
+        let translationTab = app.tabBars.buttons["翻译"]
+        if !translationTab.exists { app.tabBars.buttons["设置"].tap() }
+        XCTAssertTrue(translationTab.waitForExistence(timeout: 5))
+        translationTab.tap()
         XCTAssertTrue(app.segmentedControls["translationModePicker"].buttons["快速"].isSelected)
     }
 
@@ -227,7 +231,17 @@ final class Release220UITests: XCTestCase {
         XCTAssertTrue(open.waitForExistence(timeout: 5))
         open.tap()
         let block = app.buttons["imageTranslationBlock-1-0"]
-        XCTAssertTrue(block.waitForExistence(timeout: 20))
+        // Real OCR runs before either translation. Allow a slow recognition
+        // pass only while the image page is explicitly reporting that phase.
+        // An AI result appearing first must still fail the label assertion.
+        if !block.waitForExistence(timeout: 20) {
+            let progress = app.staticTexts["imageModuleProgress"]
+            guard progress.exists, progress.label == "正在识别文字" else {
+                return XCTFail("No first translation appeared after recognition")
+            }
+            attach("识字超过20秒")
+            XCTAssertTrue(block.waitForExistence(timeout: 20))
+        }
         XCTAssertTrue(block.label.hasPrefix("［"), "the system translation first: \(block.label)")
         attach("2.2-识图-先出系统译文")
         XCTAssertTrue(app.descendants(matching: .any)["imageModuleUpgraded"].firstMatch.waitForExistence(timeout: 40))

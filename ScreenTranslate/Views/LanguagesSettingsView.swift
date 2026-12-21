@@ -9,6 +9,7 @@ struct LanguagesSettingsView: View {
     var body: some View {
         let enabled = store.settings.enabledLanguages
         Form {
+            if let error { Section { ErrorBanner(message: error) } }
             Section {
                 ForEach(TargetLanguage.allCases) { language in
                     let locked = isInUse(language)
@@ -29,7 +30,6 @@ struct LanguagesSettingsView: View {
                 Text("法语、意大利语这类用拉丁字母的语言一律照常翻译，结果里注明像是哪种语言；没开启的，开启后识字更准。韩语、俄语没开启时，读屏会说明并给出“开启并翻译”；读屏读不了的文字（如泰语、阿拉伯语）只说明是哪种语言，不发出请求。")
                 Text("快速模块用的系统翻译，第一次翻译某种语言时要按系统提示下载语言包。")
             } header: { Text("说明").sectionTitle() }.font(.footnote)
-            if let error { Section { ErrorBanner(message: error) } }
         }
         .settingsList()
         .navigationTitle("语言").navigationBarTitleDisplayMode(.inline)
@@ -52,6 +52,8 @@ struct LanguagesSettingsView: View {
 
 /// 设置 › 词典: where the words come from, and what is kept on the phone.
 struct DictionarySettingsView: View {
+    @State private var clearHistory = false
+    @State private var clearAI = false
     @ObservedObject var dictionary = DictionaryService.shared
     @ObservedObject var store: SettingsStore = .shared
     @State private var notice: String?
@@ -77,8 +79,20 @@ struct DictionarySettingsView: View {
                 Text("AI 查词、详解、例句和近义词用这个模型\(followNote)。选一个更快、更便宜的小模型，查词会快一些。这里列出“设置 › AI 大模型”里正在用的服务商已有的模型；换了服务商会自动跟随翻译。")
             }
             Section {
-                Button("清除最近查过", role: .destructive) { dictionary.clearHistory(); notice = "已清除最近查过。" }
-                Button("清除 AI 写的内容", role: .destructive) { dictionary.clearNotes(); notice = "已清除 AI 补充的内容和 AI 查词的结果。" }
+                Button("清除最近查过", role: .destructive) { clearHistory = true }
+                    .disabled(dictionary.history.isEmpty)
+                    .confirmationDialog("清除最近查过？", isPresented: $clearHistory) {
+                        Button("确认清除", role: .destructive) { dictionary.clearHistory(); notice = "已清除最近查过。" }
+                    }
+                Button("清除 AI 写的内容", role: .destructive) { clearAI = true }
+                    .disabled(!dictionary.hasAIContent)
+                    .confirmationDialog("清除全部 AI 查词和详解？", isPresented: $clearAI) {
+                        Button("确认清除", role: .destructive) {
+                            notice = nil
+                            if dictionary.clearNotes() { notice = "已清除 AI 补充的内容和 AI 查词的结果。" }
+                        }
+                    }
+                if let message = dictionary.storageError { ErrorBanner(message: message) }
                 if let notice { Label(notice, systemImage: "checkmark.circle").foregroundStyle(.green).font(.footnote) }
             }
             Section {

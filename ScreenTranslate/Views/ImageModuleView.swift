@@ -65,6 +65,7 @@ final class ImageModuleModel: ObservableObject {
     func cancel() {
         job?.cancel(); jobID = UUID(); stage = .idle; systemRequest = nil
         provisionalJob = nil; provisionalConfiguration = nil
+        provisionalSeconds = nil; upgraded = false
         if provisional { result = nil; provisional = false }
     }
 
@@ -124,6 +125,11 @@ final class ImageModuleModel: ObservableObject {
                     ? try LanguageIdentification.check(recognized.text, origin: .external, enabled: settings.enabledLanguages) : nil
                 #if DEBUG
                 if DebugFixtures.enabled {
+                    if ProcessInfo.processInfo.arguments.contains("--fixture-system-progress") {
+                        systemRequest = SystemTranslationRequest(id: id, text: recognized.text, settings: snapshot,
+                            started: started, warning: nil, recognitionSeconds: recognition)
+                        return
+                    }
                     let blocks = recognized.blocks.map { block -> ReadingBlock in
                         var value = block; value.original = block.text
                         value.text = DebugFixtures.quickTranslation(block.text, target: snapshot.target); return value
@@ -131,6 +137,7 @@ final class ImageModuleModel: ObservableObject {
                     var value = TranslationResult(original: recognized.text, translated: blocks.map(\.text).joined(separator: "\n\n"),
                         sourceLanguages: recognized.languages, target: snapshot.target.title, engine: "系统翻译", elapsed: 0.1, warning: nil)
                     value.blocks = blocks; value.mode = .quick; value.imageMode = .text
+                    value.sourceChoice = snapshot.source; value.targetChoice = snapshot.target
                     value.targetNote = languageNote
                     finish(value); return
                 }
@@ -211,6 +218,7 @@ final class ImageModuleModel: ObservableObject {
         value.blocks = output.blocks; value.mode = .quick; value.imageMode = .text; value.module = .image
         value.recognitionSeconds = recognition; value.requestSeconds = output.translationSeconds
         value.targetNote = job.note
+        value.sourceChoice = job.settings.source; value.targetChoice = job.settings.target
         provisionalSeconds = Date().timeIntervalSince(started)
         provisional = true
         result = value
@@ -227,6 +235,7 @@ final class ImageModuleModel: ObservableObject {
             value.blocks = output.blocks; value.mode = .quick; value.imageMode = .text
             value.recognitionSeconds = request.recognitionSeconds
             value.preparationSeconds = output.preparationSeconds; value.requestSeconds = output.translationSeconds
+            value.sourceChoice = request.settings.source; value.targetChoice = request.settings.target
             value.targetNote = request.targetNote
             finish(value)
         case .failure(let failure):
@@ -248,8 +257,10 @@ final class ImageModuleModel: ObservableObject {
         if run != nil { SpeedLog.endRun() }
         provisionalSeconds = nil
         if upgraded {
+            let id = jobID
             Task { [weak self] in
                 try? await Task.sleep(for: .seconds(3))
+                guard self?.jobID == id else { return }
                 self?.upgraded = false
             }
         }
@@ -259,28 +270,49 @@ final class ImageModuleModel: ObservableObject {
     }
 
     func applyReview(_ updated: TranslationResult, expected: TranslationResult) throws {
-        guard result == expected else { throw TranslationError.reviewConflict }
-        _ = try? store.replaceRecordedResult(expected, with: updated)
-        result = updated
+        guard !busy, !provisional, result == expected else { throw TranslationError.reviewConflict }
+        do { result = try store.commitRevision(updated, replacing: expected) }
+        catch TranslationError.reviewConflict {
+            if let saved = store.history.first(where: { $0.id == expected.id }) { result = saved }
+            throw TranslationError.reviewConflict
+        }
     }
 
     func enableSuggestedLanguage() {
         guard let language = enableSuggestion else { return }
-        try? store.change { $0.enabledLanguages.append(language) }
+        do { try store.change { $0.enabledLanguages.append(language) } }
+        catch { self.error = error.localizedDescription; return }
         translate()
     }
 
     /// The picture with the translation on it, for sharing.
-    func renderedImage() -> UIImage? {
+    func renderedImage() async -> UIImage? {
         guard let image, let result else { return nil }
-        let width = min(image.size.width, 1_400)
+        let items = ImageTranslationLayout.items(in: result)
+        let pixels = self.pixels
+        let scene = await Task.detached(priority: .userInitiated) {
+            ImageOverlayScene.prepare(pixels: pixels, items: items)
+        }.value
+        guard !Task.isCancelled, self.result == result, self.image === image else { return nil }
+        return ImageTranslationCanvasView.render(image: image, items: items, pixels: pixels, scene: scene,
+            original: false, reader: store.settings.reader, target: result.target)
+    }
+}
+
+extension ImageTranslationCanvasView {
+    static func render(image: UIImage, items: [ImageTranslationLayout.Item], pixels: ImageOverlayPalette.Pixels?,
+                       scene: ImageOverlayScene, original: Bool, reader: ReaderPreferences, target: String,
+                       maxWidth: CGFloat = 1_400, maxHeight: CGFloat = 8192) -> UIImage {
+        let width = min(image.size.width, maxWidth, maxHeight * image.size.width / max(1, image.size.height))
         let size = CGSize(width: width, height: width * image.size.height / max(1, image.size.width))
         let canvas = ImageTranslationCanvasView(frame: CGRect(origin: .zero, size: size))
-        canvas.immediate = true
-        canvas.configure(image: image, pixels: pixels, items: ImageTranslationLayout.items(in: result), original: false,
-                         reader: store.settings.reader, target: result.target, enabled: false, tapped: { _ in })
+        canvas.immediate = true; canvas.preparedScene = scene
+        canvas.configure(image: image, pixels: pixels, items: items, original: original,
+                         reader: reader, target: target, enabled: false, tapped: { _ in })
         canvas.layoutIfNeeded()
-        return UIGraphicsImageRenderer(size: size).image { _ in canvas.drawHierarchy(in: canvas.bounds, afterScreenUpdates: true) }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        return UIGraphicsImageRenderer(size: size, format: format).image { canvas.layer.render(in: $0.cgContext) }
     }
 }
 
@@ -299,8 +331,12 @@ struct ImageModulePage: View {
     @Environment(\.appTheme) private var theme
     @ObservedObject var model: ImageModuleModel
     @ObservedObject var store: SettingsStore
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var showsOriginal = false
     @State private var showReader = false
+    @State private var retranslateAfterReader = false
+    @State private var sharing = false
+    @State private var shareFailed = false
     @State private var lookingUp = false
     @State private var review: TranslationReviewSelection?
     @State private var shared: SharedImage?
@@ -346,12 +382,19 @@ struct ImageModulePage: View {
                 SystemTranslationView(request: request, completed: { model.completeSystem($0, outcome: $1) }, cancel: model.cancel)
                     .presentationDragIndicator(.visible).sheetCorners()
             }
-            .sheet(isPresented: $showReader) {
+            .alert("无法生成分享图片，请重试", isPresented: $shareFailed) { Button("好") {} }
+            .sheet(isPresented: $showReader, onDismiss: {
+                guard retranslateAfterReader else { return }
+                retranslateAfterReader = false
+                model.translate(force: true)
+            }) {
                 if let result = model.result {
                     NavigationStack {
                         ScrollView {
                             ResultContent(result: result, store: store, compactHeading: true, isWorking: model.busy,
-                                onRetranslate: { showReader = false; model.translate(force: true) })
+                                onRetranslate: { retranslateAfterReader = true; showReader = false },
+                                sourceImageData: model.data, direction: model.direction,
+                                onLanguageChange: { try model.applyReview($1, expected: $0) })
                                 .padding(20)
                         }.pageBackground(Theme.canvas).navigationTitle("阅读").navigationBarTitleDisplayMode(.inline)
                             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { showReader = false } } }
@@ -382,10 +425,18 @@ struct ImageModulePage: View {
                 HStack(spacing: 10) {
                     ProgressView()
                     Text(model.stage == .reading ? "正在识别文字" : (model.provisional ? "先显示系统译文，AI 译文稍后替换" : "正在翻译"))
-                        .font(.subheadline).contentTransition(.opacity)
+                        .font(.subheadline)
+                        .accessibilityIdentifier("imageModuleProgress")
                     Spacer()
                     Button("取消") { model.cancel() }.accessibilityIdentifier("cancelImageModule")
-                }.accessibilityIdentifier("imageModuleProgress").transition(.lift)
+                }
+            } else if model.data != nil, model.result == nil, model.error == nil {
+                HStack {
+                    Text("翻译已取消").foregroundStyle(.secondary)
+                    Spacer()
+                    Button("继续翻译") { model.translate() }
+                        .buttonStyle(.bordered).accessibilityIdentifier("resumeImageTranslation")
+                }
             }
             if let error = model.error {
                 VStack(alignment: .leading, spacing: 8) {
@@ -396,21 +447,26 @@ struct ImageModulePage: View {
                             Button("开启\(language.title)并翻译") { model.enableSuggestedLanguage() }
                                 .buttonStyle(.borderedProminent).accessibilityIdentifier("enableLanguageButton")
                         }
-                        if model.data != nil { Button("重试") { model.translate(force: true) }.buttonStyle(.bordered) }
+                        if let data = model.data {
+                            Button("重试") {
+                                if model.image == nil { model.open(data, direction: model.direction) }
+                                else { model.translate(force: true) }
+                            }.buttonStyle(.bordered).accessibilityIdentifier("retryImageModule")
+                        }
                     }
-                }.frame(maxWidth: .infinity, alignment: .leading).transition(.lift)
+                }.frame(maxWidth: .infinity, alignment: .leading)
             }
             if model.upgraded {
                 Label { Text("已换成 AI 译文").foregroundStyle(.secondary) } icon: {
                     Image(systemName: "sparkles").foregroundStyle(theme.accent)
                 }.font(.caption)
-                    .frame(maxWidth: .infinity, alignment: .leading).transition(.lift)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     .accessibilityIdentifier("imageModuleUpgraded")
             }
             if let notice = model.notice {
                 Label(notice, systemImage: "info.circle").font(.caption).foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading).accessibilityIdentifier("imageModuleNotice")
-                    .transition(.lift)
+
             }
             // 2.3.1: what 自动识别 guessed (a language that is off or has no
             // setting) and 语言优先级's change of target, as in the other modules.
@@ -418,43 +474,47 @@ struct ImageModulePage: View {
                 Label(note, systemImage: "arrow.triangle.branch").font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading).accessibilityIdentifier("imageModuleTargetNote")
-                    .transition(.lift)
+
             }
             if let warning = model.result?.warning {
                 Label(warning, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange)
-                    .frame(maxWidth: .infinity, alignment: .leading).transition(.lift)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
             if model.result != nil && !model.provisional {
                 // One VStack, so the buttons and the hint come and go as one.
                 VStack(spacing: 10) {
-                    HStack(spacing: 0) {
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 0),
+                                              count: typeSize.isAccessibilitySize ? 2 : 4), spacing: 6) {
                         barButton("阅读", image: "text.alignleft", id: "imageModuleRead") { showReader = true }
                         barButton("查词", image: "character.book.closed", id: "imageModuleLookUp") { lookingUp = true }
                         barButton("重新翻译", image: "arrow.clockwise", id: "imageModuleRetranslate") { model.translate(force: true) }
                         barButton("分享", image: "square.and.arrow.up", id: "imageModuleShare", bounce: shareBounce) {
                             shareBounce += 1
-                            if let image = model.renderedImage() { shared = .init(image: Image(uiImage: image)) }
+                            guard !sharing else { return }
+                            sharing = true
+                            Task {
+                                defer { sharing = false }
+                                if let image = await model.renderedImage() { shared = .init(image: Image(uiImage: image)) }
+                                else { shareFailed = true }
+                            }
                         }
-                    }.disabled(model.busy)
-                    Text("双指缩放 · 点按译文核对").font(.caption2).foregroundStyle(.tertiary)
-                }.transition(.lift(y: 6))
+                    }.disabled(model.busy || sharing)
+                    if !typeSize.isAccessibilitySize {
+                        Text("双指缩放 · 点按译文核对").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
             }
         }.padding(.horizontal, 16).padding(.vertical, 10).floatingBar()
-            .motion(.smooth(duration: 0.3), value: model.busy)
-            .motion(.smooth(duration: 0.3), value: model.upgraded)
-            .motion(.smooth(duration: 0.3), value: model.error)
-            .motion(.smooth(duration: 0.3), value: model.notice)
-            .motion(.smooth(duration: 0.3), value: model.result != nil)
-            .motion(.smooth(duration: 0.3), value: model.provisional)
+            .transaction { $0.animation = nil }
     }
 
     private func barButton(_ title: String, image: String, id: String, bounce: Int = 0, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            VStack(spacing: 3) {
-                // One icon height, so the four titles share a baseline.
-                Image(systemName: image).font(.system(size: 18)).frame(height: 24)
+            let layout = typeSize.isAccessibilitySize ? AnyLayout(HStackLayout(spacing: 4)) : AnyLayout(VStackLayout(spacing: 3))
+            layout {
+                Image(systemName: image).font(.body)
                     .symbolEffect(.bounce, value: bounce)
-                Text(title).font(.caption2)
+                Text(title).font(.caption2).fixedSize(horizontal: false, vertical: true)
             }.frame(maxWidth: .infinity, minHeight: 44)
         }.buttonStyle(PressableStyle()).foregroundStyle(theme.accent).accessibilityIdentifier(id)
     }

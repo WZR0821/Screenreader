@@ -108,8 +108,9 @@ struct ProviderCredentialsEditor: View {
 
     private var kind: AIProvider { AIProvider.kind(of: entryID) }
     private var saved: ProviderConfiguration { store.settings.configuration(for: entryID) }
+    @State private var originalKey: String?
     private var changed: Bool {
-        key != store.apiKey(for: entryID) || baseURL != saved.baseURL || name != (saved.name ?? "")
+        originalKey != nil && (key != originalKey || baseURL != saved.baseURL || name != (saved.name ?? ""))
     }
 
     var body: some View {
@@ -154,7 +155,11 @@ struct ProviderCredentialsEditor: View {
         .onAppear {
             guard !loaded else { return }
             loaded = true
-            name = saved.name ?? ""; key = store.apiKey(for: entryID); baseURL = saved.baseURL
+            name = saved.name ?? ""; baseURL = saved.baseURL
+            do {
+                key = try store.keychain.read(account: entryID)
+                originalKey = key
+            } catch { self.error = error.localizedDescription }
         }
         // With unsaved edits the sheet closes only through 取消 or 保存.
         .interactiveDismissDisabled(loaded && changed)
@@ -172,7 +177,10 @@ struct ProviderCredentialsEditor: View {
         }
         do {
             _ = try APIClient.endpoint(configuration: value.configuration(for: entryID))
-            try store.save(value, keys: [entryID: key])
+            guard let originalKey, try store.keychain.read(account: entryID) == originalKey else {
+                throw TranslationError.credentialUnavailable
+            }
+            try store.save(value, keys: key == originalKey ? [:] : [entryID: key])
             onSaved("已保存。")
             dismiss()
         } catch { self.error = error.localizedDescription }
@@ -188,9 +196,11 @@ struct AddModelView: View {
     @State private var modelID = ""
     @State private var fetched: [String] = []
     @State private var showFetched = false
+    @State private var selectedModel: String?
     @State private var busy = false
     @State private var error: String?
     @State private var job: Task<Void, Never>?
+    @State private var jobID: UUID?
     @FocusState private var editing: Bool
 
     private var kind: AIProvider { AIProvider.kind(of: entryID) }
@@ -233,7 +243,7 @@ struct AddModelView: View {
             .safeAreaInset(edge: .top, spacing: 0) {
                 VStack(spacing: 0) {
                     if busy {
-                        HStack { ProgressView(); Text("正在连接…"); Spacer(); Button("取消") { job?.cancel() } }
+                        HStack { ProgressView(); Text("正在连接…"); Spacer(); Button("取消") { stopConnection() } }
                             .font(.subheadline).padding(.horizontal, 20).padding(.vertical, 10).topNoticeBar()
                     }
                     SettingsFeedback(error: error, notice: nil)
@@ -245,11 +255,13 @@ struct AddModelView: View {
                 }
                 ToolbarItemGroup(placement: .keyboard) { Spacer(); Button("完成") { editing = false } }
             }
-            .sheet(isPresented: $showFetched) {
-                FetchedModelPicker(models: fetched, kept: kept) { add($0) }
+            .sheet(isPresented: $showFetched, onDismiss: {
+                if let id = selectedModel { selectedModel = nil; add(id) }
+            }) {
+                FetchedModelPicker(models: fetched, kept: kept) { selectedModel = $0 }
             }
         }
-        .onDisappear { job?.cancel() }
+        .onDisappear { stopConnection() }
     }
 
     private func add(_ id: String) {
@@ -267,17 +279,28 @@ struct AddModelView: View {
         } catch { self.error = error.localizedDescription }
     }
 
+    private func stopConnection() {
+        guard jobID != nil else { return }
+        jobID = nil
+        job?.cancel()
+        job = nil
+        busy = false
+    }
+
     private func fetchModels() {
+        guard !busy else { return }
+        let id = UUID(); jobID = id
         editing = false; busy = true; error = nil
         let configuration = store.settings.configuration(for: entryID)
         let apiKey = store.apiKey(for: entryID)
         job = Task {
-            defer { busy = false }
+            defer { if jobID == id { busy = false; job = nil; jobID = nil } }
             do {
-                fetched = try await TranslationPipeline().client.models(configuration: configuration, apiKey: apiKey)
+                let models = try await TranslationPipeline().client.models(configuration: configuration, apiKey: apiKey)
                 try Task.checkCancellation()
-                showFetched = true
-            } catch is CancellationError {} catch { self.error = error.localizedDescription }
+                guard jobID == id else { return }
+                fetched = models; showFetched = true
+            } catch is CancellationError {} catch { if jobID == id { self.error = error.localizedDescription } }
         }
     }
 }
@@ -294,6 +317,7 @@ struct ModelDetailView: View {
     @State private var testing = false
     @State private var outcome: Outcome?
     @State private var job: Task<Void, Never>?
+    @State private var jobID: UUID?
     @State private var confirmDelete = false
     @State private var error: String?
 
@@ -343,6 +367,7 @@ struct ModelDetailView: View {
                     }
                 }
                 .disabled(testing).accessibilityIdentifier("testConnectionButton")
+                if testing { Button("停止测试") { stopTesting() } }
                 testStatus
             } footer: {
                 Text("发送一句“Hello.”看这个模型能不能用，可能产生少量 API 费用。")
@@ -378,7 +403,7 @@ struct ModelDetailView: View {
             Text("只是从这个供应商的列表里移除，以后可以再添加。")
         }
         .onAppear { store.refreshKeys() }
-        .onDisappear { job?.cancel() }
+        .onDisappear { stopTesting() }
     }
 
     @ViewBuilder private var testStatus: some View {
@@ -430,19 +455,29 @@ struct ModelDetailView: View {
         } catch { self.error = error.localizedDescription }
     }
 
+    private func stopTesting() {
+        guard jobID != nil else { return }
+        jobID = nil
+        job?.cancel()
+        job = nil
+        testing = false
+    }
+
     private func test() {
-        guard let item = model else { return }
+        guard !testing, let item = model else { return }
+        let id = UUID(); jobID = id
         testing = true; outcome = nil; error = nil
         // A request reads the top-level fields, so point them at this model.
         var configuration = store.settings.configuration(for: entryID)
         configuration.model = item.id; configuration.style = item.style; configuration.reasoning = item.reasoning
         let apiKey = store.apiKey(for: entryID), base = store.settings
         job = Task {
-            defer { testing = false }
+            defer { if id == jobID { testing = false; job = nil; jobID = nil } }
             do {
-                outcome = .passed(try await ConnectionCheck.run(settings: base, entryID: entryID,
-                                                                configuration: configuration, apiKey: apiKey))
-            } catch is CancellationError {} catch { outcome = .failed(error.localizedDescription) }
+                let seconds = try await ConnectionCheck.run(settings: base, entryID: entryID,
+                                                                configuration: configuration, apiKey: apiKey)
+                if id == jobID { outcome = .passed(seconds) }
+            } catch is CancellationError {} catch { if id == jobID { outcome = .failed(error.localizedDescription) } }
         }
     }
 }

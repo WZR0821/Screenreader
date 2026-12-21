@@ -35,7 +35,7 @@ struct TranslationPipeline {
         let result = try await ocr.recognize(data, source: settings.source, customWords: words,
             cleanScreenText: clean, mode: settings.mode, direction: direction, enabled: settings.enabledLanguages)
         try Task.checkCancellation()
-        if let identity { await ocrCache.insert(result, for: identity, generation: generation) }
+        if let identity, !result.reviewTimedOut { await ocrCache.insert(result, for: identity, generation: generation) }
         return result
     }
 
@@ -93,6 +93,8 @@ struct TranslationPipeline {
             warning: [initialWarning, output.warning].compactMap { $0 }.joinedIfNotEmpty())
         result.requestSeconds = cached == nil ? result.elapsed : 0
         result.mode = settings.mode
+        result.sourceChoice = selected.source
+        result.targetChoice = settings.target
         result.blocks = output.blocks
         result.usedCache = cached != nil
         result.targetNote = LanguageIdentification.joined(languageNote, resolution?.note)
@@ -151,6 +153,8 @@ struct TranslationPipeline {
                 elapsed: Date().timeIntervalSince(started), warning: output.warning)
             result.imageMode = .visual
             result.mode = .visual
+            result.sourceChoice = settings.source
+            result.targetChoice = resolved.target
             result.blocks = VisualReadingLayout.blocks(output.text, target: resolved.target)
             result.targetNote = resolution?.note
             result.visualOCR = reference != nil
@@ -231,6 +235,7 @@ struct TranslationPipeline {
     /// `light` (快速, 2.2) looks again only when almost nothing was read: the
     /// second reading of the whole picture was a large part of 快速's time.
     func probeLanguage(_ data: Data, recognized: OCRResult, settings: AppSettings, light: Bool = false) async throws {
+        guard !recognized.reviewTimedOut else { return }
         if light {
             let letters = recognized.text.unicodeScalars.filter { CharacterSet.letters.contains($0) }.count
             guard letters < 4 else { return }
@@ -296,8 +301,9 @@ struct TranslationPipeline {
         if DebugFixtures.enabled && ProcessInfo.processInfo.arguments.contains("--fixture-uncertain") { uncertain = true }
         #endif
         let note: String?
-        if let proofread, proofread > 0 { note = "部分文字不清晰，已让 AI 对照截图校正 \(proofread) 处，仍可核对原文。" }
-        else { note = uncertain ? "部分文字不清晰，可核对原文，或点“让 AI 看图”重试。" : nil }
+        if recognized.reviewTimedOut { note = "局部识字复核未完成，已保留首次识别结果，请对照原文核对。" }
+        else if let proofread, proofread > 0 { note = "部分文字不清晰，已让 AI 对照截图校正 \(proofread) 处，仍可核对原文。" }
+        else { note = uncertain ? "部分文字不清晰，请对照原文核对。" : nil }
         var result = try await text(recognized.text, settings: settings, key: key,
             source: recognized.languages,
             initialWarning: note,
@@ -321,7 +327,7 @@ struct TranslationPipeline {
 /// Holds streamed text back while 看图校对 decides whether this translation
 /// is the one to keep.
 final class PartialGate: @unchecked Sendable {
-    private enum State { case holding(String?), open, discarded }
+    private enum State { case holding(String?), draining([String]), open, discarded }
     private let lock = NSLock()
     private var state = State.holding(nil)
     private let forward: APIClient.PartialHandler?
@@ -334,7 +340,9 @@ final class PartialGate: @unchecked Sendable {
         lock.lock()
         switch state {
         case .holding: state = .holding(text); lock.unlock()
-        case .open: lock.unlock(); forward?(text)
+        case .draining(var pending):
+            pending.append(text); state = .draining(pending); lock.unlock()
+        case .open: state = .draining([]); lock.unlock(); drain([text])
         case .discarded: lock.unlock()
         }
     }
@@ -343,9 +351,22 @@ final class PartialGate: @unchecked Sendable {
     func open() {
         lock.lock()
         guard case .holding(let held) = state else { lock.unlock(); return }
-        state = .open
+        state = .draining([])
         lock.unlock()
-        if let held { forward?(held) }
+        drain(held.map { [$0] } ?? [])
+    }
+
+    private func drain(_ initial: [String]) {
+        var batch = initial
+        while true {
+            for text in batch { forward?(text) }
+            lock.lock()
+            guard case .draining(let pending) = state else { lock.unlock(); return }
+            if pending.isEmpty { state = .open; lock.unlock(); return }
+            state = .draining([])
+            lock.unlock()
+            batch = pending
+        }
     }
 
     func discard() { lock.lock(); state = .discarded; lock.unlock() }

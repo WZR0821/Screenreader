@@ -136,6 +136,42 @@ final class Release150Tests: XCTestCase {
         XCTAssertNil(OriginalPairing.paragraphs(original: "One.\n\nTwo.", translated: "一。二。"))
     }
 
+    private func pairedLines(_ result: TranslationResult) -> [OriginalPairing.Pair] {
+        let layout = CardReadingLayout(result)
+        return layout.rows.flatMap { $0.blocks }.flatMap { layout.lines(for: $0, paired: true) }
+    }
+
+    func testCardPairsSingleBreaksAndKeepsMergedParagraphsTogether() {
+        var result = TranslationResult(original: "Tea\r\nCoffee\r\n10\n\nPlease\nwait.", translated: "茶\n咖啡\n10\n\n请稍候。",
+            sourceLanguages: "英语", target: "中文", engine: "fixture", elapsed: 0)
+        XCTAssertEqual(pairedLines(result), [
+            .init(original: "Tea", translation: "茶"), .init(original: "Coffee", translation: "咖啡"),
+            .init(original: nil, translation: "10"), .init(original: "Please\nwait.", translation: "请稍候。")
+        ])
+        result.translated = "茶和咖啡共 10 杯，请稍候。"
+        XCTAssertEqual(pairedLines(result), [.init(original: result.original, translation: result.translated)])
+        result.mode = .visual
+        XCTAssertFalse(CardReadingLayout(result).canCompare)
+        result.visualOCR = true
+        XCTAssertEqual(pairedLines(result), [.init(original: result.original, translation: result.translated)])
+    }
+
+    func testCardUsesOCRBlocksBeforeCountingLinesAndPreservesTableCells() throws {
+        let plan = LocalImageTranslationPlan([
+            ReadingBlock(id: 1, text: "Please\nwait."),
+            ReadingBlock(id: 2, text: "Tea\t\t10", kind: .tableRow),
+            ReadingBlock(id: 3, text: "Coffee")
+        ])
+        let blocks = try plan.restored([0: "请稍候。", 1: "茶", 2: "10", 3: "咖啡\n（热）"])
+        let result = TranslationResult(original: "Please wait. Tea 10 Coffee", translated: blocks.map(\.text).joined(separator: "\n\n"),
+            sourceLanguages: "英语", target: "中文", engine: "系统翻译", elapsed: 0, blocks: blocks)
+        XCTAssertEqual(pairedLines(result), [
+            .init(original: "Please\nwait.", translation: "请稍候。"),
+            .init(original: "Tea　　10", translation: "茶\t\t10"),
+            .init(original: "Coffee", translation: "咖啡\n（热）")
+        ])
+    }
+
     // MARK: OCR reading order
 
     func testAPostHeaderStaysItsOwnLine() {
@@ -154,11 +190,13 @@ final class Release150Tests: XCTestCase {
 
     // MARK: Stopping
 
+    private static func simulateVisionDelay() { Thread.sleep(forTimeInterval: 3) }
+
     func testStoppingReturnsBeforeTheWorkFinishes() async throws {
         let started = Date()
         let waiting = Task {
             try await PromptCancellation.value(of: Task.detached { () -> Int in
-                Thread.sleep(forTimeInterval: 3) // Vision does not look at cancellation mid-pass.
+                Release150Tests.simulateVisionDelay() // Vision does not look at cancellation mid-pass.
                 return 1
             })
         }

@@ -29,7 +29,7 @@ enum OCRCurrencyReview {
               value.range(of: #"^(?:[¥$€£][0-9]+(?:,[0-9]{3})*|[0-9]+(?:,[0-9]{3})*円)$"#, options: .regularExpression) != nil else { return nil }
         let before = clean(String(original[range]))
         let digits: (String) -> String = { String($0.filter(\.isNumber)) }
-        if "·•・.*".contains(before.first!) {
+        if let marker = before.first, "·•・･.*".contains(marker) {
             guard digits(before) == digits(value) else { return nil }
         } else {
             // Only yen can explain the observed numeric-looking suffix. The

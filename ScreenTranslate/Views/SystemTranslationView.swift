@@ -37,20 +37,36 @@ struct SystemTranslationView: View {
     @State private var totalParts = 0
     @Environment(\.dynamicTypeSize) private var typeSize
 
+    private var simulatedProgress: Bool {
+        #if DEBUG
+        return DebugFixtures.enabled && ProcessInfo.processInfo.arguments.contains("--fixture-system-progress")
+        #else
+        return false
+        #endif
+    }
+
     var body: some View {
         NavigationStack {
             ScrollView {
             VStack(spacing: 16) {
                 ProgressView()
-                Text(stage).font(.headline)
-                if totalParts > 1 { Text("已完成 \(completedParts) / \(totalParts) 段").font(.caption).monospacedDigit() }
+                Text(stage).font(.headline).accessibilityIdentifier("systemStage")
+                if totalParts > 1 { Text("已完成 \(completedParts) / \(totalParts) 段").font(.caption).monospacedDigit().accessibilityIdentifier("systemParts") }
                 Text("首次使用请按系统提示准备语言包。翻译完成后自动显示译文。")
                     .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
             }.padding(28).frame(maxWidth: .infinity)
             }.background(Theme.background)
                 .navigationTitle("快速 · 系统翻译").navigationBarTitleDisplayMode(.inline)
-                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消", action: cancel) } }
-                .translationTask(.init(source: request.source, target: request.target)) { session in
+                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消", action: cancel).accessibilityIdentifier("cancelSystemTranslation") } }
+                .task {
+                    #if DEBUG
+                    if simulatedProgress {
+                        stage = "正在本机翻译"; totalParts = 3; completedParts = 1
+                    }
+                    #endif
+                }
+                .translationTask(simulatedProgress ? nil : .init(source: request.source, target: request.target)) { session in
+                    guard !simulatedProgress else { return }
                     do {
                         let started = ProcessInfo.processInfo.systemUptime
                         let availability = LanguageAvailability()

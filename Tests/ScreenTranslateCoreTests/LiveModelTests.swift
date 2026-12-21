@@ -43,6 +43,27 @@ final class LiveModelTests: XCTestCase {
         try? Data(text.utf8).write(to: output.appendingPathComponent(name + ".txt"))
     }
 
+    /// The two manual reader directions missing from the automatic-language fixtures.
+    func testManualReaderDirectionsKeepReferenceAndTime() async throws {
+        let cases: [(SourceLanguage, TargetLanguage, String)] = [
+            (.english, .japanese, "The train leaves at 09:30. Keep your booking reference A17-2046 until you arrive."),
+            (.japanese, .english, "列車は09:30に出発します。到着するまで予約番号A17-2046を保管してください。")
+        ]
+        var report = ""
+        for (source, target, text) in cases {
+            var selected = settings(target: target, layout: .concise)
+            selected.source = source
+            selected.smartTarget = false
+            selected.mode = .quick
+            let result = try await APIClient().translate(text, settings: selected, apiKey: key, timeout: 60)
+            XCTAssertTrue(result.text.contains("A17-2046"), result.text)
+            XCTAssertTrue(result.text.contains("09:30") || result.text.contains("9:30"), result.text)
+            XCTAssertEqual(LanguageIdentification.quickSource(result.text, enabled: TargetLanguage.allCases), target)
+            report += "\(source.title) → \(target.title)\n\(text)\n\(result.text)\n\n"
+        }
+        save("reader-directions", report)
+    }
+
     /// Text into each language, as the AI part sends it.
     func testTranslationsIntoEveryLanguage() async throws {
         let cases: [(String, String, TargetLanguage)] = [

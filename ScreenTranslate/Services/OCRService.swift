@@ -19,6 +19,7 @@ struct OCRResult {
     var recognitionSeconds: TimeInterval = 0
     var refinementSeconds: TimeInterval = 0
     var usedCache = false
+    var reviewTimedOut = false
 
     func reviewing(_ corrections: [Int: String]) -> OCRResult {
         var value = self
@@ -39,15 +40,32 @@ struct OCRService {
     func recognize(_ data: Data, source: SourceLanguage = .automatic, customWords: [String] = [], cleanScreenText: Bool = true, mode: TranslationMode = .professional, direction: OCRTextDirection = .automatic, enabled: [TargetLanguage] = TargetLanguage.defaultEnabled) async throws -> OCRResult {
         guard data.count <= 25 * 1_024 * 1_024 else { throw TranslationError.imageTooLarge }
         // Vision is synchronous; keep it off the UI and App Intent presentation thread.
-        let worker = Task.detached(priority: .userInitiated) { try Self.recognizeSynchronously(data, source: source, customWords: customWords, cleanScreenText: cleanScreenText, mode: mode, direction: direction, enabled: enabled) }
-        // Stopping returns at once; Vision's current pass is abandoned.
-        return try await PromptCancellation.value(of: worker)
+        guard let first = try await VisionWork.run(optional: false, timeout: .seconds(120), work: {
+            try Self.firstPass(data, source: source, customWords: customWords, mode: mode, direction: direction, enabled: enabled)
+        }) else { throw TranslationError.recognitionTimeout }
+        try Task.checkCancellation()
+        if mode == .visual { return try Self.finish(first, cleanScreenText: cleanScreenText, review: false) }
+        // A synchronous Vision call may outlive the soft per-line budget. Never
+        // hold the caller hostage to an optional crop, or publish its late reply.
+        let refined = try await Self.optionalReview(timeout: .seconds(15)) {
+            try Self.finish(first, cleanScreenText: cleanScreenText, review: true)
+        }
+        if let refined { return refined }
+        try Task.checkCancellation()
+        var fallback = try Self.finish(first, cleanScreenText: cleanScreenText, review: false)
+        fallback.lowConfidence = true
+        fallback.reviewTimedOut = true
+        return fallback
+    }
+
+    static func optionalReview<T: Sendable>(timeout: Duration, work: @escaping @Sendable () throws -> T) async throws -> T? {
+        try await VisionWork.run(optional: true, timeout: timeout, work: work)
     }
 
     /// One quick reading with every language Vision knows, only to tell which
     /// language a screenshot is in. Its text is never translated.
     func probe(_ data: Data) async throws -> String {
-        let worker = Task.detached(priority: .userInitiated) { () throws -> String in
+        let value = try await Self.optionalReview(timeout: .seconds(10)) { () throws -> String in
             guard let source = CGImageSourceCreateWithData(data as CFData, nil),
                   let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
                     kCGImageSourceCreateThumbnailFromImageAlways: true,
@@ -62,13 +80,24 @@ struct OCRService {
             let supported = try request.supportedRecognitionLanguages()
             request.recognitionLanguages = SourceLanguage.probeRecognitionLanguages.filter { supported.contains($0) }
             request.minimumTextHeight = 0.004
-            try VNImageRequestHandler(cgImage: image).perform([request])
+            try VisionWork.perform(request, image: image)
             return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: "\n")
         }
-        return try await PromptCancellation.value(of: worker)
+        return value ?? ""
     }
 
-    static func recognizeSynchronously(_ data: Data, source language: SourceLanguage = .automatic, customWords: [String] = [], cleanScreenText: Bool = true, mode: TranslationMode = .professional, direction: OCRTextDirection = .automatic, enabled: [TargetLanguage] = TargetLanguage.defaultEnabled) throws -> OCRResult {
+    private struct FirstPass: Sendable {
+        let image: CGImage
+        let lines: [RecognizedLine]
+        let language: SourceLanguage
+        let mode: TranslationMode
+        let recognitionWords: [String]
+        let enabled: [TargetLanguage]
+        let seconds: TimeInterval
+    }
+
+    private static func firstPass(_ data: Data, source language: SourceLanguage, customWords: [String],
+                                  mode: TranslationMode, direction: OCRTextDirection, enabled: [TargetLanguage]) throws -> FirstPass {
         let started = ProcessInfo.processInfo.systemUptime
         try Task.checkCancellation()
         let japaneseWords = language == .japanese || language == .automatic ? JapaneseText.recognitionWords : []
@@ -85,7 +114,7 @@ struct OCRService {
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: height.doubleValue / max(width.doubleValue, 1) > 2.5 ? 8_192 : (mode == .quick ? 2_560 : 4_096),
+            kCGImageSourceThumbnailMaxPixelSize: max(height.doubleValue, width.doubleValue) / max(min(width.doubleValue, height.doubleValue), 1) > 2.5 ? 8_192 : (mode == .quick ? 2_560 : 4_096),
             kCGImageSourceShouldCacheImmediately: true
         ]
         guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
@@ -109,7 +138,7 @@ struct OCRService {
             request.recognitionLanguages = language.recognitionLanguages(enabled: enabled).filter { supported.contains($0) }
             request.customWords = recognitionWords
             request.minimumTextHeight = 0.002
-            try VNImageRequestHandler(cgImage: tile).perform([request])
+            try VisionWork.perform(request, image: tile)
             try Task.checkCancellation()
             for observation in request.results ?? [] {
                 guard let candidate = observation.topCandidates(1).first else { continue }
@@ -150,8 +179,12 @@ struct OCRService {
         let lookForColumns = direction == .vertical
             || (mode != .quick && direction != .horizontal && (language == .japanese || language == .automatic))
         if lookForColumns {
+            var languages = language.recognitionLanguages(enabled: enabled)
+            if language == .automatic, languages.contains("ja-JP") {
+                languages = ["ja-JP"] + languages.filter { $0 != "ja-JP" }
+            }
             let vertical = try VerticalOCR.recognize(image, forced: direction == .vertical,
-                limit: mode == .quick ? 4 : 16)
+                limit: mode == .quick ? 4 : 16, languages: languages)
             if !vertical.isEmpty {
                 lines.removeAll { line in
                     let overlap = vertical.reduce(0.0) { total, column in
@@ -164,7 +197,15 @@ struct OCRService {
                 lines.append(contentsOf: vertical)
             }
         }
-        let recognitionSeconds = ProcessInfo.processInfo.systemUptime - started
+        return FirstPass(image: image, lines: lines, language: language, mode: mode, recognitionWords: recognitionWords,
+                         enabled: enabled, seconds: ProcessInfo.processInfo.systemUptime - started)
+    }
+
+    private static func finish(_ first: FirstPass, cleanScreenText: Bool, review: Bool) throws -> OCRResult {
+        var lines = first.lines
+        let image = first.image, language = first.language, mode = first.mode
+        let recognitionWords = first.recognitionWords, enabled = first.enabled
+        let recognitionSeconds = first.seconds
         let refinementStarted = ProcessInfo.processInfo.systemUptime
         // Limit general retries by elapsed time. Up to four visibly broken
         // dates, scripts or currency glyphs get two pixel readings even when a
@@ -180,7 +221,7 @@ struct OCRService {
         let japaneseContext = language == .japanese || (language == .automatic && lines.filter { JapaneseText.kanaCount($0.text) >= 2 }.count >= 2)
         // 快速 reads once, apart from one small crop when a number is missing
         // beside its label. Professional mode reviews at most eight local regions overall.
-        if mode == .professional || mode == .quick {
+        if review && (mode == .professional || mode == .quick) {
             var reviewedFieldIndices = Set<Int>()
             var reviewedLineIndices = Set<Int>()
             func reviewLine(_ index: Int) throws {
@@ -232,6 +273,8 @@ struct OCRService {
                 try reviewLine(index)
             }
         }
+        try Task.checkCancellation()
+        OCRBulletRecovery.restore(in: &lines, image: image)
         let selected = cleanScreenText ? OCRLayout.readableLines(lines, aspectRatio: Double(image.height) / Double(image.width)) : lines
         let text = OCRLayout.assemble(selected)
         guard !text.isEmpty else { throw TranslationError.noText }
@@ -263,7 +306,7 @@ struct OCRService {
         }
         let luminance = (Double(pixel[0]) * 0.2126 + Double(pixel[1]) * 0.7152 + Double(pixel[2]) * 0.0722) / 255
         let prepared: CGImage
-        if luminance < 0.35, let inverted = CIContext(options: [.cacheIntermediates: false]).createCGImage(
+        if luminance < 0.35, let inverted = VisionWork.context.createCGImage(
             CIImage(cgImage: crop).applyingFilter("CIColorInvert"), from: CGRect(x: 0, y: 0, width: crop.width, height: crop.height)) {
             prepared = inverted
         } else { prepared = crop }
@@ -281,7 +324,7 @@ struct OCRService {
             request.recognitionLanguages = (japaneseContext ? ["ja-JP", "en-US"] : language.recognitionLanguages(enabled: enabled))
                 .filter { supported.contains($0) }
             request.customWords = customWords; request.minimumTextHeight = 0.001
-            try VNImageRequestHandler(cgImage: enlarged).perform([request]); try Task.checkCancellation()
+            try VisionWork.perform(request, image: enlarged); try Task.checkCancellation()
             let observations = (request.results ?? []).filter { abs($0.boundingBox.midY - 0.5) < 0.28 }
                 .sorted { $0.boundingBox.minX < $1.boundingBox.minX }
             guard !observations.isEmpty else { return nil }
@@ -366,7 +409,7 @@ struct OCRService {
                 }
             }
         }
-        let scale: Double = min(4.0, max(2.0, 42.0 / max(1.0, Double(bounds.height))), 2400.0 / Double(crop.width))
+        let scale: Double = min(4.0, max(2.0, 42.0 / max(1.0, Double(bounds.height))), 2400.0 / Double(max(crop.width, crop.height)))
         guard scale > 1, let context = CGContext(data: nil, width: Int(Double(crop.width) * scale),
             height: Int(Double(crop.height) * scale), bitsPerComponent: 8, bytesPerRow: 0,
             space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
@@ -379,7 +422,7 @@ struct OCRService {
         let supported = try request.supportedRecognitionLanguages()
         request.recognitionLanguages = language.recognitionLanguages(enabled: enabled).filter { supported.contains($0) }
         request.customWords = Array(customWords.prefix(100)); request.minimumTextHeight = 0.001
-        try VNImageRequestHandler(cgImage: enlarged).perform([request])
+        try VisionWork.perform(request, image: enlarged)
         try Task.checkCancellation()
         let expected = 1 - (bounds.midY - rect.minY) / rect.height
         let found = (request.results ?? []).filter { abs($0.boundingBox.midY - expected) < 0.25 }
@@ -402,7 +445,7 @@ struct OCRService {
         }
         let luminance = (Double(sample[0]) * 0.2126 + Double(sample[1]) * 0.7152 + Double(sample[2]) * 0.0722) / 255
         guard luminance < 0.35 else { return crop }
-        return CIContext(options: [.cacheIntermediates: false]).createCGImage(
+        return VisionWork.context.createCGImage(
             CIImage(cgImage: crop).applyingFilter("CIColorInvert"), from: CGRect(x: 0, y: 0, width: crop.width, height: crop.height)) ?? crop
     }
 
@@ -419,7 +462,7 @@ struct OCRService {
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = .accurate; request.usesLanguageCorrection = false
         request.recognitionLanguages = ["en-US"]; request.minimumTextHeight = 0.001
-        try VNImageRequestHandler(cgImage: image).perform([request]); try Task.checkCancellation()
+        try VisionWork.perform(request, image: image); try Task.checkCancellation()
         let candidates = (request.results ?? []).filter { abs($0.boundingBox.midY - 0.5) < 0.23 }
             .sorted { $0.boundingBox.minX < $1.boundingBox.minX }
             .compactMap { $0.topCandidates(1).first }
@@ -441,7 +484,7 @@ struct OCRService {
         let supported = try request.supportedRecognitionLanguages()
         request.recognitionLanguages = ["ja-JP", "en-US"].filter { supported.contains($0) }
         request.minimumTextHeight = 0.001
-        try VNImageRequestHandler(cgImage: image).perform([request]); try Task.checkCancellation()
+        try VisionWork.perform(request, image: image); try Task.checkCancellation()
         let candidates = (request.results ?? []).filter { abs($0.boundingBox.midY - 0.5) < 0.25 }
             .sorted { $0.boundingBox.minX < $1.boundingBox.minX }.compactMap { $0.topCandidates(1).first }
         let confidence = candidates.map(\.confidence).min() ?? 0

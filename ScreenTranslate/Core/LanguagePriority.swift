@@ -52,7 +52,7 @@ enum LanguageGuess {
     /// The language, the Latin letters it was decided on, and the text it was read from.
     private static func read(_ text: String, origin: Origin,
                              priority: [TargetLanguage]) -> (language: TargetLanguage?, latin: Int, text: String) {
-        let order = AppSettings.normalizedPriority(priority)
+        let order = priority.isEmpty ? AppSettings.defaultLanguagePriority : priority
         guard origin == .external else {
             let all = Tally.lines(of: text).all
             let shared = order.first { $0 == .simplifiedChinese || $0 == .japanese }

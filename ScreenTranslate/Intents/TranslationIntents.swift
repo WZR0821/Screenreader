@@ -47,8 +47,9 @@ struct TranslateScreenshotIntent: AppIntent {
             let store = await SettingsStore.shared
             let chosen = try await ShortcutTranslationMode.resolve(mode, parameter: $mode, store: store)
             let (final, saved) = try await IntentTranslationWork.image(image.data, store: store, mode: chosen)
+            let readerID = await ReaderSession.begin(final, image: image.data, store: store).id
             return .result(value: final.translated,
-                           view: TranslationSnippetView(result: final, error: nil, saved: saved, legacyScreenshot: true))
+                           view: TranslationSnippetView(result: final, error: nil, saved: saved, readerID: readerID, legacyScreenshot: true))
         } catch is CancellationError { throw CancellationError() }
         catch {
             throw IntentTranslationWork.displayError(error)
@@ -71,8 +72,9 @@ struct TranslateTextIntent: AppIntent {
             let store = await SettingsStore.shared
             let chosen = try await ShortcutTranslationMode.resolve(mode, parameter: $mode, store: store, allowsVisual: false)
             let (final, saved) = try await IntentTranslationWork.text(text, store: store, mode: chosen)
+            let readerID = await ReaderSession.begin(final, image: nil, store: store).id
             return .result(value: final.translated,
-                           view: TranslationSnippetView(result: final, error: nil, saved: saved))
+                           view: TranslationSnippetView(result: final, error: nil, saved: saved, readerID: readerID))
         } catch is CancellationError { throw CancellationError() }
         catch {
             throw IntentTranslationWork.displayError(error)
@@ -95,14 +97,30 @@ struct TranslateScreenshotDocumentIntent: AppIntent, ProgressReportingIntent {
 
     func perform() async throws -> some IntentResult & ReturnsValue<IntentFile> {
         do {
-            let work = try await IntentTranslationWork.action(image.data, mode: mode, parameter: $mode, progress: progress, route: "操作按钮 · AI")
+            var work = try await IntentTranslationWork.action(image.data, mode: mode, parameter: $mode, progress: progress, route: "操作按钮 · AI")
             let settings = work.settings
+            let session = await ReaderSession.begin(work.result, image: image.data, store: .shared)
+            if settings.actionLanguagePicker {
+                if #available(iOS 26, *) {
+                    do {
+                        try await requestConfirmation(dialog: "选好语言后点重新翻译，点继续阅读全文。",
+                            snippetIntent: ReaderSnippetIntent(session.id.uuidString))
+                        try Task.checkCancellation()
+                        work.result = try await session.confirmedResult()
+                    } catch {
+                        await session.close()
+                        throw error
+                    }
+                }
+            }
             // Without 原图直译 the document holds text only, which opens sooner.
             let prepared = !settings.imageOverlay || ImageTranslationLayout.items(in: work.result).isEmpty ? nil
                 : try await PromptCancellation.value(of: Task.detached(priority: .userInitiated) { [data = image.data] in
                     SourceImagePresentation.prepare(data) })
             try Task.checkCancellation()
-            let data = TranslationDocument.html(work.result, settings: settings, image: prepared, footer: work.record.summary)
+            await session.reduceImage(using: prepared)
+            let readerID = await ReaderSession.find(session.id.uuidString)?.id
+            let data = TranslationDocument.html(work.result, settings: settings, image: prepared, footer: work.result.manuallyTranslated == true ? nil : work.record.summary, readerID: readerID)
             progress.completedUnitCount = 3
             return .result(value: IntentFile(data: data, filename: "Screenreader.html", type: .html))
         } catch is CancellationError { throw CancellationError() }
@@ -193,6 +211,7 @@ struct RecognizeScreenshotTextIntent: AppIntent, ProgressReportingIntent {
             if settings.source == .automatic {
                 try LanguageIdentification.check(text, origin: .external, enabled: settings.enabledLanguages)
             }
+            await ReaderSession.rememberQuick(image.data, text: text, source: settings.source)
             return .result(value: text)
         } catch is CancellationError { throw CancellationError() }
         catch { throw IntentTranslationWork.displayError(error) }
@@ -212,7 +231,8 @@ struct QuickDocumentIntent: AppIntent {
 
     func perform() async throws -> some IntentResult & ReturnsValue<IntentFile> {
         let work = try await Self.finish(original: original, translated: translated, route: "操作按钮 · 快速")
-        let page = TranslationDocument.html(work.result, settings: work.settings, footer: work.record.summary)
+        let readerID = await ReaderSession.begin(work.result, image: work.sourceImage, store: .shared).id
+        let page = TranslationDocument.html(work.result, settings: work.settings, footer: work.record.summary, readerID: readerID)
         return .result(value: IntentFile(data: page, filename: "Screenreader.html", type: .html))
     }
 
@@ -226,13 +246,16 @@ struct QuickDocumentIntent: AppIntent {
         let source = original.trimmingCharacters(in: .whitespacesAndNewlines)
         let output = translated.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !output.isEmpty else { throw IntentTranslationWork.displayError(TranslationError.emptyResponse) }
-        let target = LanguageIdentification.quickSource(output, enabled: TargetLanguage.allCases)
+        let target = LanguageIdentification.quickSource(output, enabled: settings.enabledLanguages)
         // 操作按钮 set to AI without a model comes here instead (2.2).
         let note = await MainActor.run { settings.actionModule(hasAIKey: !store.apiKey(for: settings.activeID).isEmpty).note }
         var result = TranslationResult(original: source, translated: output,
             sourceLanguages: LanguageIdentification.quickSource(source, enabled: TargetLanguage.allCases)?.title ?? LanguageDetector.describe(source),
             target: target?.title ?? "译文", engine: "系统翻译", elapsed: now.timeIntervalSince(run.start), warning: note)
         result.mode = .quick; result.module = .quick
+        let input = await ReaderSession.takeQuick(text: source)
+        result.sourceChoice = input?.source ?? .automatic; result.targetChoice = target
+        if input != nil { result.imageMode = .text }
         let recognized = run.marks["识字"]
         let record = SpeedRecord(route: route, stages: [("识字", recognized),
             ("系统翻译", recognized == nil ? nil : now.timeIntervalSince(run.lastStep))], total: Date().timeIntervalSince(run.start))
@@ -240,7 +263,7 @@ struct QuickDocumentIntent: AppIntent {
         let final = result
         SpeedLog.add(record); SpeedLog.endRun()
         let saved = await MainActor.run { store.settings.saveRecentResult && (try? store.record(final)) != nil }
-        return .init(result: final, settings: settings, record: record, saved: saved)
+        return .init(result: final, settings: settings, record: record, saved: saved, sourceImage: input?.image)
     }
 }
 
@@ -314,6 +337,7 @@ enum IntentTranslationWork {
         var record: SpeedRecord
         /// In the history, so a notification can open it.
         var saved: Bool
+        var sourceImage: Data? = nil
     }
 
     /// The AI path of the 读屏 shortcut up to the result, reporting its

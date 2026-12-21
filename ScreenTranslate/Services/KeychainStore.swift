@@ -36,7 +36,8 @@ struct KeychainStore {
             }
             return
         }
-        let values: [String: Any] = [kSecValueData as String: Data(clean.utf8)]
+        let values: [String: Any] = [kSecValueData as String: Data(clean.utf8),
+                                     kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly]
         let status = SecItemUpdate(query as CFDictionary, values as CFDictionary)
         if status == errSecItemNotFound {
             var item = query

@@ -136,6 +136,7 @@ final class ImageTranslationCanvasView: UIView {
     private var overflowItems: [ImageTranslationLayout.Item] = []
     /// Everything at once and without animation (sharing, the document, tests).
     var immediate = false
+    var preparedScene: ImageOverlayScene?
     private var animates: Bool { !immediate && window != nil }
 
     override init(frame: CGRect) {
@@ -203,7 +204,7 @@ final class ImageTranslationCanvasView: UIView {
                 }
             }
         } else {
-            apply(ImageOverlayScene.prepare(pixels: pixels, items: items), reveal: false)
+            apply(preparedScene ?? ImageOverlayScene.prepare(pixels: pixels, items: items), reveal: false)
         }
     }
 

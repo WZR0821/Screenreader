@@ -27,9 +27,18 @@ final class DictionaryService: ObservableObject {
     /// 最近查过, newest first, each with its reading and meaning.
     @Published private(set) var history: [DictionaryHistoryItem] = []
     @Published private(set) var wordbook: [WordbookEntry] = []
-    private var notes: [String: String] = [:]
+    private struct NoteArchive: Codable {
+        var values: [String: String] = [:]
+        var order: [String] = []
+    }
+    @Published private var notes = NoteArchive()
+    @Published private var wordbookError: String?
+    @Published private var cacheError: String?
+    var storageError: String? { wordbookError ?? cacheError }
+    private var unreadableWordbook = false
     /// AI 查词 replies by the word asked and by the headword, newest last.
-    private var aiEntries: [AIEntryRecord] = []
+    @Published private var aiEntries: [AIEntryRecord] = []
+    var hasAIContent: Bool { !notes.values.isEmpty || !aiEntries.isEmpty }
     private let directory: URL
     private let defaults: UserDefaults
     private let historyKey = "screenTranslate.dictionary.history"
@@ -51,8 +60,21 @@ final class DictionaryService: ObservableObject {
         self.defaults = defaults
         self.directory = directory ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("ScreenTranslate/Dictionary", isDirectory: true)
-        wordbook = (try? JSONDecoder().decode([WordbookEntry].self, from: Data(contentsOf: wordbookURL))) ?? []
-        notes = (try? JSONDecoder().decode([String: String].self, from: Data(contentsOf: notesURL))) ?? [:]
+        if FileManager.default.fileExists(atPath: wordbookURL.path) {
+            do { wordbook = try JSONDecoder().decode([WordbookEntry].self, from: Data(contentsOf: wordbookURL)) }
+            catch {
+                unreadableWordbook = true
+                wordbookError = "生词本暂时无法读取，已保留原文件。请重新打开读屏。"
+            }
+        }
+        if let data = try? Data(contentsOf: notesURL) {
+            if let saved = try? JSONDecoder().decode(NoteArchive.self, from: data) {
+                notes = saved
+            } else if let legacy = try? JSONDecoder().decode([String: String].self, from: data) {
+                // Earlier files have no timestamps. All legacy entries precede every new write.
+                notes = NoteArchive(values: legacy, order: legacy.keys.sorted())
+            }
+        }
         aiEntries = (try? JSONDecoder().decode([AIEntryRecord].self, from: Data(contentsOf: aiEntriesURL))) ?? []
         if let data = defaults.data(forKey: historyKey), let saved = try? JSONDecoder().decode([DictionaryHistoryItem].self, from: data) {
             history = saved
@@ -117,7 +139,8 @@ final class DictionaryService: ObservableObject {
     func isSaved(_ entry: DictionaryEntry) -> Bool { wordbook.contains { $0.id == entry.id } }
 
     func toggleSaved(_ entry: DictionaryEntry, sentence: String?) {
-        if isSaved(entry) { wordbook.removeAll { $0.id == entry.id } }
+        var next = wordbook
+        if isSaved(entry) { next.removeAll { $0.id == entry.id } }
         else {
             // A part of speech once for the meanings under it: “一段动词 吃；食用；生活”.
             var previous: String?
@@ -126,17 +149,31 @@ final class DictionaryService: ObservableObject {
                 defer { previous = sense.pos }
                 return (sense.pos.isEmpty || sense.pos == previous ? "" : sense.pos + " ") + text
             }.joined(separator: "；")
-            wordbook.insert(WordbookEntry(id: entry.id, headword: entry.headword, reading: entry.reading, meaning: meaning,
+            next.insert(WordbookEntry(id: entry.id, headword: entry.headword, reading: entry.reading, meaning: meaning,
                                           sentence: sentence.map { String($0.prefix(300)) }, added: Date()), at: 0)
         }
-        saveWordbook()
+        saveWordbook(next)
     }
 
-    func remove(_ ids: [String]) { wordbook.removeAll { ids.contains($0.id) }; saveWordbook() }
+    func remove(_ ids: [String]) { saveWordbook(wordbook.filter { !ids.contains($0.id) }) }
 
-    private func saveWordbook() {
-        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        try? JSONEncoder().encode(wordbook).write(to: wordbookURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+    private func persist<T: Encodable>(_ value: T, to url: URL) throws {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try JSONEncoder().encode(value).write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+    }
+
+    private func saveWordbook(_ next: [WordbookEntry]) {
+        guard !unreadableWordbook else {
+            wordbookError = "生词本无法读取，当前修改未保存。已保留原文件，请重新打开读屏。"
+            return
+        }
+        do {
+            try persist(next, to: wordbookURL)
+            wordbook = next
+            wordbookError = nil
+        } catch {
+            wordbookError = "生词本未能保存。请检查可用空间后重试。"
+        }
     }
 
     /// 生词本 as a file to share: CSV for spreadsheets, or tab-separated text
@@ -147,13 +184,24 @@ final class DictionaryService: ObservableObject {
         let url = folder.appendingPathComponent(anki ? "读屏生词本-Anki.txt" : "读屏生词本.csv")
         let text: String
         if anki {
-            func clean(_ value: String) -> String { value.replacingOccurrences(of: "\t", with: " ").replacingOccurrences(of: "\n", with: "<br>") }
+            func clean(_ value: String) -> String {
+                value.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;")
+                    .replacingOccurrences(of: ">", with: "&gt;").replacingOccurrences(of: "\t", with: " ")
+                    .replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+                    .replacingOccurrences(of: "\n", with: "<br>")
+            }
             text = wordbook.map { word in
                 let back = [word.reading, word.meaning, word.sentence].compactMap { $0 }.filter { !$0.isEmpty }.map(clean).joined(separator: "<br>")
                 return clean(word.headword) + "\t" + back
             }.joined(separator: "\n")
         } else {
-            func field(_ value: String?) -> String { "\"" + (value ?? "").replacingOccurrences(of: "\"", with: "\"\"") + "\"" }
+            func field(_ value: String?) -> String {
+                var text = value ?? ""
+                if let first = text.trimmingCharacters(in: .whitespacesAndNewlines).first, "=+-@".contains(first) {
+                    text = "'" + text
+                }
+                return "\"" + text.replacingOccurrences(of: "\"", with: "\"\"") + "\""
+            }
             text = "\u{FEFF}词,读音,释义,例句,加入时间\n" + wordbook.map { word in
                 [field(word.headword), field(word.reading), field(word.meaning), field(word.sentence),
                  field(word.added.formatted(.iso8601.year().month().day()))].joined(separator: ",")
@@ -172,22 +220,36 @@ final class DictionaryService: ObservableObject {
     /// A note kept from before; one too short to be an answer (2.1 could keep
     /// the "•" of a cut-off reply) counts as none, so it is asked again.
     func note(for key: String) -> String? {
-        notes[key].flatMap { DictionaryReplyCheck.isUsable($0) ? $0 : nil }
+        notes.values[key].flatMap { DictionaryReplyCheck.isUsable($0) ? $0 : nil }
     }
 
     func saveNote(_ text: String, for key: String) {
         guard DictionaryReplyCheck.isUsable(text) else { return }
-        notes[key] = text
-        // Keep the newest few hundred.
-        if notes.count > 400 { notes = Dictionary(uniqueKeysWithValues: notes.suffix(300).map { ($0.key, $0.value) }) }
-        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        try? JSONEncoder().encode(notes).write(to: notesURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        var next = notes
+        next.values[key] = text
+        next.order.removeAll { $0 == key }
+        next.order.append(key)
+        if next.order.count > 400 {
+            for old in next.order.dropLast(300) { next.values[old] = nil }
+            next.order = Array(next.order.suffix(300))
+        }
+        do { try persist(next, to: notesURL); notes = next; cacheError = nil }
+        catch { cacheError = "本次 AI 补充未能保存，下次查看可能需要重新请求。" }
     }
 
-    func clearNotes() {
-        notes = [:]; aiEntries = []
-        try? FileManager.default.removeItem(at: notesURL)
-        try? FileManager.default.removeItem(at: aiEntriesURL)
+    @discardableResult
+    func clearNotes() -> Bool {
+        do {
+            if FileManager.default.fileExists(atPath: notesURL.path) { try FileManager.default.removeItem(at: notesURL) }
+            notes = NoteArchive()
+            if FileManager.default.fileExists(atPath: aiEntriesURL.path) { try FileManager.default.removeItem(at: aiEntriesURL) }
+            aiEntries = []
+            cacheError = nil
+            return true
+        } catch {
+            cacheError = "AI 内容未能全部清除，请重试。"
+            return false
+        }
     }
 
     // MARK: AI 查词
@@ -204,11 +266,12 @@ final class DictionaryService: ObservableObject {
     }
 
     func saveAIEntry(_ reply: String, query: String, entry: DictionaryEntry) {
-        let keys = Array(Set([Self.aiKey(query), Self.aiKey(entry.headword)]))
-        aiEntries.removeAll { !Set($0.keys).isDisjoint(with: keys) }
-        aiEntries.append(AIEntryRecord(keys: keys, reply: reply, query: query))
-        if aiEntries.count > 500 { aiEntries.removeFirst(aiEntries.count - 500) }
-        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        try? JSONEncoder().encode(aiEntries).write(to: aiEntriesURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        let keys = Array(Set([Self.aiKey(query), Self.aiKey(entry.headword)]).filter { !$0.isEmpty })
+        guard !keys.isEmpty else { return }
+        var next = aiEntries.filter { Set($0.keys).isDisjoint(with: keys) }
+        next.append(AIEntryRecord(keys: keys, reply: reply, query: query))
+        if next.count > 500 { next.removeFirst(next.count - 500) }
+        do { try persist(next, to: aiEntriesURL); aiEntries = next; cacheError = nil }
+        catch { cacheError = "AI 查词结果未能保存，请检查可用空间。" }
     }
 }

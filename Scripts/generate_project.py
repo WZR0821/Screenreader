@@ -9,7 +9,10 @@ def uid(label):
 def q(value):
     return '"' + str(value).replace('\\', '\\\\').replace('"', '\\"') + '"'
 
-app_sources = sorted(str(p.relative_to(root)) for p in (root / 'ScreenTranslate').rglob('*.swift'))
+app_sources = sorted(str(p.relative_to(root)) for p in (root / 'ScreenTranslate').rglob('*.swift') if 'Extensions' not in p.parts)
+extensions = ['TranslateProvider', 'TranslateShare']
+shared = [p for p in app_sources if p.startswith('ScreenTranslate/Core/')] + ['ScreenTranslate/Services/KeychainStore.swift','ScreenTranslate/Extensions/SelectionView.swift']
+extra_files = [shared[-1]] + ['ScreenTranslate/Extensions/' + k + '.swift' for k in extensions]
 unit_sources = sorted(str(p.relative_to(root)) for p in (root / 'Tests/ScreenTranslateCoreTests').glob('*.swift'))
 unit_sources += sorted(str(p.relative_to(root)) for p in (root / 'Tests/iOSTests').glob('*.swift'))
 ui_sources = sorted(str(p.relative_to(root)) for p in (root / 'Tests/UITests').glob('*.swift'))
@@ -19,20 +22,22 @@ def obj(key, value):
 def arr(items):
     return '(' + ', '.join(items) + ')'
 
-resources = ['ScreenTranslate/Assets.xcassets', 'ScreenTranslate/PrivacyInfo.xcprivacy', 'ScreenTranslate/Resources/屏译全文.shortcut', 'ScreenTranslate/Resources/读屏全文.shortcut', 'ScreenTranslate/Resources/读屏快速.shortcut', 'ScreenTranslate/Resources/读屏识图.shortcut', 'ScreenTranslate/Resources/读屏.shortcut', 'ScreenTranslate/Resources/Dictionary/en-zh.sqlite', 'ScreenTranslate/Resources/Dictionary/ja-zh.sqlite', 'ScreenTranslate/Resources/en.lproj', 'ScreenTranslate/Resources/zh-Hans.lproj']
+resources = ['ScreenTranslate/Resources/读屏弹窗.shortcut', 'ScreenTranslate/Resources/读屏文字.shortcut', 'ScreenTranslate/Assets.xcassets', 'ScreenTranslate/PrivacyInfo.xcprivacy', 'ScreenTranslate/Resources/屏译全文.shortcut', 'ScreenTranslate/Resources/读屏全文.shortcut', 'ScreenTranslate/Resources/读屏快速.shortcut', 'ScreenTranslate/Resources/读屏识图.shortcut', 'ScreenTranslate/Resources/读屏.shortcut', 'ScreenTranslate/Resources/Dictionary/en-zh.sqlite', 'ScreenTranslate/Resources/Dictionary/ja-zh.sqlite', 'ScreenTranslate/Resources/en.lproj', 'ScreenTranslate/Resources/zh-Hans.lproj']
 test_resources = ['Tests/Fixtures/menu-screenshot.jpg', 'Tests/Fixtures/dictionary/ja-zh-sample.sqlite']
 test_resources += sorted(str(p.relative_to(root)) for p in (root / 'Tests/Fixtures/generated-ja-en-v1').glob('*.png'))
 test_resources += sorted(str(p.relative_to(root)) for p in (root / 'Tests/Fixtures/screen-priority-v1').glob('*.png'))
-for source in app_sources + unit_sources + ui_sources + resources + test_resources:
+for source in app_sources + extra_files + unit_sources + ui_sources + resources + test_resources:
     filetype = 'sourcecode.swift' if source.endswith('.swift') else ('folder.assetcatalog' if source.endswith('.xcassets') else ('text.xml' if source.endswith('.xcprivacy') else ('folder' if source.endswith('.lproj') else 'file')))
     obj('file:' + source, f'isa = PBXFileReference; lastKnownFileType = {filetype}; path = {q(source)}; sourceTree = SOURCE_ROOT;')
-for name, producttype, suffix in [('ScreenTranslate', 'wrapper.application', '.app'), ('ScreenTranslateTests', 'wrapper.cfbundle', '.xctest'), ('ScreenTranslateUITests', 'wrapper.cfbundle', '.xctest')]:
+for name, producttype, suffix in [(k, 'wrapper.app-extension', '.appex') for k in extensions] + [('ScreenTranslate', 'wrapper.application', '.app'), ('ScreenTranslateTests', 'wrapper.cfbundle', '.xctest'), ('ScreenTranslateUITests', 'wrapper.cfbundle', '.xctest')]:
     obj('product:' + name, f'isa = PBXFileReference; explicitFileType = {producttype}; path = {q(name + suffix)}; sourceTree = BUILT_PRODUCTS_DIR;')
 
-obj('products', 'isa = PBXGroup; name = Products; children = ' + arr(uid('product:' + n) for n in ['ScreenTranslate', 'ScreenTranslateTests', 'ScreenTranslateUITests']) + '; sourceTree = "<group>";')
-obj('main', 'isa = PBXGroup; children = ' + arr([*(uid('file:' + p) for p in app_sources + unit_sources + ui_sources + resources + test_resources), uid('products')]) + '; sourceTree = "<group>";')
+obj('products', 'isa = PBXGroup; name = Products; children = ' + arr(uid('product:' + n) for n in ['ScreenTranslate', 'ScreenTranslateTests', 'ScreenTranslateUITests'] + extensions) + '; sourceTree = "<group>";')
+obj('main', 'isa = PBXGroup; children = ' + arr([*(uid('file:' + p) for p in app_sources + extra_files + unit_sources + ui_sources + resources + test_resources), uid('products')]) + '; sourceTree = "<group>";')
 
 for name, sources, product_type in [
+    ('TranslateProvider', shared + [extra_files[1]], 'com.apple.product-type.extensionkit-extension'),
+    ('TranslateShare', shared + [extra_files[2]], 'com.apple.product-type.app-extension'),
     ('ScreenTranslate', app_sources, 'com.apple.product-type.application'),
     ('ScreenTranslateTests', unit_sources, 'com.apple.product-type.bundle.unit-test'),
     ('ScreenTranslateUITests', ui_sources, 'com.apple.product-type.bundle.ui-testing')]:
@@ -51,7 +56,17 @@ for name, sources, product_type in [
             items.append(uid('resource:' + resource))
     obj('resources:' + name, 'isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = ' + arr(items) + '; runOnlyForDeploymentPostprocessing = 0;')
     dependencies = []
-    if name != 'ScreenTranslate':
+    phases = ['sources', 'frameworks', 'resources']
+    if name == 'ScreenTranslate':
+        for ext in extensions:
+            obj('proxy:' + ext, f'isa = PBXContainerItemProxy; containerPortal = {uid("project")}; proxyType = 1; remoteGlobalIDString = {uid("target:" + ext)}; remoteInfo = {ext};')
+            obj('dependency:' + ext, f'isa = PBXTargetDependency; target = {uid("target:" + ext)}; targetProxy = {uid("proxy:" + ext)};')
+            dependencies.append(uid('dependency:' + ext))
+            obj('embed:' + ext, f'isa = PBXBuildFile; fileRef = {uid("product:" + ext)}; settings = {{ATTRIBUTES = (RemoveHeadersOnCopy, ); }};')
+            dest = 'dstSubfolderSpec = 1; dstPath = "Extensions";' if ext == 'TranslateProvider' else 'dstSubfolderSpec = 13; dstPath = "";'
+            phases.append(ext)
+            obj(ext + ':' + name, f'isa = PBXCopyFilesBuildPhase; buildActionMask = 2147483647; {dest} files = ({uid("embed:" + ext)},); name = "Embed {ext}"; runOnlyForDeploymentPostprocessing = 0;')
+    elif name not in extensions:
         obj('proxy:' + name, f'isa = PBXContainerItemProxy; containerPortal = {uid("project")}; proxyType = 1; remoteGlobalIDString = {uid("target:ScreenTranslate")}; remoteInfo = ScreenTranslate;')
         obj('dependency:' + name, f'isa = PBXTargetDependency; target = {uid("target:ScreenTranslate")}; targetProxy = {uid("proxy:" + name)};')
         dependencies.append(uid('dependency:' + name))
@@ -65,13 +80,20 @@ for name, sources, product_type in [
             'SWIFT_STRICT_CONCURRENCY': 'complete',
             # Single source of the version. Test bundles carry it too, so UI tests
             # and the packaging script read it instead of hard-coding it.
-            'MARKETING_VERSION': '2.4.0', 'CURRENT_PROJECT_VERSION': '44',
+            'MARKETING_VERSION': '2.6.3', 'CURRENT_PROJECT_VERSION': '50',
         }
         if name == 'ScreenTranslate':
             settings.update({'INFOPLIST_FILE': 'ScreenTranslate/Info.plist', 'GENERATE_INFOPLIST_FILE': 'NO',
+                             'CODE_SIGN_ENTITLEMENTS': 'ScreenTranslate/ScreenTranslate.entitlements',
                              'ASSETCATALOG_COMPILER_APPICON_NAME': 'AppIcon',
                              'ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME': 'AccentColor',
                              'LD_RUNPATH_SEARCH_PATHS': '$(inherited) @executable_path/Frameworks'})
+        elif name in extensions:
+            settings.update({'PRODUCT_BUNDLE_IDENTIFIER': 'com.raydon.ScreenTranslate.' + name,
+                             'INFOPLIST_FILE': 'ScreenTranslate/Extensions/' + name + '.plist',
+                             'GENERATE_INFOPLIST_FILE': 'NO', 'APPLICATION_EXTENSION_API_ONLY':'YES',
+                             'IPHONEOS_DEPLOYMENT_TARGET': '18.4' if name == 'TranslateProvider' else '18.0',
+                             'SKIP_INSTALL': 'YES', 'LD_RUNPATH_SEARCH_PATHS': '$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks'})
         elif name == 'ScreenTranslateTests':
             settings.update({'TEST_HOST': '$(BUILT_PRODUCTS_DIR)/ScreenTranslate.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/ScreenTranslate',
                              'BUNDLE_LOADER': '$(TEST_HOST)', 'LD_RUNPATH_SEARCH_PATHS': '$(inherited) @executable_path/Frameworks @loader_path/Frameworks'})
@@ -86,7 +108,7 @@ for name, sources, product_type in [
             settings.update({'SWIFT_OPTIMIZATION_LEVEL': optimisation, 'SWIFT_ACTIVE_COMPILATION_CONDITIONS': 'DEBUG $(inherited)', 'ENABLE_TESTABILITY': 'YES'})
         obj('config:' + name + ':' + mode, 'isa = XCBuildConfiguration; buildSettings = { ' + ' '.join(f'{k} = {q(v)};' for k, v in settings.items()) + ' }; name = ' + mode + ';')
     obj('configs:' + name, 'isa = XCConfigurationList; buildConfigurations = ' + arr(uid('config:' + name + ':' + mode) for mode in ['Debug', 'Release']) + '; defaultConfigurationIsVisible = 0; defaultConfigurationName = Release;')
-    obj('target:' + name, f'isa = PBXNativeTarget; buildConfigurationList = {uid("configs:" + name)}; buildPhases = ' + arr(uid(k + ':' + name) for k in ['sources', 'frameworks', 'resources']) + '; buildRules = (); dependencies = ' + arr(dependencies) + f'; name = {name}; productName = {name}; productReference = {uid("product:" + name)}; productType = {q(product_type)};')
+    obj('target:' + name, f'isa = PBXNativeTarget; buildConfigurationList = {uid("configs:" + name)}; buildPhases = ' + arr(uid(k + ':' + name) for k in phases) + '; buildRules = (); dependencies = ' + arr(dependencies) + f'; name = {name}; productName = {name}; productReference = {uid("product:" + name)}; productType = {q(product_type)};')
 
 for mode in ['Debug', 'Release']:
     settings = {'CLANG_ENABLE_MODULES': 'YES', 'CLANG_ENABLE_OBJC_ARC': 'YES',
@@ -95,7 +117,7 @@ for mode in ['Debug', 'Release']:
                 'SWIFT_OPTIMIZATION_LEVEL': '-Onone' if mode == 'Debug' else '-O'}
     obj('projectconfig:' + mode, 'isa = XCBuildConfiguration; buildSettings = { ' + ' '.join(f'{k} = {q(v)};' for k, v in settings.items()) + ' }; name = ' + mode + ';')
 obj('projectconfigs', 'isa = XCConfigurationList; buildConfigurations = ' + arr(uid('projectconfig:' + m) for m in ['Debug', 'Release']) + '; defaultConfigurationIsVisible = 0; defaultConfigurationName = Release;')
-obj('project', 'isa = PBXProject; attributes = { BuildIndependentTargetsInParallel = YES; LastUpgradeCheck = 1620; }; ' + f'buildConfigurationList = {uid("projectconfigs")}; compatibilityVersion = "Xcode 14.0"; developmentRegion = en; hasScannedForEncodings = 0; knownRegions = ("zh-Hans", en, Base); mainGroup = {uid("main")}; productRefGroup = {uid("products")}; projectDirPath = ""; projectRoot = ""; targets = ' + arr(uid('target:' + n) for n in ['ScreenTranslate', 'ScreenTranslateTests', 'ScreenTranslateUITests']) + ';')
+obj('project', 'isa = PBXProject; attributes = { BuildIndependentTargetsInParallel = YES; LastUpgradeCheck = 1620; }; ' + f'buildConfigurationList = {uid("projectconfigs")}; compatibilityVersion = "Xcode 14.0"; developmentRegion = en; hasScannedForEncodings = 0; knownRegions = ("zh-Hans", en, Base); mainGroup = {uid("main")}; productRefGroup = {uid("products")}; projectDirPath = ""; projectRoot = ""; targets = ' + arr(uid('target:' + n) for n in ['ScreenTranslate', 'ScreenTranslateTests', 'ScreenTranslateUITests'] + extensions) + ';')
 project_dir = root / 'ScreenTranslate.xcodeproj'
 project_dir.mkdir(exist_ok=True)
 (project_dir / 'project.pbxproj').write_text('// !$*UTF8*$!\n{\n\tarchiveVersion = 1;\n\tclasses = {};\n\tobjectVersion = 56;\n\tobjects = {\n' + '\n'.join(objects) + '\n\t};\n\trootObject = ' + uid('project') + ';\n}\n')

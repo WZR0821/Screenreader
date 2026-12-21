@@ -121,7 +121,9 @@ struct APIClient {
             // One request that ignored the tags makes the pairing unreliable:
             // keep the plain text of every request, in order.
             guard outputs.allSatisfy({ $0.blocks != nil }) else {
-                return TranslationOutput(text: outputs.map(\.text).joined(separator: "\n\n"), warning: Self.mergedWarning(outputs))
+                return TranslationOutput(text: outputs.map { output in
+                    output.blocks.map { NumberedLines.folded($0).map(\.text).joined(separator: "\n\n") } ?? output.text
+                }.joined(separator: "\n\n"), warning: Self.mergedWarning(outputs))
             }
             var blocks: [ReadingBlock] = []
             for output in outputs { blocks.append(contentsOf: output.blocks ?? []) }
@@ -273,7 +275,7 @@ struct APIClient {
     /// Models their provider documents as text only; an image would be refused there.
     static func isTextOnly(_ model: String, provider: AIProvider) -> Bool {
         switch provider {
-        case .deepSeek: return model == "deepseek-v4-pro"
+        case .deepSeek: return model.lowercased() == "deepseek-v4-pro"
         case .zhipu: return model.lowercased() == "glm-5.3"
         default: return false
         }
@@ -327,7 +329,7 @@ struct APIClient {
                 if !off { body["reasoning_effort"] = level }
             case .gemini:
                 // Gemini 2.x Flash can turn thinking off; later models only go down to minimal.
-                body["reasoning_effort"] = off ? (model.hasPrefix("gemini-2") ? "none" : "minimal") : level
+                body["reasoning_effort"] = off ? (model.lowercased().hasPrefix("gemini-2") ? "none" : "minimal") : level
             case .doubao:
                 body["thinking"] = ["type": off ? "disabled" : "enabled"]
                 if !off { body["reasoning_effort"] = level }
@@ -673,6 +675,10 @@ struct APIClient {
                 onPartial(preview)
             }
             for try await byte in bytes {
+                if splitter.bufferedBytes % 4096 == 0 {
+                    try Task.checkCancellation()
+                    guard splitter.bufferedBytes < 4 * 1024 * 1024 else { throw TranslationError.streamFailure("响应单行过长") }
+                }
                 guard let line = splitter.push(byte) else { continue }
                 try Task.checkCancellation()
                 try handle(line)

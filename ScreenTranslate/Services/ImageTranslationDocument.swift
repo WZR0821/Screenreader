@@ -7,6 +7,7 @@ import UIKit
 /// live connection to the app. Every source / translation string is escaped.
 enum ImageTranslationDocument {
     static func fragment(_ result: TranslationResult, image: SourceImagePresentation,
+                         readingFirst: Bool = false, compareImage: Bool = false,
                          rendered: (String) -> String) -> String {
         let items = ImageTranslationLayout.items(in: result)
         guard !items.isEmpty else { return "" }
@@ -97,22 +98,22 @@ enum ImageTranslationDocument {
             """
         }.joined()
         let overflowList = overflowLinks.isEmpty ? "" : """
-        <div class="image-overflow-list"><strong>展开完整译文</strong>\(overflowLinks.joined())</div>
+        <div class="image-overflow-list"><strong lang="zh-Hans">展开完整译文</strong>\(overflowLinks.joined())</div>
         """
         let details = items.map { item in
             """
             <input type="radio" class="presentation-input image-review-choice" name="image-review" id="image-review-\(item.id)">
             <section class="image-detail" role="dialog" aria-label="核对译文">
-            <div class="image-detail-card"><header><strong>核对译文</strong><label for="image-review-closed">关闭核对</label></header>
-            <h2>完整译文</h2><p>\(rendered(item.text))</p><h2>原文</h2><p>\(TranslationDocument.escaped(item.original))</p></div></section>
+            <div class="image-detail-card"><header lang="zh-Hans"><strong>核对译文</strong><label for="image-review-closed">关闭核对</label></header>
+            <h2 lang="zh-Hans">完整译文</h2><p>\(rendered(item.text))</p><h2 lang="zh-Hans">原文</h2><p lang="\(result.detectedSource?.languageCode ?? "und")">\(TranslationDocument.escaped(item.original))</p></div></section>
             """
         }.joined()
         return """
-        <input class="presentation-input" type="radio" name="presentation" id="presentation-image" checked>
-        <input class="presentation-input" type="radio" name="presentation" id="presentation-reading">
-        <div class="presentation-control" role="group" aria-label="译文显示方式"><label for="presentation-image">原图直译</label><label for="presentation-reading">阅读</label></div>
-        <section class="image-pane"><input class="presentation-input" type="checkbox" id="image-original">
-        <div class="image-actions"><span>\(overflowLinks.isEmpty ? "点按译文核对" : "点按省略号展开译文") · 可双指缩放</span><label for="image-original">原图对照</label></div>
+        <input class="presentation-input" type="radio" name="presentation" id="presentation-image"\(readingFirst ? "" : " checked")>
+        <input class="presentation-input" type="radio" name="presentation" id="presentation-reading"\(readingFirst ? " checked" : "")>
+        <div class="presentation-control" lang="zh-Hans" role="group" aria-label="译文显示方式"><label for="presentation-image">原图直译</label><label for="presentation-reading">阅读</label></div>
+        <section class="image-pane"><input class="presentation-input" type="checkbox" id="image-original"\(compareImage ? " checked" : "")>
+        <div class="image-actions" lang="zh-Hans"><span>\(overflowLinks.isEmpty ? "点按译文核对" : "点按省略号展开译文") · 可双指缩放</span><label for="image-original">原图对照</label></div>
         <div class="image-canvas" style="aspect-ratio:\(image.width)/\(image.height)">
         <img alt="原始截图" width="\(image.width)" height="\(image.height)" src="data:image/jpeg;base64,\(image.data.base64EncodedString())">\(patchTag(scene))
         <div class="image-overlay">\(overlays)</div></div>

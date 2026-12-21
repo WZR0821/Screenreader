@@ -17,7 +17,7 @@ final class ReadabilityIntegrationTests: XCTestCase {
         var settings = AppSettings(); settings.reader.showOriginal = true
         let paired = String(decoding: TranslationDocument.html(result, settings: settings), as: UTF8.self)
         // One source paragraph, two translated ones: no pairing, the source follows the text.
-        XCTAssertTrue(paired.contains("<section class=\"original\"><h2>原文</h2><p>Original: 450 yen &lt; 500</p></section>"))
+        XCTAssertTrue(paired.contains("<section class=\"original\"><h2 lang=\"zh-Hans\">原文</h2><p lang=\"en\">Original: 450 yen &lt; 500</p></section>"))
         XCTAssertTrue(paired.contains("id=\"show-original\" checked"))
         XCTAssertFalse(paired.contains("<details"))
         // 1.5.3: the window shows the result's notice (识字提示 and the like) above the text.
@@ -127,7 +127,7 @@ final class ReadabilityIntegrationTests: XCTestCase {
         XCTAssertFalse(html.contains("<iframe"))
     }
 
-    @MainActor private func screenshot() -> Data {
+    @MainActor private static func screenshot() -> Data {
         let format = UIGraphicsImageRendererFormat(); format.scale = 1
         return UIGraphicsImageRenderer(size: CGSize(width: 900, height: 1950), format: format).pngData { context in
             UIColor.white.setFill(); context.fill(CGRect(x: 0, y: 0, width: 900, height: 1950))
@@ -142,7 +142,7 @@ final class ReadabilityIntegrationTests: XCTestCase {
     }
 
     func testRealVisionFiltersStatusBarAndKeepsCompleteRawText() async throws {
-        let data = await screenshot()
+        let data = await Self.screenshot()
         let result = try await OCRService().recognize(data)
         XCTAssertTrue(result.rawText.contains("22:37"), result.rawText)
         XCTAssertFalse(result.text.contains("22:37"), result.text)

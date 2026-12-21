@@ -147,7 +147,7 @@ enum ImageTranslationLayout {
     static func items(in result: TranslationResult) -> [Item] {
         guard result.mode != .visual, result.imageMode != .visual,
               let blocks = result.blocks, Set(blocks.map(\.id)).count == blocks.count else { return [] }
-        let english = ["英语", "English"].contains(result.target)
+        let canStack = result.resolvedTarget.map { [.simplifiedChinese, .traditionalChinese, .japanese].contains($0) } ?? false
         return blocks.flatMap { block -> [Item] in
             guard let original = block.original, !original.isEmpty, !block.text.isEmpty,
                   let source = block.sourceBox, let box = clipped(source) else { return [] }
@@ -174,7 +174,7 @@ enum ImageTranslationLayout {
                                 heading: block.kind == .tableHeader)
                 }
             }
-            let vertical = block.sourceVertical == true && !english
+            let vertical = block.sourceVertical == true && canStack
             return [Item(blockID: block.id, cell: 0, text: block.text.replacingOccurrences(of: "\t", with: "  "),
                          original: original, box: box, vertical: vertical, heading: block.kind == .heading,
                          lineHeight: vertical ? block.sourceLineHeight : line,

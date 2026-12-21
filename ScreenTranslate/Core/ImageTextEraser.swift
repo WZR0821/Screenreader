@@ -549,7 +549,7 @@ enum ImageTextEraser {
         for y in core.y0..<core.y1 {
             for x in core.x0..<core.x1 where mask[y * imageWidth + x] == 0 {
                 let next = (x > 0 && mask[y * imageWidth + x - 1] == 1) || (x + 1 < imageWidth && mask[y * imageWidth + x + 1] == 1)
-                    || (y > 0 && mask[(y - 1) * imageWidth + x] == 1) || mask[min(mask.count - 1, (y + 1) * imageWidth + x)] == 1
+                    || (y > 0 && mask[(y - 1) * imageWidth + x] == 1) || ((y + 1) * imageWidth + x < mask.count && mask[(y + 1) * imageWidth + x] == 1)
                 guard next else { continue }
                 let o = (y * imageWidth + x) * 4
                 let r = Int(bytes[o]) - background.0, g = Int(bytes[o + 1]) - background.1, b = Int(bytes[o + 2]) - background.2
@@ -582,7 +582,7 @@ enum ImageTextEraser {
             for y in core.y0..<core.y1 {
                 for x in core.x0..<core.x1 where mask[y * imageWidth + x] == 0 {
                     let touching = (x > 0 && mask[y * imageWidth + x - 1] == 1) || (x + 1 < imageWidth && mask[y * imageWidth + x + 1] == 1)
-                        || (y > 0 && mask[(y - 1) * imageWidth + x] == 1) || mask[min(mask.count - 1, (y + 1) * imageWidth + x)] == 1
+                        || (y > 0 && mask[(y - 1) * imageWidth + x] == 1) || ((y + 1) * imageWidth + x < mask.count && mask[(y + 1) * imageWidth + x] == 1)
                     guard touching else { continue }
                     let o = (y * imageWidth + x) * 4
                     edge += 1

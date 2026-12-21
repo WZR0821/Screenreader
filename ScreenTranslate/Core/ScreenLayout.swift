@@ -27,6 +27,16 @@ struct ScreenLayout: Equatable {
         var spaceBefore: Spacing
         var isTable: Bool { kind == .table }
         var columns: Int { if case .grid(let columns) = kind { return columns }; return 1 }
+
+        func topPadding(reader: ReaderPreferences, scale: Double = 1) -> Double {
+            let em = reader.fontSize * scale
+            let spacingScale = min(1.8, max(0.5, reader.paragraphSpacing / 14))
+            switch spaceBefore {
+            case .tight: return em * 0.12
+            case .small: return em * 0.5 * spacingScale
+            case .section: return em * 0.95 * spacingScale
+            }
+        }
     }
 
     var rows: [Row]
@@ -144,11 +154,72 @@ struct ScreenLayout: Equatable {
     }
 }
 
+/// Keep the same rows for both states of the shortcut's 对照原文 button.
+/// Plain text and vertical writing lack horizontal geometry. Preserve their
+/// reading order, heading styles, field values and contiguous table rows.
+struct CardReadingLayout {
+    let rows: [ScreenLayout.Row]
+    let compact: Bool
+    let canCompare: Bool
+    let visual: Bool
+
+    init(_ result: TranslationResult) {
+        visual = result.imageMode == .visual || result.mode == .visual
+        let blocks = result.blocks ?? []
+        if !visual, let layout = ScreenLayout.make(blocks) {
+            rows = layout.rows
+            compact = true
+        } else {
+            compact = false
+            var flow: [ScreenLayout.Row] = []
+            let parts: [ReadingBlock]
+            if !visual, !blocks.isEmpty, blocks.contains(where: { $0.original != nil }) {
+                parts = blocks
+            } else if !visual, let groups = OriginalPairing.paragraphs(original: result.original, translated: result.translated) {
+                parts = groups.enumerated().map { index, pair in
+                    ReadingBlock(id: index + 1, text: pair.translation, original: pair.original)
+                }
+            } else {
+                // Explanations and unmatched paragraphs have no trustworthy line mapping.
+                let source = !visual || result.visualOCR == true ? result.original : nil
+                parts = [.init(id: 1, text: result.translated, original: source)]
+            }
+            for block in parts {
+                if block.tableCells != nil, flow.last?.isTable == true {
+                    flow[flow.count - 1].blocks.append(block)
+                } else {
+                    flow.append(.init(kind: block.tableCells == nil ? .line : .table,
+                                      blocks: [block], spaceBefore: .small))
+                }
+            }
+            rows = flow
+        }
+        canCompare = rows.contains { row in row.blocks.contains { OriginalPairing.original(of: $0) != nil } }
+    }
+
+    func lines(for block: ReadingBlock, paired: Bool) -> [OriginalPairing.Pair] {
+        let pair = OriginalPairing.Pair(original: paired ? OriginalPairing.original(of: block) : nil, translation: block.text)
+        return visual || block.tableCells != nil ? [pair] : OriginalPairing.lines(in: pair)
+    }
+}
+
 /// Pairs each piece of a translation with its source, for 对照原文.
 enum OriginalPairing {
     struct Pair: Equatable {
         var original: String?
         var translation: String
+    }
+
+    /// Never zip unequal counts. A merged translation stays with its entire source.
+    static func lines(in pair: Pair) -> [Pair] {
+        guard let original = pair.original else { return [pair] }
+        let sources = original.split(whereSeparator: \.isNewline)
+        let targets = pair.translation.split(whereSeparator: \.isNewline)
+        guard sources.count > 1, sources.count == targets.count else { return [pair] }
+        return zip(sources, targets).map { source, target in
+            Pair(original: source.filter { !$0.isWhitespace } == target.filter { !$0.isWhitespace } ? nil : String(source),
+                 translation: String(target))
+        }
     }
 
     /// The source text to show above a block's translation, or nil when it

@@ -4,7 +4,7 @@ import SwiftUI
 final class TranslationBlockReviewModel: ObservableObject {
     let selection: TranslationReviewSelection
     @Published var drafts: [String]
-    @Published private(set) var crop: Data?
+    @Published private(set) var crop: UIImage?
     @Published private(set) var loadingCrop = false
     @Published private(set) var busy = false
     @Published private(set) var completed = false
@@ -13,20 +13,22 @@ final class TranslationBlockReviewModel: ObservableObject {
     private let pipeline: TranslationPipeline
     private var job: Task<Void, Never>?
     private var jobID = UUID()
-    var isTable: Bool { selection.block?.tableCells != nil }
+    let isTable: Bool
     var correctedText: String { drafts.joined(separator: isTable ? "\t" : "") }
 
     init(selection: TranslationReviewSelection, imageData: Data?, pipeline: TranslationPipeline = TranslationPipeline()) {
         self.selection = selection; self.imageData = imageData; self.pipeline = pipeline
         let text = selection.block?.original ?? ""
-        drafts = selection.block?.tableCells != nil ? text.components(separatedBy: "\t") : [text]
+        let cells = text.components(separatedBy: "\t")
+        isTable = selection.block?.tableCells?.count == cells.count
+        drafts = isTable ? cells : [text]
     }
 
     func loadCrop() async {
         guard let imageData, let box = selection.block?.sourceBox else { return }
         loadingCrop = true
         let data = await Task.detached(priority: .userInitiated) { SourceImageCrop.png(imageData, box: box) }.value
-        if !Task.isCancelled { crop = data }
+        if !Task.isCancelled { crop = data.flatMap { UIImage(data: $0) } }
         loadingCrop = false
     }
 
@@ -70,7 +72,11 @@ struct TranslationBlockReviewView: View {
     @ScaledMetric(relativeTo: .body) private var textScale = 1.0
     @FocusState private var editing: Int?
     let commit: @MainActor (TranslationResult, TranslationResult) throws -> Void
-    private var allowsRetranslation: Bool { store.settings.translationService == .api }
+    @State private var showDiscard = false
+    private var dirty: Bool { model.correctedText != (model.selection.block?.original ?? "") }
+    private var allowsRetranslation: Bool {
+        TranslationReview.canReview(model.selection.result, blockID: model.selection.blockID)
+    }
 
     init(selection: TranslationReviewSelection, imageData: Data?, store: SettingsStore,
          pipeline: TranslationPipeline = TranslationPipeline(),
@@ -82,6 +88,7 @@ struct TranslationBlockReviewView: View {
     var body: some View {
         NavigationStack {
             List {
+                if let error = model.error { Section { ErrorBanner(message: error) } }
                 if let item = model.selection.imageItem {
                     Section {
                         translatedText(item.text).textSelection(.enabled)
@@ -94,7 +101,7 @@ struct TranslationBlockReviewView: View {
                         .font(.subheadline).foregroundStyle(.secondary)
                 }
                 Section {
-                    if let data = model.crop, let image = UIImage(data: data) {
+                    if let image = model.crop {
                         Button { editing = nil; showCrop = true } label: {
                             Image(uiImage: image).resizable().scaledToFit().frame(maxWidth: .infinity, maxHeight: 280)
                         }.buttonStyle(.plain).disabled(model.busy)
@@ -109,7 +116,7 @@ struct TranslationBlockReviewView: View {
                         Section {
                             sourceEditor(column)
                             Text("当前译文").font(.caption).foregroundStyle(.secondary)
-                            translatedText(model.selection.block?.tableCells?[column] ?? "")
+                            translatedText(model.selection.block?.tableCells?.dropFirst(column).first ?? "")
                                 .accessibilityIdentifier("reviewCurrentCell-\(column)")
                         } header: { Text("第 \(column + 1) 列").sectionTitle() }
                     }
@@ -130,7 +137,6 @@ struct TranslationBlockReviewView: View {
                             .font(.caption).foregroundStyle(.secondary)
                     }
                 }
-                if let error = model.error { Section { ErrorBanner(message: error) } }
                 if allowsRetranslation { Section {
                     Text("重译使用 \(store.settings.engineLabel)，目标语言为\(model.selection.result.target)。仅发送本段原文。")
                         .font(.caption).foregroundStyle(.secondary).accessibilityIdentifier("reviewRequestScope")
@@ -170,7 +176,7 @@ struct TranslationBlockReviewView: View {
                         ToolbarItem(placement: .topBarTrailing) { FuriganaToggleButton(store: store) }
                     }
                     ToolbarItem(placement: .cancellationAction) {
-                        Button(model.busy ? "取消" : "完成") { model.cancel(); dismiss() }
+                        Button(model.busy ? "取消" : "完成") { model.cancel(); if dirty { showDiscard = true } else { dismiss() } }
                             .accessibilityIdentifier("closeTranslationReview")
                     }
                     ToolbarItemGroup(placement: .keyboard) {
@@ -181,9 +187,13 @@ struct TranslationBlockReviewView: View {
                 .onChange(of: model.completed) { _, done in if done { dismiss() } }
                 .onDisappear { model.cancel() }
                 .sheet(isPresented: $showCrop) {
-                    if let data = model.crop, let image = UIImage(data: data) { TranslationSourceCropView(image: image).readerSheet() }
+                    if let image = model.crop { TranslationSourceCropView(image: image).readerSheet() }
                 }
-        }.interactiveDismissDisabled(model.busy)
+        }.interactiveDismissDisabled(model.busy || dirty)
+            .alert("放弃本次修改？", isPresented: $showDiscard) {
+                Button("放弃修改", role: .destructive) { dismiss() }
+                Button("继续编辑", role: .cancel) {}
+            }
     }
 
     private func translatedText(_ text: String) -> some View {

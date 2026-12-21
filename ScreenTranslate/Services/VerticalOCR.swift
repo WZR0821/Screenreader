@@ -7,7 +7,7 @@ import Vision
 enum VerticalOCR {
     private struct Column { var x: Range<Int>; var glyphs: [Range<Int>] }
 
-    static func recognize(_ image: CGImage, forced: Bool, limit: Int) throws -> [RecognizedLine] {
+    static func recognize(_ image: CGImage, forced: Bool, limit: Int, languages: [String]) throws -> [RecognizedLine] {
         let scale = min(1, 2048 / Double(max(image.width, image.height)))
         let width = max(1, Int(Double(image.width) * scale)), height = max(1, Int(Double(image.height) * scale))
         var pixels = [UInt8](repeating: 255, count: width * height)
@@ -70,8 +70,12 @@ enum VerticalOCR {
                 guard let strip = context.makeImage() else { continue }
                 let request = VNRecognizeTextRequest()
                 request.recognitionLevel = .accurate; request.usesLanguageCorrection = true
-                request.recognitionLanguages = ["ja-JP", "en-US"]; request.minimumTextHeight = 0.01
-                try VNImageRequestHandler(cgImage: strip).perform([request])
+                let supported = try request.supportedRecognitionLanguages()
+                let selected = languages.filter { supported.contains($0) }
+                guard !selected.isEmpty else { return [] }
+                request.recognitionLanguages = selected
+                request.minimumTextHeight = 0.01
+                try VisionWork.perform(request, image: strip)
                 try Task.checkCancellation()
                 let candidates = (request.results ?? []).sorted { $0.boundingBox.minX < $1.boundingBox.minX }.compactMap { $0.topCandidates(1).first }
                 guard !candidates.isEmpty else { texts = []; break }

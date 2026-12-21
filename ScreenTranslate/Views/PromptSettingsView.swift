@@ -9,12 +9,22 @@ struct PromptSettingsView: View {
     @State private var notice: String?
     @State private var error: String?
     @FocusState private var editing: Bool
+    @State private var undoDraft: [String: String] = [:]
+
+    private func replaceDraft(with text: String) {
+        guard text != prompt.wrappedValue else { return }
+        editing = false
+        undoDraft[selectedMode.rawValue] = prompt.wrappedValue
+        drafts[selectedMode.rawValue] = text
+        notice = nil
+    }
 
     private var hasChanges: Bool {
         TranslationMode.allCases.contains { (drafts[$0.rawValue] ?? "") != store.settings.prompt(for: $0) }
     }
     private var prompt: Binding<String> {
         Binding(get: { drafts[selectedMode.rawValue] ?? "" }, set: {
+            if drafts[selectedMode.rawValue] != $0 { undoDraft[selectedMode.rawValue] = nil }
             drafts[selectedMode.rawValue] = $0; notice = nil
         })
     }
@@ -23,7 +33,7 @@ struct PromptSettingsView: View {
             Section {
                 Picker("排版", selection: $selectedMode) {
                     ForEach(TranslationMode.allCases) { Text($0.title).tag($0) }
-                }.pickerStyle(.segmented).accessibilityIdentifier("promptModePicker")
+                }.modifier(AdaptivePickerStyle()).accessibilityIdentifier("promptModePicker")
                 Text("AI 模块的简洁排版、精细排版和看图讲解各有一套默认要求，可以分别自定义。快速模块用系统翻译，不使用提示词。")
                     .font(.footnote).foregroundStyle(.secondary)
             }
@@ -42,11 +52,17 @@ struct PromptSettingsView: View {
                     Text("\(prompt.wrappedValue.count) / 8000").font(.caption.monospacedDigit())
                         .foregroundStyle(prompt.wrappedValue.count > 8000 ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
                     Spacer()
-                    Button("示例") { prompt.wrappedValue = TextPreparation.promptExample(for: selectedMode) }
+                    if let old = undoDraft[selectedMode.rawValue] {
+                        Button("撤销") {
+                            prompt.wrappedValue = old
+                            undoDraft[selectedMode.rawValue] = nil
+                        }.accessibilityIdentifier("undoPromptReplacement")
+                    }
+                    Button("示例") { replaceDraft(with: TextPreparation.promptExample(for: selectedMode)) }
                         .font(.caption).frame(minHeight: 44).accessibilityIdentifier("insertPromptExampleButton")
-                    Button("恢复默认") { prompt.wrappedValue = "" }
+                    Button("恢复默认") { replaceDraft(with: "") }
                         .font(.caption).frame(minHeight: 44).accessibilityIdentifier("resetPromptButton")
-                }
+                }.buttonStyle(.borderless)
             } header: { Text("\(selectedMode.title)的要求").sectionTitle() } footer: {
                 Text("留空即使用默认要求。可调整措辞与术语，事实、目标语言和排版结构仍会保留。保存后三套提示词同时用于 App 和操作按钮。")
             }
@@ -93,7 +109,7 @@ struct PromptSettingsView: View {
         editing = false
         var settings = store.settings
         for mode in TranslationMode.allCases { settings.setPrompt(drafts[mode.rawValue] ?? "", for: mode) }
-        do { try store.save(settings, keys: [:]); error = nil; notice = "三套提示词已保存。"; return true }
+        do { try store.save(settings, keys: [:]); undoDraft.removeAll(); error = nil; notice = "三套提示词已保存。"; return true }
         catch { self.error = error.localizedDescription; notice = nil; return false }
     }
     private func token(_ token: String, _ label: String) -> some View {

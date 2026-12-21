@@ -107,7 +107,8 @@ struct GlassCardSurface<S: InsettableShape, Fallback: View>: ViewModifier {
         if #available(iOS 26.0, *), LiquidGlass.isActive {
             if reduceTransparency {
                 content
-                    .background(tint ?? Theme.card, in: shape)
+                    .background(tint ?? .clear, in: shape)
+                    .background(Theme.card, in: shape)
                     .overlay { shape.strokeBorder(Color(uiColor: .separator), lineWidth: contrast == .increased ? 1 : 0.5) }
             } else {
                 content

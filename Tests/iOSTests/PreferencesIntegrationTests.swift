@@ -7,13 +7,13 @@ final class PreferencesIntegrationTests: XCTestCase {
     private var defaults: UserDefaults!
     private var directory: URL!
     private var keychain: KeychainStore!
-    override func setUp() {
+    override func setUp() async throws {
         suite = "ScreenTranslate.Preferences.\(UUID())"
         defaults = UserDefaults(suiteName: suite)!
         directory = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
         keychain = KeychainStore(service: suite)
     }
-    override func tearDown() {
+    override func tearDown() async throws {
         defaults.removePersistentDomain(forName: suite)
         try? FileManager.default.removeItem(at: directory)
         try? keychain.write("", provider: .custom)
@@ -121,8 +121,9 @@ final class PreferencesIntegrationTests: XCTestCase {
         let collapsed = String(decoding: TranslationDocument.html(value, settings: settings), as: UTF8.self)
         // 1.5.2: no fold inside the page; the source waits behind 对照原文,
         // which 默认对照原文 presses in advance.
+        XCTAssertTrue(html.contains("<p lang=\"en\">&lt;script&gt;not executable&lt;/script&gt;</p>"))
         XCTAssertFalse(collapsed.contains("<details")); XCTAssertTrue(collapsed.contains("id=\"show-original\"><label"))
         XCTAssertTrue(html.contains("id=\"show-original\" checked"))
-        XCTAssertTrue(html.contains("<h2>原文</h2>"), "Blocks saved without their source: the source follows as a section")
+        XCTAssertTrue(html.contains("<h2 lang=\"zh-Hans\">原文</h2>"), "Blocks saved without their source: the source follows as a section")
     }
 }

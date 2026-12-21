@@ -38,6 +38,7 @@ enum DebugFixtures {
         settings.provider = .custom
         settings.configuration.baseURL = "https://fixture.invalid/v1"
         settings.configuration.model = "ui-test-model"
+        settings.actionLanguagePicker = ProcessInfo.processInfo.arguments.contains("--fixture-language-card")
         settings.askModeInShortcuts = ProcessInfo.processInfo.arguments.contains("--fixture-askmode")
         // The long fixture answers in Chinese whatever it is asked. Its test takes a
         // screenshot of a Chinese screen, which 语言优先级 would send to Japanese.
@@ -84,6 +85,12 @@ enum DebugFixtures {
             ]
             try? store.record(TranslationResult(original: "Japanese reading sample", translated: blocks.map(\.text).joined(separator: "\n\n"),
                 sourceLanguages: "英语", target: "日语", engine: "UI fixture", elapsed: 0.2, mode: .professional, blocks: blocks))
+        }
+        if ProcessInfo.processInfo.arguments.contains("--fixture-history-limit") {
+            for index in 1...12 {
+                try? store.record(TranslationResult(original: "Entry \(index)", translated: "示例 \(index)",
+                    sourceLanguages: "英语", target: "中文", engine: "UI fixture", elapsed: 0.2, mode: .quick))
+            }
         }
         if ProcessInfo.processInfo.arguments.contains("--fixture-history") {
             for (original, translated) in [("Coffee is ready.", "咖啡煮好了。"), ("The train arrives at 10.", "列车十点到达。"), ("Open the window.", "请打开窗户。")] {
@@ -240,6 +247,27 @@ enum DebugFixtures {
     }
 
     @MainActor static func image() -> Data {
+        if ProcessInfo.processInfo.arguments.contains("--fixture-card-layout") {
+            let format = UIGraphicsImageRendererFormat(); format.scale = 1
+            return UIGraphicsImageRenderer(size: CGSize(width: 1000, height: 1350), format: format).pngData { context in
+                UIColor.white.setFill(); context.fill(CGRect(x: 0, y: 0, width: 1000, height: 1350))
+                func row(_ cells: [String], y: Int) {
+                    for (column, cell) in cells.enumerated() {
+                        (cell as NSString).draw(at: CGPoint(x: 55 + column * 930 / cells.count, y: y),
+                            withAttributes: [.font: UIFont.systemFont(ofSize: 36), .foregroundColor: UIColor.black])
+                    }
+                }
+                row(["Breakfast menu"], y: 90)
+                row(["Freshly made every morning."], y: 155)
+                row(["Drinks", "Quantity", "Information"], y: 290)
+                row(["Coffee", "Tea"], y: 420)
+                row(["Orange juice", "Soda"], y: 510)
+                row(["Item", "Quantity", "Price"], y: 700)
+                row(["Coffee", "2", "450 yen"], y: 790)
+                row(["Tea", "1", "300 yen"], y: 880)
+                row(["Order before 11:30."], y: 1100)
+            }
+        }
         if ProcessInfo.processInfo.arguments.contains("--fixture-cert") { return certificateWarningImage() }
         if ProcessInfo.processInfo.arguments.contains("--fixture-dutch") { return dutchNoticeImage() }
         if ProcessInfo.processInfo.arguments.contains("--fixture-review-table") {
@@ -396,7 +424,7 @@ private final class DebugFixtureURLProtocol: URLProtocol, @unchecked Sendable {
                     ? "WORD: \(word)\nLANGUAGE: Japanese\nREADING: ぐぐる\nNOTE:\nSENSE: 五段动词 | 用谷歌搜索；上网查\nSENSE: 名词 | 测试用的第二个释义"
                     : "WORD: \(word)\nLANGUAGE: English\nREADING: rɪz\nNOTE:\nSENSE: n. | 魅力；撩人的本事（俚语）"
             }
-            if ProcessInfo.processInfo.arguments.contains("--fixture-long") {
+            if ProcessInfo.processInfo.arguments.contains("--fixture-long") && !translated.hasPrefix("こんにちは") {
                 translated = (1...24).map { "第\($0)段。这是一段完整保留的译文，商品重量 16g，价格 ¥3,980，数字与标点需要保留。" }.joined(separator: "\n\n\n\n") + "\n\n全文结束：最后一段可以读到。"
             }
             if prompt.contains("PROFESSIONAL OUTPUT PROTOCOL") {
@@ -453,6 +481,9 @@ private final class DebugFixtureURLProtocol: URLProtocol, @unchecked Sendable {
     /// quick numbered line).
     private func fixtureText(id: Int, source: String, isLast: Bool, translated: String) -> String {
         var text = "\(translated)（第\(id)块）\n\(source)"
+        if ProcessInfo.processInfo.arguments.contains("--fixture-long") && translated.hasPrefix("こんにちは") {
+            return (isLast ? "最後の段落まで読めます。" : "日本語の訳文です。") + "\n" + source
+        }
         if ProcessInfo.processInfo.arguments.contains("--fixture-long") {
             // Give the scrolling fixture one distinct ending and keep each region
             // small enough to fit on screen when it reaches the viewport.
@@ -466,6 +497,9 @@ private final class DebugFixtureURLProtocol: URLProtocol, @unchecked Sendable {
         }
         if ProcessInfo.processInfo.arguments.contains("--fixture-layout") || ProcessInfo.processInfo.arguments.contains("--fixture-lines") {
             text = source
+            if ProcessInfo.processInfo.arguments.contains("--fixture-card-layout") {
+                text = text.replacingOccurrences(of: "Item", with: "商品").replacingOccurrences(of: "Price", with: "价格")
+            }
             for (source, target) in [("Breakfast menu", "早餐菜单"), ("Freshly made every morning.", "每天早上新鲜制作。"),
                 ("Served until noon.", "供应至中午。"), ("Drinks", "饮料"), ("Coffee", "咖啡"), ("450 yen", "450 日元"),
                 ("Tea", "茶"), ("Orange juice", "橙汁"), ("Soda", "苏打水"), ("Quantity", "数量"),
@@ -475,6 +509,16 @@ private final class DebugFixtureURLProtocol: URLProtocol, @unchecked Sendable {
             }
             text = text.replacingOccurrences(of: " yen", with: " 日元")
             text = text.replacingOccurrences(of: "Order number", with: "订单号")
+            if translated.hasPrefix("こんにちは") {
+                text = source
+                for (original, japanese) in [("Breakfast menu", "朝食メニュー"), ("Freshly made every morning.", "毎朝作りたて。"),
+                    ("Served until noon.", "正午まで提供。"), ("Drinks", "飲み物"), ("Coffee", "コーヒー"), ("Tea", "紅茶"),
+                    ("Orange juice", "オレンジジュース"), ("Soda", "ソーダ"), ("Quantity", "数量"), ("Information", "ご案内"),
+                    ("Order before 11:30.", "11:30までにご注文ください。"), ("Offer ends on 2026/10/06.", "2026/10/06まで。"),
+                    ("Add to cart", "カートに追加"), (" yen", "円")] {
+                    text = text.replacingOccurrences(of: original, with: japanese)
+                }
+            }
         }
         if ProcessInfo.processInfo.arguments.contains("--fixture-japanese") {
             text = source

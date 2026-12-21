@@ -4,6 +4,7 @@ struct TranslationSnippetView: View {
     let result: TranslationResult?
     let error: String?
     let saved: Bool
+    var readerID: UUID? = nil
     var legacyScreenshot: Bool = false
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -24,6 +25,9 @@ struct TranslationSnippetView: View {
                 Text(preview.text + (preview.shortened ? "…" : "")).font(.body).lineSpacing(2)
                     .lineLimit(typeSize.isAccessibilitySize ? 3 : 6)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                if let readerID, let url = URL(string: "screenreader-translate://reader/\(readerID.uuidString)") {
+                    Link("切换语言", destination: url).font(.subheadline)
+                }
                 Divider()
                 if legacyScreenshot {
                     Text("请在读屏的“设置 → 操作按钮”安装全文快捷指令，再到 iPhone 设置绑定。更新 App 不会更改旧快捷指令。")

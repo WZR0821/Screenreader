@@ -90,12 +90,20 @@ struct ProfessionalLayout {
     private static func numbers(_ text: String) -> [String: Int] {
         let normalized = (text.applyingTransform(.fullwidthToHalfwidth, reverse: false) ?? text)
             .replacingOccurrences(of: "−", with: "-")
-        let pattern = #"(?<![A-Za-z0-9])[-]?[0-9]+(?:,[0-9]{3})*(?:\.[0-9]+)?|[0-9]+(?:,[0-9]{3})*(?:\.[0-9]+)?"#
+        // Accept grouped numbers in either locale without joining distinct table cells.
+        let pattern = #"(?:(?<![A-Za-z0-9])-)?(?:[0-9]{1,3}(?:[., \x{00a0}\x{202f}][0-9]{3})+(?![0-9])|[0-9]+)(?:[.,][0-9]+)?"#
         guard let regex = try? NSRegularExpression(pattern: pattern) else { return [:] }
         var values: [String: Int] = [:]
         for match in regex.matches(in: normalized, range: NSRange(normalized.startIndex..., in: normalized)) {
             if let range = Range(match.range, in: normalized) {
-                let number = String(normalized[range]).replacingOccurrences(of: ",", with: "")
+                let token = normalized[range].filter { !$0.isWhitespace }
+                var number = token.filter { $0 != "," && $0 != "." }
+                if let split = token.lastIndex(where: { $0 == "," || $0 == "." }) {
+                    let fraction = token.distance(from: split, to: token.endIndex) - 1
+                    if fraction != 3 || token.contains(",") && token.contains(".") {
+                        number.insert(".", at: number.index(number.endIndex, offsetBy: -fraction))
+                    }
+                }
                 values[number, default: 0] += 1
             }
         }

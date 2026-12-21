@@ -7,6 +7,7 @@ struct LanguagePacksView: View {
     @State private var target: TargetLanguage = .simplifiedChinese
     @State private var status: LanguageAvailability.Status?
     @State private var checking = false
+    @State private var refreshID = UUID()
     @State private var preparing = false
     @State private var notice: String?
     @State private var failure: String?
@@ -49,12 +50,13 @@ struct LanguagePacksView: View {
             }.font(.footnote)
         }.settingsList().navigationTitle("本机语言包").navigationBarTitleDisplayMode(.inline)
             .task(id: pair) { notice = nil; failure = nil; await refresh() }
-            .onChange(of: scenePhase) { _, value in if value == .active { Task { await refresh() } } }
+            .onChange(of: scenePhase) { _, value in if value == .active && !checking && !preparing { Task { await refresh() } } }
             .translationTask(configuration) { session in
                 do {
                     try await session.prepareTranslation()
                     try Task.checkCancellation()
                     notice = "语言包已准备好。"
+                } catch is CancellationError {
                 } catch { failure = "语言包未准备完成：\(error.localizedDescription)。可稍后重试。" }
                 preparing = false; configuration = nil
                 await refresh()
@@ -77,11 +79,13 @@ struct LanguagePacksView: View {
 
     @MainActor private func refresh() async {
         #if !targetEnvironment(simulator)
+        let id = UUID(); refreshID = id
+        defer { if refreshID == id { checking = false } }
         guard source != target else { status = nil; checking = false; return }
         let requestedPair = pair
         checking = true; status = nil
         let value = await LanguageAvailability().status(from: .init(identifier: source.languageCode), to: .init(identifier: target.languageCode))
-        guard !Task.isCancelled, requestedPair == pair else { return }
+        guard !Task.isCancelled, refreshID == id, requestedPair == pair else { return }
         status = value; checking = false
         #endif
     }

@@ -1,0 +1,41 @@
+name: Screenreader regression
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: macos-15
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [core, integration, interface, shortcuts]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run Swift and iOS tests
+        shell: bash
+        env:
+          SUITE: ${{ matrix.suite }}
+          SR_BUILD_DIR: ${{ runner.temp }}/Screenreader
+        run: |
+          if [[ "$SUITE" == core ]]; then swift test; exit; fi
+          device=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          devices = json.load(sys.stdin)["devices"]
+          choices = [(tuple(map(int, runtime.split("iOS-")[-1].split("-"))), dev["udid"])
+                     for runtime, group in devices.items() if "iOS-" in runtime
+                     for dev in group if dev["name"].startswith("iPhone") and dev["isAvailable"]]
+          print(max(choices)[1])')
+          case "$SUITE" in
+            integration) args=(-only-testing:ScreenTranslateTests) ;;
+            interface) args=(-only-testing:ScreenTranslateUITests -skip-testing:ScreenTranslateUITests/ShortcutsSystemTests) ;;
+            shortcuts) args=(-only-testing:ScreenTranslateUITests/ShortcutsSystemTests) ;;
+          esac
+          bash Scripts/regression.sh "$device" "${args[@]}"
+      - uses: actions/upload-artifact@v4
+        if: always() && matrix.suite != 'core'
+        with:
+          name: ${{ matrix.suite }}-results
+          path: ${{ runner.temp }}/Screenreader/check.*
+          retention-days: 7

@@ -11,17 +11,17 @@ struct FlowLayout: Layout {
         let width = proposal.width ?? .infinity
         var x: CGFloat = 0, y: CGFloat = 0, line: CGFloat = 0, widest: CGFloat = 0
         for view in subviews {
-            let size = view.sizeThatFits(.unspecified)
+            let size = view.sizeThatFits(ProposedViewSize(width: width.isFinite ? width : nil, height: nil))
             if x > 0, x + size.width > width { y += line + lineSpacing; x = 0; line = 0 }
             x += size.width + spacing; line = max(line, size.height); widest = max(widest, x)
         }
-        return CGSize(width: proposal.width ?? widest, height: y + line)
+        return CGSize(width: width.isFinite ? width : widest, height: y + line)
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         var x = bounds.minX, y = bounds.minY, line: CGFloat = 0
         for view in subviews {
-            let size = view.sizeThatFits(.unspecified)
+            let size = view.sizeThatFits(ProposedViewSize(width: bounds.width, height: nil))
             if x > bounds.minX, x + size.width > bounds.maxX { y += line + lineSpacing; x = bounds.minX; line = 0 }
             view.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(size))
             x += size.width + spacing; line = max(line, size.height)
@@ -160,6 +160,7 @@ struct DictionaryEntryCard: View {
         VStack(alignment: .leading, spacing: 0) {
             // On glass the whole card comes in instead.
             header.reveal(LiquidGlass.isActive ? nil : 0)
+            if let message = dictionary.storageError { ErrorBanner(message: message) }
             if let note = entry.note {
                 Label(note, systemImage: "arrow.uturn.backward").font(.subheadline).foregroundStyle(.secondary)
                     .padding(.top, 4)
@@ -463,6 +464,7 @@ private struct DictionaryAISection: View {
                 Label(DictionaryForms.source(for: entry), systemImage: "iphone")
                     .font(.caption).foregroundStyle(.secondary)
             } else {
+                if working { Button("停止") { stop() }.accessibilityIdentifier("stopDictionaryDetail") }
                 if working && text.isEmpty { LoadingLines() }
                 if !text.isEmpty {
                     StreamingLinesText(text: text)
@@ -591,15 +593,22 @@ private struct DictionaryAISection: View {
 /// 变形 made on the phone: each form beside its name, the reading under a
 /// form with kanji, and the irregular ones marked.
 private struct DictionaryFormsTable: View {
+    @Environment(\.dynamicTypeSize) private var size
     let rows: [DictionaryFormRow]
 
     var body: some View {
         Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 16, verticalSpacing: 9) {
             ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
                 if index > 0 { Divider() }
+                if size.isAccessibilitySize {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(row.name).font(.subheadline).foregroundStyle(.secondary)
+                        form(row); reading(row); tag(row)
+                    }.gridCellColumns(2).accessibilityElement(children: .combine)
+                } else {
                 GridRow {
                     Text(row.name).font(.subheadline).foregroundStyle(.secondary)
-                        .fixedSize()
+                        .fixedSize(horizontal: false, vertical: true)
                     // The reading beside the form; under it only when the row is too narrow.
                     ViewThatFits(in: .horizontal) {
                         HStack(alignment: .firstTextBaseline, spacing: 8) { form(row); reading(row); tag(row) }
@@ -612,6 +621,7 @@ private struct DictionaryFormsTable: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .accessibilityElement(children: .combine)
+                }
             }
         }
         .accessibilityElement(children: .contain)
@@ -619,12 +629,12 @@ private struct DictionaryFormsTable: View {
     }
 
     private func form(_ row: DictionaryFormRow) -> some View {
-        Text(row.form).font(.body.weight(.medium)).textSelection(.enabled).fixedSize()
+        Text(row.form).font(.body.weight(.medium)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
     }
 
     @ViewBuilder private func reading(_ row: DictionaryFormRow) -> some View {
         if let reading = row.reading, reading != row.form {
-            Text(reading).font(.subheadline).foregroundStyle(.secondary).fixedSize()
+            Text(reading).font(.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -633,7 +643,7 @@ private struct DictionaryFormsTable: View {
             Text("不规则").font(.caption2.weight(.semibold)).foregroundStyle(.orange)
                 .padding(.horizontal, 6).padding(.vertical, 1)
                 .background(Color.orange.opacity(0.14), in: Capsule())
-                .fixedSize()
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 }
@@ -665,6 +675,7 @@ private struct DictionaryMissView: View {
     /// The word this page has set up for: coming back from a page pushed on
     /// top (查“receive”) keeps the answer instead of asking again.
     @State private var prepared: String?
+    @State private var requestID = UUID()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -755,7 +766,8 @@ private struct DictionaryMissView: View {
         .task(id: word) {
             guard prepared != word else { return }
             prepared = word
-            task?.cancel(); refusal = nil; suggestion = nil; unformatted = nil; failure = nil; translation = nil
+            requestID = UUID(); task?.cancel(); working = false; configuration = nil
+            refusal = nil; suggestion = nil; unformatted = nil; failure = nil; translation = nil
             aiEntry = dictionary.aiEntry(for: word)
             if let aiEntry { dictionary.noteLookup(aiEntry); return }
             if startAI { lookUp() }
@@ -763,10 +775,10 @@ private struct DictionaryMissView: View {
             configuration = .init(source: nil, target: Locale.Language(identifier: store.settings.target == .english ? "zh-Hans" : store.settings.target.languageCode))
             #endif
         }
-        .onDisappear { task?.cancel() }
+        .onDisappear { requestID = UUID(); task?.cancel(); working = false; prepared = nil }
         .translationTask(configuration) { session in
             guard let response = try? await session.translate(word) else { return }
-            await MainActor.run { translation = response.targetText }
+            await MainActor.run { if !Task.isCancelled && prepared == word { translation = response.targetText } }
         }
         .sheet(isPresented: $showSystem) { SystemDictionaryView(term: word).ignoresSafeArea() }
     }
@@ -777,6 +789,7 @@ private struct DictionaryMissView: View {
         guard let credentials = DictionaryAIRequest.credentials(store) else { failure = DictionaryAIRequest.missingModel; return }
         let language = DictionaryAILookup.readerLanguage(for: word, target: credentials.0.target)
         let query = word
+        let id = UUID(); requestID = id
         working = true
         task = Task {
             do {
@@ -785,6 +798,7 @@ private struct DictionaryMissView: View {
                 let accept: @Sendable (String) -> Bool = { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
                 var reply = try await DictionaryAIRequest.run(DictionaryAILookup.input(query), instructions: instructions,
                                                               credentials: credentials, accept: accept)
+                guard requestID == id, !Task.isCancelled else { return }
                 var parsed = DictionaryAILookup.parse(reply, query: query)
                 if parsed == nil {
                     // Asked once more, reminded of the format.
@@ -793,6 +807,7 @@ private struct DictionaryMissView: View {
                                                               credentials: credentials, accept: accept)
                     parsed = DictionaryAILookup.parse(reply, query: query)
                 }
+                guard requestID == id, !Task.isCancelled else { return }
                 switch parsed {
                 case .entry(let entry)?:
                     dictionary.saveAIEntry(reply, query: query, entry: entry)
@@ -801,15 +816,19 @@ private struct DictionaryMissView: View {
                     withAnimation(Motion.animation()) { aiEntry = entry }
                 case .notAWord(let reason)?:
                     let store = dictionary.store
-                    suggestion = DictionaryAILookup.suggestion(in: reason, query: query) { !store.lookup($0).isEmpty }
+                    let match = await Task.detached(priority: .userInitiated) {
+                        DictionaryAILookup.suggestion(in: reason, query: query) { !store.lookup($0).isEmpty }
+                    }.value
+                    guard requestID == id, !Task.isCancelled else { return }
+                    suggestion = match
                     refusal = reason
                 case nil:
                     if DictionaryReplyCheck.isUsable(reply) { unformatted = reply }
                     else { failure = DictionaryReplyCheck.message(DictionaryAIError.incomplete) }
                 }
             } catch is CancellationError {
-            } catch { failure = DictionaryReplyCheck.message(error) }
-            working = false
+            } catch { if requestID == id { failure = DictionaryReplyCheck.message(error) } }
+            if requestID == id { working = false }
         }
     }
 }
@@ -854,6 +873,8 @@ struct DictionaryLookupSheet: View {
     @State private var entries: [DictionaryEntry] = []
     @State private var word = ""
     @State private var looking = false
+    @State private var lookupTask: Task<Void, Never>?
+    @State private var lookupID = UUID()
 
     private var tokens: [DictionaryText.Token] { DictionaryText.tokens(String(text.prefix(3_000))) }
 
@@ -899,6 +920,7 @@ struct DictionaryLookupSheet: View {
                 }
                 .motion(Motion.standard, value: word)
                 .motion(Motion.quick, value: looking)
+                .onDisappear { lookupTask?.cancel(); lookupID = UUID(); looking = false }
                 .padding(20)
                 .dictionaryTextSize()
             }.pageBackground()
@@ -930,8 +952,11 @@ struct DictionaryLookupSheet: View {
 
     private func tap(_ token: DictionaryText.Token) {
         looking = true
-        Task {
+        lookupTask?.cancel()
+        let id = UUID(); lookupID = id
+        lookupTask = Task {
             let found = await dictionary.lookup(in: String(text.prefix(3_000)), at: token.range.lowerBound)
+            guard lookupID == id, !Task.isCancelled else { return }
             selected = found?.range ?? token.range
             entries = found?.entries ?? []
             let characters = Array(text)

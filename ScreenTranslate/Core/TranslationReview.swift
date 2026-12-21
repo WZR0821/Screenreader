@@ -22,16 +22,14 @@ enum TranslationReview {
 
     /// The current API is used, but the saved translation's target is retained.
     static func settings(for result: TranslationResult, using current: AppSettings) throws -> AppSettings {
-        guard let target = TargetLanguage.allCases.first(where: {
-            [$0.title, $0.rawValue, $0.promptName].contains(result.target)
-        }) else { throw TranslationError.reviewUnavailable }
+        guard let target = result.resolvedTarget else { throw TranslationError.reviewUnavailable }
         var settings = current
         settings.mode = .professional
         settings.translationService = .api
         settings.target = target
         // The isolated paragraph needs its original language context, rather
         // than whichever source the user has selected since this translation.
-        settings.source = SourceLanguage.allCases.first { $0 != .automatic && $0.title == result.sourceLanguages } ?? .automatic
+        settings.source = result.sourceChoice ?? SourceLanguage.allCases.first { $0 != .automatic && $0.title == result.sourceLanguages } ?? .automatic
         return settings
     }
 
@@ -79,6 +77,7 @@ enum TranslationReview {
         updated.original = sourceBlocks(in: updated).map(\.text).joined(separator: "\n\n")
         // A mixed result is no longer a cache hit for the original full document.
         updated.usedCache = false
+        updated.hasReviewedSource = true
         return updated
     }
 

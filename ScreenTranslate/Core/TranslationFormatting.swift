@@ -11,15 +11,24 @@ enum TranslationFormatting {
             .replacingOccurrences(of: "\u{2028}", with: "\n")
             .replacingOccurrences(of: "\u{2029}", with: "\n\n")
             .components(separatedBy: "\n")
-            .map { $0.trimmingCharacters(in: .whitespaces) }.joined(separator: "\n")
+            .map { line in
+                let trimmed = line.trimmingCharacters(in: .whitespaces)
+                return trimmed.hasPrefix("[") && line.contains("\t") ? line.trimmingCharacters(in: .init(charactersIn: " ")) : trimmed
+            }.joined(separator: "\n")
             .replacingOccurrences(of: "\n{3,}", with: "\n\n", options: .regularExpression)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: .whitespacesAndNewlines.subtracting(CharacterSet(charactersIn: "\t")))
     }
 
     /// Professional output already has local block styling. Remove only a
     /// redundant whole-block Markdown wrapper that was absent from the source.
     /// Inline asterisks, hashtags, maths and source punctuation stay untouched.
     static func professionalText(_ output: String, source: String, kind: ReadingBlock.Kind?) -> String {
+        if kind == .tableHeader || kind == .tableRow {
+            let cells = output.components(separatedBy: "\t"), originals = source.components(separatedBy: "\t")
+            return cells.enumerated().map { i, cell in
+                professionalText(cell, source: originals.indices.contains(i) ? originals[i] : "", kind: nil)
+            }.joined(separator: "\t")
+        }
         var value = normalized(output)
         let original = normalized(source)
         if kind == .heading, !original.hasPrefix("#") {

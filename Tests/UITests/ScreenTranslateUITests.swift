@@ -403,9 +403,15 @@ final class ScreenTranslateUITests: XCTestCase {
             // 清空 comes back once the search is closed.
             XCTAssertTrue(app.buttons["关闭"].exists); app.buttons["关闭"].tap()
         }
+        let removed = rows.firstMatch.identifier
         rows.firstMatch.swipeLeft()
         app.buttons["删除"].tap()
+        XCTAssertTrue(app.buttons[removed].waitForNonExistence(timeout: 8))
         XCTAssertEqual(rows.count, 2)
+        app.navigationBars["翻译记录"].buttons["完成"].tap()
+        app.openTranslationHistory()
+        XCTAssertEqual(rows.count, 2)
+        XCTAssertFalse(app.buttons[removed].exists)
         app.buttons["清空"].tap()
         app.buttons["清空记录"].tap()
         XCTAssertTrue(app.staticTexts["还没有翻译记录"].waitForExistence(timeout: 5))

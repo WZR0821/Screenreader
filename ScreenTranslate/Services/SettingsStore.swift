@@ -18,6 +18,8 @@ final class SettingsStore: ObservableObject {
     let keychain: KeychainStore
     private let defaults: UserDefaults
     private let directory: URL
+    private var unsaved: (visible: TranslationResult, persisted: TranslationResult)?
+    @Published private(set) var keychainUnavailable = false
     private let settingsKey = "screenTranslate.settings.v1"
     private var recentURL: URL { directory.appendingPathComponent("recent-result.json") }
     private var historyURL: URL { directory.appendingPathComponent("history.json") }
@@ -44,13 +46,31 @@ final class SettingsStore: ObservableObject {
             _ = try APIClient.endpoint(configuration: value.configuration)
         }
         let data = try JSONEncoder().encode(value)
-        // Keys are stored under the provider entry's id; an empty key removes it.
-        for (account, key) in keys { try keychain.write(key, account: account) }
-        if !value.saveRecentResult { try clearRecent() }
-        else if value.historyLimit != settings.historyLimit {
-            let trimmed = Array(try loadHistory().prefix(value.historyLimit))
-            try writeHistory(trimmed)
-            history = trimmed
+        let shrinking = value.saveRecentResult && value.historyLimit < settings.historyLimit
+        let trimmed = shrinking ? Array(try loadHistory().prefix(value.historyLimit)) : nil
+        var originals: [String: String] = [:]
+        for (account, key) in keys {
+            guard !key.trimmingCharacters(in: .whitespacesAndNewlines).contains(where: \.isNewline) else {
+                throw TranslationError.credentialUnavailable
+            }
+            originals[account] = try keychain.read(account: account)
+        }
+        var written: [String] = []
+        do {
+            for (account, key) in keys {
+                try keychain.write(key, account: account)
+                written.append(account)
+            }
+            if !value.saveRecentResult && settings.saveRecentResult { try clearRecent() }
+            else if let trimmed { try writeHistory(trimmed); history = trimmed }
+        } catch {
+            var failed = false
+            for account in written.reversed() {
+                do { try keychain.write(originals[account] ?? "", account: account) }
+                catch { failed = true }
+            }
+            if failed { refreshKeys(); throw TranslationError.credentialUnavailable }
+            throw error
         }
         defaults.set(data, forKey: settingsKey)
         settings = value
@@ -72,8 +92,13 @@ final class SettingsStore: ObservableObject {
         var ids = Set(AIProvider.allCases.map(\.rawValue)).union(settings.configurations.keys)
             .union(settings.providerList ?? [])
         ids.insert(settings.activeID)
-        let keyed = ids.filter { !apiKey(for: $0).isEmpty }
-        if keyed != keyedIDs { keyedIDs = keyed }
+        do {
+            let keyed = try ids.filter { try !keychain.read(account: $0).isEmpty }
+            if keyed != keyedIDs { keyedIDs = keyed }
+            if keychainUnavailable { keychainUnavailable = false }
+        } catch {
+            if !keychainUnavailable { keychainUnavailable = true }
+        }
     }
 
     func updateLanguages(source: SourceLanguage, target: TargetLanguage) throws {
@@ -142,6 +167,25 @@ final class SettingsStore: ObservableObject {
         return true
     }
 
+    /// Apply the same version and persistence rules in every reader.
+    func commitRevision(_ replacement: TranslationResult, replacing expected: TranslationResult) throws -> TranslationResult {
+        var result = replacement
+        let previous = unsaved?.visible == expected ? unsaved?.persisted ?? expected : expected
+        do {
+            try replaceRecordedResult(previous, with: result)
+            if unsaved?.visible.id == expected.id { unsaved = nil }
+        }
+        catch TranslationError.reviewConflict {
+            refreshRecent()
+            throw TranslationError.reviewConflict
+        } catch {
+            result.warning = [result.warning, "翻译记录更新失败，本次修改仅在当前页面显示。"]
+                .compactMap { $0 }.joined(separator: "\n")
+            unsaved = (result, previous)
+        }
+        return result
+    }
+
     func deleteResult(_ id: UUID) throws {
         let updated = try loadHistory().filter { $0.id != id }
         try writeHistory(updated)
@@ -175,7 +219,7 @@ final class SettingsStore: ObservableObject {
             for url in [recentURL, historyURL] where FileManager.default.fileExists(atPath: url.path) {
                 try FileManager.default.removeItem(at: url)
             }
-            history = []
+            history = []; unsaved = nil
         } catch { throw TranslationError.persistence }
     }
 

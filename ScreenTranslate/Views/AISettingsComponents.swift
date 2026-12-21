@@ -244,7 +244,7 @@ enum ConnectionCheck {
         snapshot.activeID = entryID
         snapshot.configurations[entryID] = configuration
         snapshot.mode = .quick; snapshot.source = .english; snapshot.target = .simplifiedChinese
-        snapshot.glossary = ""; snapshot.customPrompt = ""
+        snapshot.glossary = ""; snapshot.customPrompt = ""; snapshot.modePrompts = [:]
         let started = Date()
         _ = try await TranslationPipeline().client.translate("Hello.", settings: snapshot, apiKey: apiKey, timeout: 15)
         try Task.checkCancellation()

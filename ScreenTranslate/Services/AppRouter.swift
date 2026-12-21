@@ -18,8 +18,17 @@ final class AppRouter: ObservableObject {
     }
     /// A screenshot to open on the 识图 page.
     @Published var pendingImage: Data?
+    @Published var reader: ReaderSession?
+    @Published var invalidReaderLink = false
+
+    func openReader(_ session: ReaderSession) {
+        guard ReaderSession.find(session.id.uuidString) === session else { return }
+        tab = .translate
+        reader = session
+    }
 
     func openImage(_ data: Data) {
+        reader = nil
         tab = .translate
         pendingImage = data
     }
@@ -29,6 +38,7 @@ final class AppRouter: ObservableObject {
     @Published var pendingResult: UUID?
 
     func openResult(_ id: UUID?) {
+        reader = nil
         tab = .translate
         pendingResult = id
     }

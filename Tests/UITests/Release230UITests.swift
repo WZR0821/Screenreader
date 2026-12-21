@@ -47,6 +47,7 @@ final class Release230UITests: XCTestCase {
         let on = NSPredicate(format: "value == '1'")
         expectation(for: on, evaluatedWith: toggle)
         waitForExpectations(timeout: 5)
+        XCTAssertFalse(app.switches["actionLanguageToggle"].firstMatch.isEnabled)
         attach("2.3-操作按钮-通知显示")
         // Off again: the window is back.
         toggle.switches.firstMatch.tap()

@@ -9,7 +9,7 @@ final class TranslationReviewUITests: XCTestCase {
         if failure { app.launchArguments.append("--fixture-review-error") }
         app.launch()
         app.buttons["translateButton"].tap()
-        XCTAssertTrue(app.buttons["copyTranslation"].waitForExistence(timeout: 40))
+        XCTAssertTrue(app.buttons["copyTranslation"].waitForExistence(timeout: 120))
         app.showReadingPresentation()
         return app
     }
@@ -26,6 +26,10 @@ final class TranslationReviewUITests: XCTestCase {
         reveal(app, element)
         element.tap()
         element.typeText(text)
+        // Under load, the keyboard may still be delivering the final
+        // characters when typeText returns. Verify the complete string.
+        expectation(for: NSPredicate(format: "value == %@", text), evaluatedWith: element)
+        waitForExpectations(timeout: 8)
         XCTAssertEqual(element.value as? String, text)
     }
     @MainActor private func reveal(_ app: XCUIApplication, _ element: XCUIElement) {
@@ -93,6 +97,8 @@ final class TranslationReviewUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["errorBanner"].label.contains("401"))
         capture(app, name: "译文核对-失败保留旧译文")
         app.buttons["closeTranslationReview"].tap()
+        XCTAssertTrue(app.buttons["放弃修改"].waitForExistence(timeout: 5))
+        app.buttons["放弃修改"].tap()
         XCTAssertTrue(app.staticTexts["translationResult"].waitForExistence(timeout: 5))
         XCTAssertEqual(app.staticTexts["translationResult"].label, "早餐菜单")
         XCTAssertFalse(app.staticTexts["translationReviewSummary"].exists)

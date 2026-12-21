@@ -41,13 +41,14 @@ struct NumberedLines {
         var texts = [String?](repeating: nil, count: source.count)
         var current: Int?
         var tagged = false
+        let padding = CharacterSet.whitespaces.subtracting(.init(charactersIn: "\t"))
         for raw in output.components(separatedBy: "\n") {
-            let line = raw.trimmingCharacters(in: .whitespaces)
+            let line = raw.trimmingCharacters(in: padding)
             if let (id, rest) = Self.tag(line) {
                 tagged = true
                 guard (1...source.count).contains(id) else { current = nil; continue }
                 current = id - 1
-                let value = rest.trimmingCharacters(in: .whitespaces)
+                let value = rest.trimmingCharacters(in: source[id - 1].tableCells == nil ? .whitespaces : padding)
                 if let existing = texts[id - 1], !existing.isEmpty {
                     if !value.isEmpty { texts[id - 1] = existing + "\n" + value }
                 } else { texts[id - 1] = value }

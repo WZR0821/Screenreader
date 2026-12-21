@@ -33,7 +33,7 @@ struct TranslationStreamAccumulator {
         if payload == "[DONE]" { ended = true; return false }
         guard !payload.isEmpty else { return false }
         guard let event = try? JSONSerialization.jsonObject(with: Data(payload.utf8)) as? [String: Any] else { return false }
-        if event["error"] != nil || event["type"] as? String == "error" {
+        if (event["error"] != nil && !(event["error"] is NSNull)) || event["type"] as? String == "error" {
             let detail = ProviderErrorMessage.extract(Data(payload.utf8), secrets: secrets) ?? "未知错误"
             throw TranslationError.streamFailure(detail)
         }
@@ -101,6 +101,7 @@ struct TranslationStreamAccumulator {
 /// inside a JSON string; the halves then failed to parse and that text was lost.
 struct ServerEventLineSplitter {
     private var buffer: [UInt8] = []
+    var bufferedBytes: Int { buffer.count }
 
     /// The finished line, without its terminator, when `byte` ends one.
     mutating func push(_ byte: UInt8) -> String? {
@@ -163,6 +164,7 @@ enum StreamingPreview {
                     if (0xD800...0xDBFF).contains(code) {
                         guard index + 1 < scalars.count, scalars[index] == "\\", scalars[index + 1] == "u",
                               let low = hex(index + 2) else { results.append(String(value)); break outer }
+                        guard (0xDC00...0xDFFF).contains(low) else { continue }
                         index += 6
                         let combined = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00)
                         if let scalar = Unicode.Scalar(combined) { value.append(scalar) }

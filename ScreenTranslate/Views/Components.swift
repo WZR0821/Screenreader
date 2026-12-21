@@ -26,6 +26,14 @@ struct AppTheme {
     }
 }
 
+struct AdaptivePickerStyle: ViewModifier {
+    @Environment(\.dynamicTypeSize) private var size
+    func body(content: Content) -> some View {
+        if size.isAccessibilitySize { content.pickerStyle(.menu) }
+        else { content.pickerStyle(.segmented) }
+    }
+}
+
 private struct AppThemeKey: EnvironmentKey { static let defaultValue = AppTheme() }
 extension EnvironmentValues {
     var appTheme: AppTheme { get { self[AppThemeKey.self] } set { self[AppThemeKey.self] = newValue } }
@@ -133,7 +141,7 @@ struct ResultContent: View {
     @State private var copied = false
     @State private var copyCount = 0
     @State private var showsImageTranslation = true
-    /// 对照原文 for this result only; nil follows 默认对照原文 (off by default).
+    /// Local overrides take precedence over the card's choice and the saved default.
     @State private var showsOriginal: Bool?
     var result: TranslationResult
     var store: SettingsStore? = nil
@@ -149,6 +157,11 @@ struct ResultContent: View {
     /// Since 2.0 the translation on the picture has a page of its own (识图);
     /// a result shows it inline only where a caller asks for it.
     var allowsImageOverlay = false
+    var direction: OCRTextDirection = .automatic
+    var onLanguageChange: ((TranslationResult, TranslationResult) throws -> Void)? = nil
+    var readerSession: ReaderSession? = nil
+    @State private var languageRefresh = 0
+    @State private var languageBusy = false
     @State private var lookingUp = false
     private var hasImageTranslation: Bool {
         allowsImageOverlay && sourceImageData != nil && !ImageTranslationLayout.items(in: result).isEmpty
@@ -157,45 +170,27 @@ struct ResultContent: View {
         let overlayAvailable = hasImageTranslation
         let viewingOverlay = overlayAvailable && showsImageTranslation
         VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 2) {
-                Text(compactHeading ? result.target : "译文").font(.subheadline.weight(.semibold))
-                if !compactHeading { Text(result.target).font(.caption).foregroundStyle(.secondary).padding(.leading, 6) }
-                Spacer(minLength: 4)
-                if hasOriginal, !viewingOverlay, store != nil {
-                    OriginalPairsToggleButton(isOn: Binding(get: { pairsOn }, set: { showsOriginal = $0 }))
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 2) {
+                    heading.fixedSize(horizontal: true, vertical: false)
+                    Spacer(minLength: 4)
+                    HStack(spacing: 2) { actions(viewingOverlay) }.fixedSize()
                 }
-                if JapaneseFurigana.isJapanese(target: result.target), let store {
-                    FuriganaToggleButton(store: store)
+                VStack(alignment: .leading, spacing: 4) {
+                    heading
+                    FlowLayout(spacing: 2, lineSpacing: 2) { actions(viewingOverlay) }
                 }
-                if !result.original.isEmpty, !DictionaryService.shared.store.languages.isEmpty {
-                    Button { lookingUp = true } label: {
-                        Image(systemName: "character.book.closed").font(.system(size: 17)).frame(width: 44, height: 44)
-                    }.foregroundStyle(.secondary).accessibilityLabel("在原文里查词").accessibilityIdentifier("lookUpWords")
-                }
-                Button {
-                    UIPasteboard.general.string = result.translated; copied = true; copyCount += 1
-                } label: {
-                    Image(systemName: copied ? "checkmark" : "doc.on.doc").font(.system(size: 17)).frame(width: 44, height: 44)
-                        .contentTransition(.symbolEffect(.replace))
-                }.foregroundStyle(copied ? theme.accent : Color.secondary)
-                    .accessibilityLabel("复制译文").accessibilityValue(copied ? "已复制" : "")
-                    .accessibilityIdentifier("copyTranslation").sensoryFeedback(.success, trigger: copyCount)
-                Menu {
-                    ShareLink(item: result.translated) { Label("分享译文", systemImage: "square.and.arrow.up") }
-                    Button { showInformation = true } label: { Label("翻译信息", systemImage: "info.circle") }
-                        .accessibilityIdentifier("showTranslationInformation")
-                    if let onRetranslate {
-                        Button(action: onRetranslate) { Label("重新翻译", systemImage: "arrow.clockwise") }
-                            .disabled(isWorking)
-                            .accessibilityIdentifier("retranslateResult")
-                    }
-                } label: {
-                    Image(systemName: "ellipsis.circle").font(.system(size: 17)).frame(width: 44, height: 44)
-                }.foregroundStyle(.secondary).accessibilityLabel("更多译文操作").accessibilityIdentifier("translationActions")
             }.buttonStyle(.plain).tint(.secondary)
                 .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("translationResultHeader")
+            if let store, let onLanguageChange {
+                ReaderLanguageBar(result: result, store: store, image: sourceImageData, direction: direction,
+                    refresh: languageRefresh, session: readerSession, selectionID: readerSession?.pending?.id, working: $languageBusy, commit: onLanguageChange) {
+                        showsImageTranslation = false
+                        showsOriginal = true
+                    }.disabled(isWorking)
+            }
             if let note = result.targetNote {
                 // Information, not a problem: the same grey as other secondary text.
                 Label(note, systemImage: "arrow.triangle.branch")
@@ -215,12 +210,12 @@ struct ResultContent: View {
                 }.pickerStyle(.segmented).accessibilityIdentifier("translationPresentationPicker")
             }
             if viewingOverlay, let sourceImageData {
-                ImageTranslationView(data: sourceImageData, result: result, isWorking: isWorking) { item in
+                ImageTranslationView(data: sourceImageData, result: result, isWorking: isWorking || languageBusy) { item in
                     onReview?(.init(result: result, blockID: item.blockID, imageItem: item))
                 }
             } else if let layout = screenLayout {
                 ScreenLayoutReading(layout: layout, result: result, reader: theme.settings.reader, textScale: textScale,
-                    pairs: pairs, onReviewBlock: onReviewBlock, isWorking: isWorking)
+                    pairs: pairs, onReviewBlock: onReviewBlock, isWorking: isWorking || languageBusy)
                     .textSelection(.enabled)
             } else {
             VStack(alignment: .leading, spacing: theme.settings.reader.paragraphSpacing) {
@@ -238,7 +233,7 @@ struct ResultContent: View {
                     let block = group[0]
                     if block.tableCells != nil {
                         TranslationTableView(blocks: group, firstIndex: index,
-                            reader: theme.settings.reader, textScale: textScale, target: result.target, onReviewBlock: onReviewBlock, isWorking: isWorking,
+                            reader: theme.settings.reader, textScale: textScale, target: result.target, onReviewBlock: onReviewBlock, isWorking: isWorking || languageBusy,
                             reviewableIDs: Set(group.filter { TranslationReview.canReview(result, blockID: $0.id) }.map(\.id)),
                             sources: pairs)
                     } else {
@@ -271,7 +266,7 @@ struct ResultContent: View {
                         // The 44-point target reaches past the line, so a short
                         // block stays as tall as its text.
                         TranslationReviewButton(block: block) { onReviewBlock(block.id) }
-                            .disabled(isWorking).padding(.vertical, -10)
+                            .disabled(isWorking || languageBusy).padding(.vertical, -10)
                     }
                     }
                     }
@@ -302,6 +297,7 @@ struct ResultContent: View {
                     .font(.caption).foregroundStyle(.secondary).accessibilityIdentifier("translationReviewSummary")
             }
         }
+        .onChange(of: result) { _, _ in copied = false }
         .onChange(of: result.id) { _, _ in copied = false; showsImageTranslation = true; showsOriginal = nil }
         .task(id: copyCount) {
             guard copyCount > 0 else { return }
@@ -329,7 +325,61 @@ struct ResultContent: View {
     private var isVisual: Bool { result.mode == .visual || result.imageMode == .visual }
     /// 对照原文: the header button shows the source for this result only;
     /// 默认对照原文 in the settings decides how a result opens.
-    private var pairsOn: Bool { showsOriginal ?? theme.settings.reader.showOriginal }
+    private var heading: some View {
+        HStack(spacing: 8) {
+            Text(compactHeading ? result.target : "译文").font(.subheadline.weight(.semibold))
+            if !compactHeading { Text(result.target).font(.caption).foregroundStyle(.secondary) }
+        }
+    }
+
+    @ViewBuilder private func actions(_ viewingOverlay: Bool) -> some View {
+        if hasOriginal, !viewingOverlay, store != nil {
+            OriginalPairsToggleButton(isOn: Binding(get: { pairsOn }, set: { showsOriginal = $0 }))
+        }
+        if JapaneseFurigana.isJapanese(target: result.target), let store {
+            FuriganaToggleButton(store: store)
+        }
+        if !result.original.isEmpty, !DictionaryService.shared.store.languages.isEmpty {
+            Button { lookingUp = true } label: {
+                Image(systemName: "character.book.closed").font(.system(size: 17)).frame(width: 44, height: 44)
+            }.foregroundStyle(.secondary).accessibilityLabel("在原文里查词").accessibilityIdentifier("lookUpWords").disabled(isWorking || languageBusy)
+        }
+        Button {
+            UIPasteboard.general.string = result.translated
+            copied = true
+            #if DEBUG
+            if DebugFixtures.enabled {
+                // The app can check its own write without prompting for
+                // cross-app paste permission in the XCTest process.
+                copied = UIPasteboard.general.string == result.translated
+            }
+            #endif
+            copyCount += 1
+        } label: {
+            Image(systemName: copied ? "checkmark" : "doc.on.doc").font(.system(size: 17)).frame(width: 44, height: 44)
+                .contentTransition(.symbolEffect(.replace))
+        }.foregroundStyle(copied ? theme.accent : Color.secondary)
+            .disabled(languageBusy)
+            .accessibilityLabel("复制译文").accessibilityValue(copied ? "已复制" : "")
+            .accessibilityIdentifier("copyTranslation").sensoryFeedback(.success, trigger: copyCount)
+        Menu {
+            ShareLink(item: result.translated) { Label("分享译文", systemImage: "square.and.arrow.up") }
+            Button { showInformation = true } label: { Label("翻译信息", systemImage: "info.circle") }
+                .accessibilityIdentifier("showTranslationInformation")
+            if let onRetranslate {
+                Button {
+                    if result.manuallyTranslated == true && onLanguageChange != nil { languageRefresh += 1 }
+                    else { onRetranslate() }
+                } label: { Label("重新翻译", systemImage: "arrow.clockwise") }
+                    .disabled(isWorking || languageBusy)
+                    .accessibilityIdentifier("retranslateResult")
+            }
+        } label: {
+            Image(systemName: "ellipsis.circle").font(.system(size: 17)).frame(width: 44, height: 44)
+        }.foregroundStyle(.secondary).accessibilityLabel("更多译文操作").accessibilityIdentifier("translationActions")
+    }
+
+    private var pairsOn: Bool { showsOriginal ?? readerSession?.originalVisible ?? theme.settings.reader.showOriginal }
     private var pairs: Bool { pairsOn && hasOriginal }
     private var hasOriginal: Bool { !result.original.isEmpty && (!isVisual || result.visualOCR == true) }
     /// The screenshot's own arrangement, when the result carries its geometry.
@@ -500,7 +550,9 @@ struct RecentResultDetailView: View {
         ScrollView {
             if let result {
                 ResultContent(result: result, store: store, compactHeading: true,
-                    onReview: { review = $0 })
+                    onReview: { review = $0 }, onLanguageChange: { expected, updated in
+                        _ = try store.commitRevision(updated, replacing: expected)
+                    })
                     .padding(.horizontal, 20).padding(.vertical, 16)
             } else {
                 ContentUnavailableView("这条记录已删除", systemImage: "clock")
@@ -510,7 +562,7 @@ struct RecentResultDetailView: View {
             .environment(\.appTheme, AppTheme(settings: store.settings))
             .sheet(item: $review) { selection in
                 TranslationBlockReviewView(selection: selection, imageData: nil, store: store) { expected, updated in
-                    guard try store.replaceRecordedResult(expected, with: updated) else { throw TranslationError.reviewConflict }
+                    _ = try store.commitRevision(updated, replacing: expected)
                 }.readerSheet()
             }
     }
@@ -534,7 +586,7 @@ struct UnsavedChangesGuard: ViewModifier {
                     }
                 }
             }
-            .confirmationDialog("有尚未保存的更改", isPresented: $asking, titleVisibility: .visible) {
+            .alert("有尚未保存的更改", isPresented: $asking) {
                 Button("保存") { if save() { dismiss() } }
                 Button("放弃更改", role: .destructive) { dismiss() }
                 Button("继续编辑", role: .cancel) {}

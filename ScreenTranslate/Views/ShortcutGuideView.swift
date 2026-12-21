@@ -5,9 +5,14 @@ import SwiftUI
 /// Laid out like the system Settings: values in rows, explanations in footers.
 struct ShortcutGuideContent: View {
     @ObservedObject var store: SettingsStore = .shared
+    @Environment(\.scenePhase) private var scenePhase
     @State private var notificationsDenied = false
     @State private var bannersAllowed = true
     @State private var saveError: String?
+
+    // A re-signer can omit extensions. Show only routes present in this install.
+    private let hasProvider = Bundle.main.url(forResource: "TranslateProvider", withExtension: "appex", subdirectory: "Extensions") != nil
+    private let hasShare = Bundle.main.url(forResource: "TranslateShare", withExtension: "appex", subdirectory: "PlugIns") != nil
 
     private struct Card: Identifiable {
         let id: String
@@ -44,6 +49,10 @@ struct ShortcutGuideContent: View {
     var body: some View {
         List {
             Section {
+                if #available(iOS 26, *), let file = Bundle.main.url(forResource: "读屏弹窗", withExtension: "shortcut") {
+                    ShareLink(item: file) { Label("安装“读屏弹窗” · 推荐", systemImage: "rectangle.on.rectangle") }
+                        .accessibilityIdentifier("importCardShortcut")
+                }
                 LabeledContent("现在按下会用") {
                     Text(action.module.title).contentTransition(.numericText())
                 }
@@ -56,19 +65,45 @@ struct ShortcutGuideContent: View {
                 Text("读屏 · 跟着 App 走").sectionTitle()
             } footer: {
                 VStack(alignment: .leading, spacing: 6) {
+                    if #available(iOS 26, *) {
+                        Text("推荐把操作按钮改绑到“读屏弹窗”。在当前应用上方直接读译文、对照原文或换语言重译。快速需已下载语言包。开启原图直译且截图有文字位置时，还可以在卡片里切换原图和阅读。")
+                        Text("点“查看详情”打开读屏全文，可按原字号读长文、横滑宽表、看日语注音、缩放原图和分享文稿。点“切换语言”在同一页重译，右上角的更多按钮可进入逐段核对。")
+                    }
                     Text(action.note ?? detail(action.module))
-                    Text("在读屏的翻译页选快速、AI 或识图，按操作按钮就用哪一个，不用换快捷指令。推荐绑到操作按钮。")
+                    Text("在读屏的翻译页选快速、AI 或识图，按操作按钮就用哪一个，不用换快捷指令。适合想使用通知、全文排版或直接打开识图的人。")
                 }
             }
             Section {
                 Toggle("用通知显示结果", isOn: notificationBinding)
                     .accessibilityIdentifier("actionNotificationToggle")
+                Toggle("先在系统卡片选语言（iOS 26）", isOn: Binding(get: { store.settings.actionLanguagePicker }, set: { on in
+                    do { try store.change { $0.actionLanguagePicker = on } }
+                    catch { saveError = error.localizedDescription }
+                })).accessibilityIdentifier("actionLanguageToggle")
+                    .disabled(store.settings.actionNotification)
             } header: {
-                Text("结果显示").sectionTitle()
+                Text("旧版“读屏”的结果显示").sectionTitle()
             } footer: {
-                Text(notificationFooter)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(notificationFooter)
+                    if store.settings.actionNotification {
+                        Text("点开已保存的通知结果，可在读屏里选语言重译。")
+                    } else if #available(iOS 26, *) {
+                        Text("全文顶部默认有“切换语言”。点目标语言打开读屏重译。开启上方开关后，AI 全文会先显示系统卡片，可直接重译。")
+                    } else {
+                        Text("全文顶部默认有“切换语言”。点目标语言打开读屏重译，也可指定原文和译文语言。前置卡片仅在 iOS 26 生效。")
+                    }
+                }
             }
             Section {
+                if #available(iOS 26, *), let file = Bundle.main.url(forResource: "读屏文字", withExtension: "shortcut") {
+                    ShareLink(item: file) { Label("安装“读屏文字” · 剪贴板", systemImage: "doc.on.clipboard") }
+                        .accessibilityIdentifier("importTextCardShortcut")
+                }
+                if #available(iOS 18.4, *), hasProvider, let settings = URL(string: UIApplication.openDefaultApplicationsSettingsURLString) {
+                    Link(destination: settings) { Label("选择默认翻译 App", systemImage: "character.bubble") }
+                        .accessibilityIdentifier("defaultTranslationSettings")
+                }
                 ForEach(cards) { card in
                     if let file = Bundle.main.url(forResource: card.file, withExtension: "shortcut") {
                         ShareLink(item: file) {
@@ -86,11 +121,15 @@ struct ShortcutGuideContent: View {
             } header: {
                 Text("单独的快捷指令").sectionTitle()
             } footer: {
-                Text("这三个各管一种用法，不跟着 App 走，可以绑到“轻\u{2060}点\u{2060}背\u{2060}面”（设置 → 辅助功能 → 触控 → 轻点背面）或放进控制中心。已经在用的不用重装，更新 App 后照常能用。")
+                Text("全文、快速、识图各有固定用途，可以绑到“轻\u{2060}点\u{2060}背\u{2060}面”（设置 → 辅助功能 → 触控 → 轻点背面）或放进控制中心。已经在用的不用重装，更新 App 后照常能用。")
             }
             Section {
                 Text("点“安装” → 选择“快捷指令” → “添加快捷指令” → “完成”。分享菜单里找不到“快捷指令”时，先存储到“文件”，再打开该文件。")
-                Text("然后打开 iPhone“设置” → “操作按钮” → 滑到“快捷指令” → 选择“读屏”。")
+                if #available(iOS 26, *) {
+                    Text("打开 iPhone“设置” → “操作按钮” → “快捷指令”，选择“读屏弹窗”。如果之前绑的是“读屏”，需要手动改绑一次。")
+                } else {
+                    Text("打开 iPhone“设置” → “操作按钮” → “快捷指令”，选择“读屏”。")
+                }
             } header: { Text("安装与绑定").sectionTitle() }
             Section {
                 DisclosureGroup("选了 AI，按下却用了快速？") {
@@ -105,8 +144,24 @@ struct ShortcutGuideContent: View {
                     Text("全文窗口按截图的行紧凑排列译文。按窗口里的“对照原文”，每一行译文上方会显示对应的原文，再按一下收起。窗口最下面写着这次各步用了多久。关闭键是系统画的，在窗口顶部（“完成”或“×”）。运行中要停下，用系统的停止方式（例如灵动岛里的停止键）。")
                         .foregroundStyle(.secondary)
                 }
+                DisclosureGroup("不能截屏时怎么翻译？") {
+                    if hasShare {
+                        Text("选中文字后点共享 → 读屏。")
+                    }
+                    if #available(iOS 26, *) {
+                        Text("复制文字后运行“读屏文字”，无需截屏。快捷指令跟随读屏的翻译设置。")
+                    } else {
+                        Text("复制文字后，在读屏的翻译页粘贴。")
+                    }
+                    if #available(iOS 18.4, *), hasProvider {
+                        Text("在系统设置 → App → 默认 App → 翻译中选择读屏。若未列出，请检查签名是否保留默认翻译能力。")
+                    }
+                    if hasShare || hasProvider {
+                        Text("扩展默认使用系统翻译。选择 DeepSeek 时需单独填写密钥。")
+                    }
+                }
                 DisclosureGroup("灵动岛上的“读屏”什么时候收起？") {
-                    Text("运行中，读屏会把进行到哪一步（识别文字 → 翻译 → 排版）告诉快捷指令。结果用系统窗口显示时，快捷指令要等窗口关掉才算运行完，灵动岛上的“读屏”也会留到那时：这是 iOS 的规定，App 没法替你关掉它。想让它自己收起，开启上面的“用通知显示结果”：结果改用通知横幅，快捷指令随即结束，灵动岛跟着收起，横幅过几秒也会自己收起。")
+                    Text("“读屏弹窗”和“读屏文字”在你点完成或查看详情时收起。打开详情后快捷指令自动结束。旧版“读屏”使用全文窗口时，读屏会把进度告诉快捷指令，关闭快速查看后才结束。如果希望出结果就结束，使用旧版“读屏”并开启“用通知显示结果”。")
                         .foregroundStyle(.secondary)
                 }
                 DisclosureGroup("AI 的排版") {
@@ -128,7 +183,7 @@ struct ShortcutGuideContent: View {
             } header: { Text("常见问题").sectionTitle() }
         }.settingsList()
             .navigationTitle("操作按钮").navigationBarTitleDisplayMode(.inline)
-            .task { bannersAllowed = await ResultNotifications.canShow() }
+            .task(id: scenePhase) { guard scenePhase == .active else { return }; bannersAllowed = await ResultNotifications.canShow() }
             .alert("读屏不能发通知", isPresented: $notificationsDenied) {
                 Button("去设置") {
                     if let url = URL(string: UIApplication.openNotificationSettingsURLString) { UIApplication.shared.open(url) }

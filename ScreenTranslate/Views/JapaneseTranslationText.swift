@@ -23,7 +23,9 @@ struct JapaneseTranslationText: View {
                     reader: reader, scale: textScale, heading: heading, semibold: semibold, medium: medium,
                     alignment: alignment, dark: colorScheme == .dark)
                 RubyTextRepresentable(content: content)
-                    .alignmentGuide(.firstTextBaseline) { RubyTextLayout.firstBaseline(content, width: $0.width) }
+                    .alignmentGuide(.firstTextBaseline) { [input = RubyBaseline(content)] dimensions in
+                        input.baseline(width: dimensions.width)
+                    }
                     .accessibilityLabel(text).accessibilityValue("假名注音已开启")
                     .contextMenu { Button("复制这段译文", systemImage: "doc.on.doc") { UIPasteboard.general.string = text } }
             } else {
@@ -34,8 +36,9 @@ struct JapaneseTranslationText: View {
                     .textSelection(.enabled)
             }
         }.fixedSize(horizontal: false, vertical: true)
-            .task(id: enabled ? text : nil) {
-                guard enabled else { return }
+            // Warm up readings off the main actor while the Japanese text is visible.
+            .task(id: JapaneseFurigana.isJapanese(target: target) ? text : nil) {
+                guard JapaneseFurigana.isJapanese(target: target) else { return }
                 let snapshot = text
                 let value = await Task.detached(priority: .userInitiated) { JapaneseFurigana.annotations(for: snapshot) }.value
                 guard !Task.isCancelled else { return }
@@ -44,10 +47,18 @@ struct JapaneseTranslationText: View {
     }
 }
 
+// The attributed layout is immutable once built. Only an immutable snapshot
+// crosses the alignment closure. Never share a mutable attributed string.
+private struct RubyBaseline: @unchecked Sendable {
+    private let content: NSAttributedString
+    init(_ content: NSAttributedString) { self.content = NSAttributedString(attributedString: content) }
+    func baseline(width: CGFloat) -> CGFloat { RubyTextLayout.firstBaseline(content, width: width) }
+}
+
 enum RubyTextLayout {
     static func firstBaseline(_ content: NSAttributedString, width: CGFloat) -> CGFloat {
         let setter = CTFramesetterCreateWithAttributedString(content)
-        let width = max(1, width.isFinite ? width : 320)
+        let width = max(1, width.isFinite ? width : 10_000)
         let size = CTFramesetterSuggestFrameSizeWithConstraints(setter, CFRange(), nil, CGSize(width: width, height: 10_000_000), nil)
         let height = ceil(size.height)
         let frame = CTFramesetterCreateFrame(setter, CFRange(), CGPath(rect: CGRect(x: 0, y: 0, width: width, height: max(1, height)), transform: nil), nil)
@@ -84,7 +95,7 @@ private struct RubyTextRepresentable: UIViewRepresentable {
     func makeUIView(context: Context) -> RubyTextCanvas { RubyTextCanvas() }
     func updateUIView(_ uiView: RubyTextCanvas, context: Context) { uiView.setContent(content) }
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: RubyTextCanvas, context: Context) -> CGSize? {
-        uiView.measuredSize(width: proposal.width ?? 320)
+        uiView.measuredSize(width: proposal.width ?? 10_000)
     }
 }
 
@@ -106,10 +117,10 @@ final class RubyTextCanvas: UIView {
         invalidateIntrinsicContentSize(); setNeedsDisplay()
     }
     func measuredSize(width: CGFloat) -> CGSize {
-        let width = max(1, width.isFinite ? width : 320)
+        let width = max(1, width.isFinite ? width : 10_000)
         let size = CTFramesetterSuggestFrameSizeWithConstraints(framesetter, CFRange(), nil,
             CGSize(width: width, height: 10_000_000), nil)
-        return CGSize(width: width, height: ceil(size.height) + 4)
+        return CGSize(width: min(width, max(1, ceil(size.width))), height: ceil(size.height) + 4)
     }
     func textFrame(size: CGSize) -> CTFrame {
         CTFramesetterCreateFrame(framesetter, CFRange(),

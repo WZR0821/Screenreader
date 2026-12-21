@@ -176,6 +176,13 @@ final class Release132UITests: XCTestCase {
         XCTAssertTrue(app.buttons["apiStylePicker"].waitForExistence(timeout: 5))
         let reasoning = app.buttons["reasoningPicker"], advanced = app.buttons["disclosure-高级"]
         XCTAssertTrue(reasoning.exists)
+        let style = app.buttons["apiStylePicker"]
+        style.tap(); app.buttons["OpenAI Responses"].firstMatch.tap()
+        XCTAssertTrue(style.label.contains("Responses") || (style.value as? String ?? "").contains("Responses"))
+        style.tap(); app.buttons["OpenAI 兼容"].firstMatch.tap()
+        reasoning.tap(); app.buttons["高"].firstMatch.tap()
+        XCTAssertTrue(reasoning.label.contains("高") || (reasoning.value as? String ?? "").contains("高"))
+        reasoning.tap(); app.buttons["自动"].firstMatch.tap()
         advanced.tap()
         expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: reasoning)
         waitForExpectations(timeout: 3)
@@ -245,7 +252,12 @@ final class Release132UITests: XCTestCase {
         // iOS 26 asks whether to save the key in Passwords (保存密码？); a tap
         // elsewhere would only close that prompt.
         let later = app.buttons["以后"]
-        if later.waitForExistence(timeout: 2) { later.tap() }
+        if later.waitForExistence(timeout: 2) {
+            later.tap()
+            XCTAssertTrue(later.waitForNonExistence(timeout: 5))
+            // Wait for Passwords to return the navigation stack to the app.
+            Thread.sleep(forTimeInterval: 2)
+        }
         back()
         XCTAssertTrue(app.navigationBars["AI 大模型"].waitForExistence(timeout: 5))
         let link = app.buttons["apiSettingsLink"]

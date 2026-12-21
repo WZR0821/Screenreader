@@ -14,14 +14,14 @@ enum OCRScriptReview {
         let prefix = text[..<slash], suffix = text[text.index(after: slash)...].trimmingCharacters(in: .whitespaces)
         guard prefix.contains(where: \.isLetter) && (3...24).contains(suffix.count)
             && suffix.contains(where: \.isNumber) && suffix.filter(\.isLetter).count <= 1
-            && suffix.filter { !$0.isNumber && !$0.isWhitespace }.count >= 2
+            && suffix.filter({ !$0.isNumber && !$0.isWhitespace }).count >= 2
             && suffix.contains(where: { !$0.isLetter && !$0.isNumber && !$0.isWhitespace && !"-_:.,#()".contains($0) }) else { return nil }
         return text.range(of: suffix, range: text.index(after: slash)..<text.endIndex)
     }
 
     static func replacement(original: String, first: String, second: String) -> String? {
         func clean(_ value: String) -> String {
-            (value.applyingTransform(.fullwidthToHalfwidth, reverse: false) ?? value)
+            value.precomposedStringWithCompatibilityMapping
                 .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
         }

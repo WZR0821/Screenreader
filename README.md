@@ -7,7 +7,7 @@
 
 | 平台 | 当前版本 | 开发者 | 许可 |
 |---|---|---|---|
-| iOS 18+（iPhone） | 2.4.0（build 44） | Jerry Wong | [MIT](LICENSE) |
+| iOS 18+（iPhone） | 2.6.3（build 50） | Jerry Wong | [MIT](LICENSE) |
 
 ## 主要功能
 
@@ -66,11 +66,23 @@
 
 ### 操作按钮与全文阅读
 
+**本次换语言**　点译文上方的「原文」和「译文」，选好后点「重新翻译」。修改只用于这次结果，保留全局语言优先级。译文页、历史详情和识图的阅读页都支持。
+
+iOS 26 推荐在「设置 → 操作按钮」安装并改绑 **读屏弹窗**。在卡片内上下滑动阅读全文，可直接换语言、重译和对照原文。点完成直接收起，点查看详情后自动结束快捷指令。复制后运行 **读屏文字** 可以不截屏。含共享扩展的版本可共享文字到读屏。系统默认翻译需要 iOS 18.4 以上及完整签名版，SideStore 兼容包不提供该入口。详见 [2.6.3 使用说明](Docs/Release-2.6.3/更新说明.md)。
+
+原有快捷指令的全文顶部默认显示 **切换语言**。点开后直接选「译成日语」等目标，读屏会打开原生弹窗并自动重译。要同时改变两种语言，选「指定原文和译文语言」。本次选择不改默认设置。iOS 26 用户也可在「设置 → 操作按钮」打开前置系统卡片，先看预览和重译，再进入全文。详见 [2.5.1 使用说明](Docs/Release-2.5.1/更新说明.md)。
+
 “读屏”快捷指令按 App 里选的模块走：快速是 **截屏 → 本机识字 → 系统翻译 → 快速查看**，AI 是 **截屏 → 翻译截图全文 → 快速查看**，识图直接打开原图页。窗口最下面写着这次各步用了多久，“设置 → 缓存与记录 → 速度记录”里能看最近 40 次。结果窗口紧凑按行排：同一字号、从同一条左边线开始，截图上在同一行的译文也排在一行，列对得齐的几行排成格子，可上下滚动阅读全文。默认只显示译文；按窗口顶部的“对照原文”，每段原文显示在它的译文正上方，再按一下收起。运行中快捷指令里显示进行到哪一步（正在识别文字 → 正在翻译 → 正在排版），点停止按钮会立刻停下。已有“屏译全文”指令保持兼容。
 
 系统窗口要关掉后快捷指令才算运行完，灵动岛上的“读屏”也会留到那时（iOS 的规定）。在 **设置 → 操作按钮** 打开“用通知显示结果”并重新安装“读屏”后，快速和 AI 的结果改用通知横幅：快捷指令随即结束，灵动岛跟着收起；下拉横幅看全文，点按打开读屏里这条记录。
 
-App 内和全文文稿可设置字体、字重、字号、行距、段距，以及是否默认对照原文。复制、分享和翻译记录均保留完整译文。
+在「设置 → 外观与阅读 → 译文显示」打开「默认对照原文」，「读屏弹窗」「读屏文字」、全文窗口和 App 译文页就会默认逐行对照，原文在上，译文在下。弹窗里点「对照原文」或「收起原文」只影响本次结果，换语言重译后保留本次选择。多行合译时，整段原文放在对应译文上方。
+
+弹窗、App 译文页和全文文稿共用「译文显示」里的字体、字重、字号、行距和段距。截图里并排的文字尽量排在同一行，放不下的整项换行。上下对齐的多行排成等宽列，表格保留表头和空列。打开对照后，各项原文紧贴对应译文，表格按行对照。
+
+长文可以上下滑动连续阅读。弹窗使用纯色阅读背景，提示单独标出，文末显示翻译用时。日语译文可开关注音。开启「全文窗口附带原图直译」且截图带有位置时，可在卡片里切换「原图直译」「原图对照」和「阅读」。内容太长时弹窗会临时调整字号和间距，仍放不下时显示开头。保存的阅读设置不变。
+
+点「查看详情」打开旧版样式的「读屏全文」，保留本次对照选择，按保存的字号和间距显示完整文稿。宽表可以左右滑动，日语注音显示在汉字上方，原图可缩放和点按核对。点「切换语言」可直接选目标语言，也可指定原文和译文语言，在当前页完成重译。左上角可以复制、分享译文，或分享包含原文的全文文稿。如果文稿包含截图，分享时也会一并发出原图。右上角的更多按钮可进入译文详情和逐段核对。
 
 ### API 与模式提示词
 
@@ -96,7 +108,7 @@ App 内和全文文稿可设置字体、字重、字号、行距、段距，以�
 
 ## 下载与安装
 
-安装包在 [GitHub Releases](https://github.com/WZR0821/Screenreader/releases/latest)。`Screenreader-iOS-v2.4.0-build44-unsigned.ipa` 是 iPhoneOS arm64 未签名 Release，需要自行签名后安装，最低 iOS 18。
+已发布的版本见 [GitHub Releases](https://github.com/WZR0821/Screenreader/releases/latest)。当前工程生成的 `Screenreader-iOS-v2.6.3-build50-sidestore.ipa` 是 iPhoneOS arm64 Release，带本地临时签名和共享文字扩展，需要自行签名后安装，最低 iOS 18。
 
 ### 开始使用
 
@@ -126,17 +138,20 @@ xcodebuild build -project ScreenTranslate.xcodeproj -scheme ScreenTranslate \
   -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' \
   -derivedDataPath work/DeviceBuild CODE_SIGNING_ALLOWED=NO
 
-python3 Scripts/package_unsigned_ipa.py \
+python3 Scripts/package_unsigned_ipa.py --sidestore \
   work/DeviceBuild/Build/Products/Release-iphoneos/ScreenTranslate.app \
-  work/release-2.4.0/Screenreader-iOS-v2.4.0-build44-unsigned.ipa
+  work/Release-2.6.3/Screenreader-iOS-v2.6.3-build50-sidestore.ipa
 ```
 
-在模拟器上跑测试时，测试包要让 Xcode 正常做本地签名（不要加 `CODE_SIGNING_ALLOWED=NO`）；否则 App 读写不了钥匙串，测试数据存不进去，依赖 API Key 的测试会失败。本仓库在 iCloud 同步的 `~/Documents` 里，放在仓库内的编译产物会带上扩展属性，codesign 会报 `resource fork, Finder information, or similar detritus not allowed`。所以测试编译目录要放在 iCloud 之外：
+用 `--sidestore --no-extensions` 可生成不占用额外扩展 App ID 的备用包。完整 Xcode 工程保留两个扩展。
+
+模拟器测试会更改测试 App 的偏好、剪贴板和快捷指令，使用专用测试模拟器。脚本会把项目复制到临时目录，按当前机器架构构建并保留本地签名。首次运行记录输出的构建目录，工程或用例变化后重新构建。
 
 ```sh
-xcodebuild build-for-testing -project ScreenTranslate.xcodeproj -scheme ScreenTranslate \
-  -configuration Debug -destination 'generic/platform=iOS Simulator' \
-  -derivedDataPath /Users/Shared/ScreenreaderBuilds/2.0-test -jobs 2
+xcrun simctl list devices available
+export SR_BUILD_DIR="$(mktemp -d /tmp/Screenreader.XXXXXX)"
+bash Scripts/regression.sh "$SIMULATOR_UDID" -only-testing:ScreenTranslateTests
+SR_REUSE_BUILD=1 bash Scripts/regression.sh "$SIMULATOR_UDID" -only-testing:ScreenTranslateUITests
 ```
 
 各版本的测试范围和结果见 [更新记录的“各版验证记录”](Docs/CHANGELOG.md#各版验证记录)。
@@ -157,6 +172,12 @@ xcodebuild build-for-testing -project ScreenTranslate.xcodeproj -scheme ScreenTr
 
 ## 版本记录
 
+- **2.6.3（50）**　恢复逐行对照和阅读排版。弹窗和全文页均可原地重译。[更新说明](Docs/Release-2.6.3/更新说明.md)
+- **2.6.2（49）**　恢复弹窗上下滑动阅读全文，移除页码和翻页按钮。
+- **2.6.1（48）**　修复 SideStore 重签后扩展标识不匹配导致的安装失败。[安装说明](Docs/Release-2.6.1/更新说明.md)
+- **2.6.0（47）**　新增读屏弹窗、读屏文字、共享文字与默认翻译扩展。[更新说明](Docs/Release-2.6.0/更新说明.md)
+- **2.5.1（46）**　全文顶部可直接选目标语言，原生弹窗支持同时调整原文和译文语言。修复异常流式数据与表格核对崩溃，以及识图、词典和设置页的多处问题。[更新说明](Docs/Release-2.5.1/更新说明.md)
+- **2.5.0（45）**　译文弹窗可选择本次原文和译文语言。修复识图取消后无法继续、提示词草稿丢失、快速翻译错误残留、生词本保存失败仍加星、词典笔记清理次序和全文语言标记等问题。[更新说明](Docs/Release-2.5.0/更新说明.md)
 - **2.4.0（44）**　词典的字可以调大：词典各页右上角的“大小”按钮和“设置 › 外观与阅读 › 词典字号”，六档，只改变词典里的文字；iOS 26 起界面换上液态玻璃（搜索框、词条卡、AI 方块、翻译页输入卡、设置首页各组、识图底栏等），页面底下铺淡淡的主题色光晕，“降低透明度”“增强对比度”时改回不透明；动效补齐，“减弱动态效果”时只剩淡入淡出。[更新说明](Docs/Release-2.4.0/更新说明.md)
 - **2.3.1（43）**　修复英文网页被认成荷兰语、无法翻译：本机判断语种改为逐行判断、按字数计票，页面顶部的标签栏、菜单不再左右结果；拉丁字母语种只是猜测，不再拦下翻译，猜到没开启或读屏没专门适配的语言时照常翻译并在结果里注明。[更新说明](Docs/Release-2.3.1/更新说明.md)
 - **2.3.0（42）**　“设置”首页第一行改为操作按钮；识图把原文从图上擦掉、补好背景，用原文的颜色和字重把译文写在原来的位置，长译文往空白处延伸、一句一行、同组同字号，并请模型结合整张图选说法；识字和出译文有过渡动画；所有翻译都用最低思考强度；操作按钮报告进度，结果可改用通知显示、灵动岛随即收起。[更新说明](Docs/Release-2.3.0/更新说明.md)

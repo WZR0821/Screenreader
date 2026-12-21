@@ -17,6 +17,17 @@ final class ImageTranslationUITests: XCTestCase {
         app.segmentedControls["translationModePicker"].buttons["识图"].tap()
         let open = app.buttons["openCurrentImage"]
         XCTAssertTrue(open.waitForExistence(timeout: 5))
+        if extra.contains("UICTContentSizeCategoryAccessibilityXXXL") {
+            app.revealForNavigation(open)
+            let target = app.buttons["targetLanguagePicker"]
+            let photo = app.buttons["choosePhoto"]
+            XCTAssertTrue(target.exists && photo.exists)
+            XCTAssertLessThanOrEqual(target.frame.maxY, open.frame.minY + 1)
+            XCTAssertLessThanOrEqual(open.frame.maxY, photo.frame.minY + 1)
+            XCTAssertGreaterThanOrEqual(open.frame.height, 44)
+            XCTAssertTrue(open.isHittable)
+            capture(app, "2.5-识图大字号入口")
+        }
         open.tap()
         XCTAssertTrue(app.navigationBars["识图"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["imageTranslationBlock-1-0"].waitForExistence(timeout: 40))
@@ -81,9 +92,20 @@ final class ImageTranslationUITests: XCTestCase {
 
     @MainActor func testDarkLargeTextKeepsThePageControlsReachable() {
         let app = launch(["--fixture-dark", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
+        let read = app.buttons["imageModuleRead"]
+        let lookup = app.buttons["imageModuleLookUp"]
+        let translate = app.buttons["imageModuleRetranslate"]
+        let share = app.buttons["imageModuleShare"]
+        XCTAssertTrue(share.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["cancelImageModule"].waitForNonExistence(timeout: 5))
+        for button in [read, lookup, translate, share] { XCTAssertTrue(button.isHittable) }
+        XCTAssertLessThanOrEqual(read.frame.maxX, lookup.frame.minX + 1)
+        XCTAssertLessThanOrEqual(translate.frame.maxX, share.frame.minX + 1)
+        XCTAssertLessThanOrEqual(max(read.frame.maxY, lookup.frame.maxY), min(translate.frame.minY, share.frame.minY) + 1)
         capture(app, "2.0-识图深色大字号")
-        XCTAssertTrue(app.buttons["imageModuleRead"].isHittable)
         XCTAssertTrue(app.buttons["closeImageModule"].isHittable)
+        read.tap()
+        XCTAssertTrue(app.staticTexts["translationResult"].waitForExistence(timeout: 8))
     }
 
     @MainActor func testVerticalJapaneseRetainsRightToLeftColumns() {

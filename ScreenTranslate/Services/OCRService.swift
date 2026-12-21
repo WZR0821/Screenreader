@@ -20,6 +20,9 @@ struct OCRResult {
     var refinementSeconds: TimeInterval = 0
     var usedCache = false
     var reviewTimedOut = false
+    var suspectAmounts: [OCRTextBox] {
+        reviewItems.filter { $0.reasons.contains("金额或货币符号") }.map(\.box)
+    }
 
     func reviewing(_ corrections: [Int: String]) -> OCRResult {
         var value = self

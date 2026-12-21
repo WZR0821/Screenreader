@@ -182,7 +182,7 @@ final class ShortcutsSystemTests: XCTestCase {
                     choice.tap(); pickedMode = true
                 }
                 if #available(iOS 26, *), languagePicker, !applied {
-                    let target = owner.buttons.matching(NSPredicate(format: "label BEGINSWITH '译文 ·'")).firstMatch
+                    let target = owner.buttons.matching(NSPredicate(format: "label BEGINSWITH '译文语言' OR label BEGINSWITH '译（'")).firstMatch
                     if target.exists {
                         let card = XCTAttachment(screenshot: system.screenshot())
                         card.name = "弹窗选语言-系统卡片"; card.lifetime = .keepAlways; add(card)
@@ -202,8 +202,8 @@ final class ShortcutsSystemTests: XCTestCase {
                                     XCTAssertEqual(line("450 日元").frame.maxX, line("300 日元").frame.maxX, accuracy: 3)
                                 }
                                 checkColumns()
-                                tapSnippet(owner.buttons["对照原文"].firstMatch, owner: owner)
-                                XCTAssertTrue(owner.buttons["收起原文"].firstMatch.waitForExistence(timeout: 8))
+                                tapSnippet(owner.buttons["对照"].firstMatch, owner: owner)
+                                XCTAssertTrue(owner.buttons["对照"].firstMatch.waitForExistence(timeout: 8))
                                 let paired = XCTAttachment(screenshot: system.screenshot())
                                 paired.name = "弹窗-菜单逐行对照"; paired.lifetime = .keepAlways; add(paired)
                                 // Vision can combine the two first lines as one paragraph.
@@ -213,16 +213,21 @@ final class ShortcutsSystemTests: XCTestCase {
                                 XCTAssertLessThan(english.frame.midY, chinese.frame.midY)
                                 XCTAssertLessThan(line("Drinks").frame.midY, line("饮料").frame.midY)
                                 checkColumns()
+                                tapSnippet(owner.buttons["更多"].firstMatch, owner: owner)
+                                XCTAssertTrue(owner.buttons["复制原文"].firstMatch.waitForExistence(timeout: 8))
+                                XCTAssertTrue(owner.buttons["复制译文"].exists)
                                 tapSnippet(owner.buttons["原图直译"].firstMatch, owner: owner)
-                                XCTAssertTrue(owner.buttons["原图对照"].firstMatch.waitForExistence(timeout: 15))
+                                XCTAssertTrue(owner.buttons["返回阅读"].firstMatch.waitForExistence(timeout: 15))
+                                XCTAssertTrue(owner.buttons["原图对照"].exists)
                                 let overlay = XCTAttachment(screenshot: system.screenshot())
                                 overlay.name = "卡片-原图直译"; overlay.lifetime = .keepAlways; add(overlay)
                                 tapSnippet(owner.buttons["原图对照"].firstMatch, owner: owner)
                                 XCTAssertTrue(owner.buttons["原图直译"].firstMatch.waitForExistence(timeout: 10))
-                                tapSnippet(owner.buttons["阅读"].firstMatch, owner: owner)
-                                XCTAssertTrue(owner.buttons["收起原文"].firstMatch.waitForExistence(timeout: 8))
+                                tapSnippet(owner.buttons["返回阅读"].firstMatch, owner: owner)
+                                XCTAssertTrue(owner.buttons["返回阅读"].firstMatch.waitForNonExistence(timeout: 8))
+                                XCTAssertTrue(english.waitForExistence(timeout: 5))
                             } else {
-                                let collapse = owner.buttons["收起原文"].firstMatch
+                                let collapse = owner.buttons["对照"].firstMatch
                                 XCTAssertTrue(collapse.waitForExistence(timeout: 8))
                                 let labels = ["Breakfast menu", "早餐菜单", "Freshly made every morning.", "每天早上新鲜制作。",
                                               "Served until noon.", "供应至中午。"]
@@ -232,8 +237,8 @@ final class ShortcutsSystemTests: XCTestCase {
                                     XCTAssertEqual(upper.minX, lower.minX, accuracy: 2)
                                 }
                                 tapSnippet(collapse, owner: owner)
-                                XCTAssertTrue(owner.buttons["对照原文"].firstMatch.waitForExistence(timeout: 8))
-                                XCTAssertFalse(line("Breakfast menu").exists)
+                                XCTAssertTrue(owner.buttons["对照"].firstMatch.waitForExistence(timeout: 8))
+                                XCTAssertTrue(line("Breakfast menu").waitForNonExistence(timeout: 8))
                                 XCTAssertTrue(owner.staticTexts.matching(NSPredicate(format: "label CONTAINS '供应至中午。'")).firstMatch.exists)
                             }
                             XCTAssertNotEqual(app.state, .runningForeground)
@@ -245,15 +250,15 @@ final class ShortcutsSystemTests: XCTestCase {
                         }
                         if resultCard {
                             verifyContinuousReading(owner: owner, system: system, app: app)
-                            tapSnippet(owner.buttons["对照原文"].firstMatch, owner: owner)
-                            XCTAssertTrue(owner.buttons["收起原文"].firstMatch.waitForExistence(timeout: 8))
+                            tapSnippet(owner.buttons["对照"].firstMatch, owner: owner)
+                            XCTAssertTrue(owner.buttons["对照"].firstMatch.waitForExistence(timeout: 8))
                             verifyContinuousReading(owner: owner, system: system, app: app)
                         }
                         tapSnippet(target, owner: owner)
                         let ja = owner.buttons["日语"].firstMatch
                         XCTAssertTrue(ja.waitForExistence(timeout: 10))
                         tapSnippet(ja, owner: owner)
-                        let source = owner.buttons.matching(NSPredicate(format: "label BEGINSWITH '原文 ·'")).firstMatch
+                        let source = owner.buttons.matching(NSPredicate(format: "label BEGINSWITH '原文语言' OR label BEGINSWITH '原（'")).firstMatch
                         XCTAssertTrue(source.waitForExistence(timeout: 8))
                         tapSnippet(source, owner: owner)
                         let en = owner.buttons["英语"].firstMatch
@@ -263,7 +268,7 @@ final class ShortcutsSystemTests: XCTestCase {
                         XCTAssertTrue(confirm.waitForExistence(timeout: 8))
                         tapSnippet(confirm, owner: owner)
                         XCTAssertTrue(confirm.waitForNonExistence(timeout: 65))
-                        let updated = owner.buttons.matching(NSPredicate(format: "label BEGINSWITH '译文 · 日语'")).firstMatch
+                        let updated = owner.buttons.matching(NSPredicate(format: "label BEGINSWITH '译文语言，日语' OR label BEGINSWITH '译（日）'")).firstMatch
                         XCTAssertTrue(updated.waitForExistence(timeout: 10))
                         if resultCard {
                             // The language button updates before the translated text finishes replacing the previous card.
@@ -271,7 +276,7 @@ final class ShortcutsSystemTests: XCTestCase {
                             XCTAssertTrue(japanese.waitForExistence(timeout: 10))
                             let previous = owner.staticTexts.matching(NSPredicate(format: "label CONTAINS '这段译文用于核验'")).firstMatch
                             XCTAssertTrue(previous.waitForNonExistence(timeout: 5))
-                            XCTAssertTrue(owner.buttons["收起原文"].firstMatch.waitForExistence(timeout: 8))
+                            XCTAssertTrue(owner.buttons["对照"].firstMatch.waitForExistence(timeout: 8))
                         }
                         let done = XCTAttachment(screenshot: system.screenshot())
                         done.name = "系统卡片-重译后"; done.lifetime = .keepAlways; add(done)
@@ -279,6 +284,7 @@ final class ShortcutsSystemTests: XCTestCase {
                             XCTAssertFalse(system.webViews.firstMatch.exists)
                             XCTAssertNotEqual(app.state, .runningForeground)
                             XCTAssertFalse(owner.buttons["Continue"].exists)
+                            tapSnippet(owner.buttons["更多"].firstMatch, owner: owner)
                             let furigana = owner.buttons["日语注音"].firstMatch
                             XCTAssertTrue(furigana.waitForExistence(timeout: 6))
                             tapSnippet(furigana, owner: owner)
@@ -307,7 +313,7 @@ final class ShortcutsSystemTests: XCTestCase {
                             app.buttons["closeReaderPopup"].tap()
                             shortcuts.activate()
                             XCTAssertTrue(runButton(shortcuts).waitForExistence(timeout: 10), "快捷指令应已结束，编辑器应重新出现运行按钮")
-                            XCTAssertTrue(owner.buttons["收起原文"].firstMatch.waitForNonExistence(timeout: 5))
+                            XCTAssertTrue(owner.buttons["对照"].firstMatch.waitForNonExistence(timeout: 5))
                             let idle = XCTAttachment(screenshot: shortcuts.screenshot())
                             idle.name = "读屏弹窗-详情后运行结束"; idle.lifetime = .keepAlways; add(idle)
                             return

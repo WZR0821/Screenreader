@@ -46,6 +46,13 @@ enum TranslationDocument {
         var content = ""
         var originalSection = ""
         var hasSource = false
+        // Keep Quick Look and exported markup independent of the local script.
+        func anchor(_ id: Int) -> String {
+            inPlace ? " data-block-id=\"b\(id)\"" : ""
+        }
+        func alert(_ block: ReadingBlock) -> String {
+            block.checkAmount == true ? "<small class=\"amount-check\">请核对本行金额</small>" : ""
+        }
         func source(_ text: String?) -> String {
             guard let text else { return "" }
             hasSource = true
@@ -64,17 +71,21 @@ enum TranslationDocument {
             }.joined()
         }
         func table(_ rows: [ReadingBlock]) -> String {
-            let columns = rows.first?.tableCells?.count ?? 0
+            let columns = rows.compactMap { $0.tableCells?.count }.max() ?? 0
             let minimum = columns > 3 ? " style=\"min-width:\(columns * 112)px\"" : ""
+            func alignment(_ value: String) -> String {
+                inPlace && ReadingBlock.numericCell(value) ? " class=\"numeric\"" : ""
+            }
             var html = "<div class=\"table-scroll\" role=\"region\" aria-label=\"表格，可左右滑动\" tabindex=\"0\"><table\(minimum)><tbody>"
             for block in rows {
                 let tag = block.kind == .tableHeader ? "th" : "td"
                 if OriginalPairing.original(of: block) != nil, let original = block.original {
                     hasSource = true
-                    html += "<tr class=\"src\" lang=\"\(sourceLang)\">" + original.components(separatedBy: "\t").map { "<td>\(escaped($0.trimmingCharacters(in: .whitespaces)))</td>" }.joined() + "</tr>"
+                    html += "<tr class=\"src\" lang=\"\(sourceLang)\">" + original.components(separatedBy: "\t").map { "<td\(alignment($0))>\(escaped($0.trimmingCharacters(in: .whitespaces)))</td>" }.joined() + "</tr>"
                 }
-                html += "<tr>" + (block.tableCells ?? [block.text]).map {
-                    "<\(tag)\(tag == "th" ? " scope=\"col\"" : "")>\(rendered($0))</\(tag)>"
+                html += "<tr\(anchor(block.id))>" + (block.tableCells ?? [block.text]).enumerated().map { index, value in
+                    let check = index == 0 ? alert(block) : ""
+                    return "<\(tag)\(alignment(value))\(tag == "th" ? " scope=\"col\"" : "")>\(check)\(rendered(value))</\(tag)>"
                 }.joined() + "</tr>"
             }
             return html + "</tbody></table></div>"
@@ -89,7 +100,7 @@ enum TranslationDocument {
                     let text = block.fieldParts == nil && inPlace
                         ? paragraph(.init(original: original, translation: block.text))
                         : source(original) + translation(block)
-                    return "<div class=\"cell\(wide ? " wide" : "")\">\(text)</div>"
+                    return "<div class=\"cell\(wide ? " wide" : "")\"\(anchor(block.id))>\(alert(block))\(text)</div>"
                 }
                 switch row.kind {
                 case .table:
@@ -104,8 +115,8 @@ enum TranslationDocument {
                 }
             }
         } else if result.blocks == nil, !visual, let paired = OriginalPairing.paragraphs(original: result.original, translated: result.translated) {
-            for pair in paired {
-                content += "<div class=\"flow\">\(paragraph(pair))</div>"
+            for (index, pair) in paired.enumerated() {
+                content += "<div class=\"flow\"\(anchor(index + 1))>\(paragraph(pair))</div>"
             }
         } else {
             var tableRows: [ReadingBlock] = []
@@ -117,13 +128,15 @@ enum TranslationDocument {
                 if block.kind != .listItem && inList { content += "</ul>"; inList = false }
                 if inPlace, !visual, result.blocks != nil, block.kind == .paragraph {
                     let pair = OriginalPairing.Pair(original: OriginalPairing.original(of: block), translation: block.text)
-                    content += "<div class=\"flow\">\(paragraph(pair))</div>"
+                    content += "<div class=\"flow\"\(anchor(block.id))>\(alert(block))\(paragraph(pair))</div>"
                     continue
                 }
                 let original = result.blocks == nil ? "" : source(OriginalPairing.original(of: block))
+                let wrap = inPlace && !isTable && block.kind != .listItem
+                if wrap { content += "<div\(anchor(block.id))>\(alert(block))" }
                 switch block.kind {
                 case .heading: content += "\(original)<h1>\(rendered(block.text))</h1>"
-                case .listItem: content += "<li\(block.hasVisibleListMarker ? " class=\"numbered\"" : "")>\(original)\(rendered(block.listText))</li>"
+                case .listItem: content += "<li\(anchor(block.id))\(block.hasVisibleListMarker ? " class=\"numbered\"" : "")>\(alert(block))\(original)\(rendered(block.listText))</li>"
                 case .field:
                     if let parts = block.fieldParts {
                         content += "\(original)<div class=\"field-row\"><span class=\"field-label\">\(rendered(parts.label))</span><span class=\"field-value\">\(rendered(parts.value))</span></div>"
@@ -131,6 +144,7 @@ enum TranslationDocument {
                 case .paragraph: content += "\(original)<p>\(rendered(block.text))</p>"
                 case .tableHeader, .tableRow: tableRows.append(block)
                 }
+                if wrap { content += "</div>" }
             }
             if inList { content += "</ul>" }
             if !tableRows.isEmpty { content += table(tableRows) }
@@ -191,6 +205,7 @@ enum TranslationDocument {
         .target-note { margin:-4px 0 12px; font:400 13px/1.5 \(WebFonts.system); color:var(--muted); }
         .reader-warning { padding:8px 12px; margin:0 0 12px; border-inline-start:3px solid var(--accent); background:var(--tint); color:var(--ink); font:400 14px/1.5 \(WebFonts.systemShort); white-space:pre-wrap; }
         main { margin:0; }
+        .amount-check { display:block; font-size:13px; color:var(--accent); }
         h1,p,li { white-space:pre-wrap; overflow-wrap:anywhere; margin:0 0 \(reader.paragraphSpacing)px; }
         h1 { font-size:\(reader.fontSize + 3)px; font-weight:600; }
         h1:not(:first-child) { margin-top:20px; } .original + h1 { margin-top:0; }
@@ -204,6 +219,7 @@ enum TranslationDocument {
         .table-scroll { max-width:100%; overflow-x:auto; -webkit-overflow-scrolling:touch; }
         td,th { padding:9px 8px; vertical-align:top; white-space:pre-wrap; overflow-wrap:anywhere; text-align:left; border-bottom:1px solid rgba(128,128,128,0.2); }
         td:first-child,th:first-child { padding-left:0; } td:last-child,th:last-child { padding-right:0; text-align:right; }
+        td.numeric,th.numeric { text-align:right; }
         th { font-weight:600; font-size:0.9em; }
         .screen { line-height:\(Self.number(max(1.25, reader.htmlLineHeight - 0.15))); }
         .row { display:flex; flex-wrap:wrap; column-gap:1.15em; align-items:flex-start; }

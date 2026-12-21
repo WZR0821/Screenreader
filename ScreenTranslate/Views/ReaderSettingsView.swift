@@ -29,6 +29,13 @@ struct ReaderSettingsView: View {
                 }
             } header: { Text("阅读字号").sectionTitle() }
             Section {
+                Toggle("弹窗紧凑字号", isOn: Binding(get: { reader.cardCompactScale != false },
+                    set: { enabled in update { $0.cardCompactScale = enabled } }))
+                    .accessibilityIdentifier("cardCompactScale")
+            } footer: {
+                Text("开启为 95%，关闭为 100%。仅作用于读屏弹窗，不改变全文阅读字号。")
+            }
+            Section {
                 ScrollView {
                     VStack(alignment: .leading, spacing: reader.paragraphSpacing) {
                         Text("让译文读起来更舒服").font(reader.displayFont(scale: textScale, heading: true))

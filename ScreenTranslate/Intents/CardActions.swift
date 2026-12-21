@@ -48,7 +48,7 @@ struct ScreenCardIntent: AppIntent, ProgressReportingIntent {
                 catch is CancellationError { throw CancellationError() }
                 catch { probeError = error }
                 result = try await CardTranslation.quick(recognized.text, imageBlocks: recognized.blocks, store: store,
-                    screenshotStart: start, note: decision.note, probeError: probeError)
+                    screenshotStart: start, note: decision.note, probeError: probeError, recognition: recognized)
                 timing = CardTranslation.speed(result, route: .screenCard).summary
             case .ai:
                 let work = try await IntentTranslationWork.action(data, mode: mode, parameter: $mode, progress: progress,
@@ -149,7 +149,7 @@ enum CardTranslation {
 
     @MainActor static func quick(_ text: String, imageBlocks: [ReadingBlock]? = nil, store: SettingsStore,
                                  screenshotStart: Date? = nil, note: String? = nil, probeError: Error? = nil,
-                                 cache: TranslationCache = .shared,
+                                 recognition: OCRResult? = nil, cache: TranslationCache = .shared,
                                  execute: (@MainActor (SystemTranslationRequest) async throws -> SystemTranslationOutput)? = nil) async throws -> TranslationResult {
         let start = Date()
         let clean = try TextPreparation.validated(text)
@@ -178,6 +178,7 @@ enum CardTranslation {
             let generation = await cache.generationToken()
             if settings.cacheTranslations, let cached = await cache.value(for: key) {
                 value.usedCache = true
+                value.engine = cached.engine ?? "系统翻译"
                 value.translated = cached.text
                 value.blocks = cached.blocks
                 value.requestSeconds = Date().timeIntervalSince(start)
@@ -197,7 +198,7 @@ enum CardTranslation {
                 value.requestSeconds = output.translationSeconds
                 value.preparationSeconds = output.preparationSeconds
                 if settings.cacheTranslations && !value.incomplete {
-                    await cache.insert(.init(text: output.text, warning: nil, blocks: output.blocks), for: key, generation: generation)
+                    await cache.insert(.init(text: output.text, warning: nil, blocks: output.blocks, engine: value.engine), for: key, generation: generation)
                 }
             }
         } catch is CancellationError { throw CancellationError() }
@@ -225,6 +226,11 @@ enum CardTranslation {
         }
         try Task.checkCancellation()
         value.elapsed = Date().timeIntervalSince(screenshotStart ?? start)
+        if let recognition {
+            value.uncertainOCR = recognition.lowConfidence
+            if recognition.lowConfidence { value.warning = LanguageIdentification.joined(value.warning, TranslationResult.lowConfidenceNote) }
+            value.markAmounts(recognition.suspectAmounts)
+        }
         if !loggedBySystem { trace(value, route: route) }
         SpeedLog.add(speed(value, route: route))
         if !value.incomplete, store.settings.saveRecentResult {
@@ -246,7 +252,8 @@ private extension AppIntent {
             try await requestConfirmation(
                 actionName: .custom(acceptLabel: "查看详情", acceptAlternatives: ["打开读屏"],
                                     denyLabel: "完成", denyAlternatives: ["关闭"]),
-                dialog: "读屏 · 译文",
+                // Verify the actual height on device. Use “读屏” if iOS supplies a default heading.
+                dialog: nil, showDialogAsPrompt: false,
                 snippetIntent: ReaderSnippetIntent(session.id.uuidString))
             _ = try await session.confirmedResult()
             try Task.checkCancellation()

@@ -45,9 +45,21 @@ enum OCRLayout {
                 options: .regularExpression) != nil
             return plain || iconSuffix
         }
-        let hasStatusBar = phoneShape && ((clock != nil && lines.contains {
-            $0.x > 0.65 && $0.y > 0.93
-        }))
+        func statusIndicator(_ item: RecognizedLine) -> Bool {
+            guard let clock, item.x > 0.65, item.y > 0.93,
+                  abs(clock.y - item.y) < max(clock.height, item.height),
+                  item.height < 0.05, item.width < 0.32 else { return false }
+            // Vision sometimes reads the signal bars and battery as “：！！！の 39分”.
+            // Minutes alone are never evidence of a status bar.
+            if item.text.range(of: #"^[:：]?[!！|]{2,}の$"#, options: .regularExpression) != nil { return true }
+            let compact = item.text.filter { !$0.isWhitespace }
+            guard !compact.isEmpty else { return false }
+            // A network type and battery may share one box. Vision often
+            // recognises signal bars as 三 or = and the Wi-Fi icon as の.
+            return compact.range(of: #"^(?:[.:：!！|Il•●◉▮◀︎=三]+[のつ]?|[45]G|LTE|Wi-Fi)?[（(]?(?:100|[0-9]{1,2})%?[）)・]?$|^(?:[45]G|LTE|Wi-Fi|[.:：!！|Il•●◉▮=三]+[のつ]?)$"#,
+                                 options: [.regularExpression, .caseInsensitive]) != nil
+        }
+        let hasStatusBar = phoneShape && lines.contains(where: statusIndicator)
         let navigation: Set<String> = ["帖子", "返回", "关注", "推荐", "首页", "搜索", "通知", "消息", "Post", "Posts", "Home", "Back"]
         let symbols: Set<String> = ["←", "→", "‹", "›", "×", "⌄", "⌃", "⋯"]
         return lines.compactMap { original in
@@ -55,8 +67,11 @@ enum OCRLayout {
             line.text = original.text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !line.text.isEmpty else { return nil }
             // Only a clock plus right-side status evidence establishes screenshot chrome.
-            if hasStatusBar, line.y > 0.94 { return nil }
-            if hasStatusBar, let clock, abs(line.y - clock.y) < max(clock.height, line.height) * 1.6 { return nil }
+            if hasStatusBar, let clock, original == clock || statusIndicator(original)
+                || (line.x > 0.8 && line.width < 0.14 && abs(line.y - clock.y) < clock.height
+                    && line.text.range(of: #"^[0-9]{1,2}分$"#, options: .regularExpression) != nil
+                    && lines.contains(where: { $0.x < line.x && statusIndicator($0) }))
+                || (line.text == "译" && line.width < 0.06 && abs(line.y - clock.y) < clock.height) { return nil }
             if hasStatusBar, (line.y > 0.87 || line.y < 0.07), navigation.contains(line.text) { return nil }
             // A sender avatar is presentation chrome, not an isolated digit.
             // Require both email header labels beside the same small initial.
@@ -215,7 +230,7 @@ enum OCRLayout {
                     && text.range(of: #"^[A-Za-z][A-Za-z'’ &/-]+$"#, options: .regularExpression) != nil
                     && abs(line.x - last.x) < 0.04 && abs(line.width - last.width) < 0.2
                     && line.height <= last.height * 1.1
-                let trailingPrice = isAmount(text) && text.contains(where: { !$0.isNumber && !$0.isWhitespace })
+                let trailingPrice = isAmount(text) && menuLabel(last.text) && text.contains(where: { !$0.isNumber && !$0.isWhitespace })
                     && near && !isAmount(last.text) && (block.kind == .paragraph || block.kind == .listItem)
                 if continuation || wrappedList || bilingualItem || bilingualHeading || trailingPrice {
                     if bilingualItem, let separator = block.text.firstIndex(of: "：") {
@@ -272,7 +287,9 @@ enum OCRLayout {
         let measured = input.filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.map { line in
             var line = line; line.glyphEm = estimatedEm(line); return line
         }
-        let lines = groupStackedPrices(groupAdjacentPrices(groupFormValues(measured)))
+        // Resolve definite tables before prices can consume a row with a blank quantity.
+        let protected = OCRTableLayout.group(simpleRows(groupFormValues(measured))).flatMap { $0 }
+        let lines = groupStackedPrices(groupAdjacentPrices(groupPricePairs(protected)))
         // 1.5.1: the screen is read band by band and, inside a band, cell by
         // cell. A two-line label in a grid cell or a sentence wrapped beside an
         // icon is read whole before the cell next to it, so it reaches the
@@ -287,7 +304,8 @@ enum OCRLayout {
                 if var last = joined.last, last.readingKind == nil, line.readingKind == nil,
                    (line.x - (last.x + last.width) < max(0.025, min(line.height, last.height) * 0.7)
                     || ["必須選択", "必选", "Required", "Optional"].contains(line.text)
-                    || (isAmount(line.text) && !isAmount(last.text))) {
+                    || (isAmount(line.text) && menuLabel(last.text) && row.count == 2
+                        && line.x - last.x - last.width < 0.55)) {
                     let requiredLabel = ["必須選択", "必选", "Required", "Optional"].contains(line.text)
                     if isAmount(line.text), !isAmount(last.text), last.cellBoxes == nil {
                         last.cellBoxes = [last.box, line.box]
@@ -490,6 +508,49 @@ enum OCRLayout {
         return input.enumerated().filter { !consumed.contains($0.offset) }.map(\.element) + grouped
     }
 
+    private static func menuLabel(_ text: String) -> Bool {
+        guard !isAmount(text), text.contains(where: { $0.isLetter }), !isMetadata(text) else { return false }
+        // “2ピース” is a menu name. A quantity cell alone is not.
+        return text.range(of: #"^\s*(?:(?:数量|個数|qty|人数)?\s*[:：×x]?\s*\d+\s*(?:個|个|本|枚|名|杯|点|人|袋|件|pcs?|g|kg|ml|%|割引)?|[\d\s./:：年月日時分秒〜～~–-]+)\s*$"#,
+                          options: [.regularExpression, .caseInsensitive]) == nil
+    }
+
+    static func isMenuPrice(_ text: String) -> Bool {
+        let currency = #"[¥￥$€£]|円|元|yen|JPY|USD"#
+        if isAmount(text) { return text.range(of: currency, options: [.regularExpression, .caseInsensitive]) != nil }
+        return text.range(of: #"^\s*(?:[¥￥$€£]\s*[\d,.]+|[\d,.]+\s*(?:円|元|日元|yen|JPY|USD))\s*(?:[¥￥$€£]\s*[\d,.]+|[\d,.]+\s*(?:円|元|日元|yen|JPY|USD))\s*$"#,
+                          options: [.regularExpression, .caseInsensitive]) != nil
+    }
+
+    private static func groupPricePairs(_ input: [RecognizedLine]) -> [RecognizedLine] {
+        var output: [RecognizedLine] = []
+        for row in simpleRows(input) {
+            var previous: RecognizedLine?
+            for item in row.sorted(by: { $0.x < $1.x }) {
+                if let left = previous, left.readingKind == nil, item.readingKind == nil,
+                   isMenuPrice(left.text), isMenuPrice(item.text), isAmount(left.text), isAmount(item.text),
+                   (-0.01...0.06).contains(item.x - left.x - left.width),
+                   !input.contains(where: { title in
+                       let gap = title.y - item.y - item.height
+                       return gap >= 0 && gap < 1.4 * title.height && abs(title.x - item.x) < 0.04 && menuLabel(title.text)
+                   }) {
+                    var pair = left
+                    pair.text += " " + item.text
+                    let box = left.box.union(item.box)
+                    pair.width = box.width; pair.y = box.y; pair.height = box.height
+                    pair.confidence = min(left.confidence, item.confidence)
+                    output.append(pair)
+                    previous = nil
+                } else {
+                    if let previous { output.append(previous) }
+                    previous = item
+                }
+            }
+            if let previous { output.append(previous) }
+        }
+        return output
+    }
+
     private static func groupAdjacentPrices(_ input: [RecognizedLine]) -> [RecognizedLine] {
         func hasMenuCaption(_ label: RecognizedLine) -> Bool {
             guard label.text.count <= 24, JapaneseText.kanaCount(label.text) >= 2,
@@ -504,13 +565,12 @@ enum OCRLayout {
             }
         }
         var consumed = Set<Int>(), grouped: [RecognizedLine] = []
-        for (index, amount) in input.enumerated() where amount.readingKind == nil && isAmount(amount.text)
-            && amount.text.range(of: #"[¥￥$€£]|円|yen|JPY|USD"#, options: [.regularExpression, .caseInsensitive]) != nil {
+        for (index, amount) in input.enumerated() where amount.readingKind == nil && isMenuPrice(amount.text) {
             guard !consumed.contains(index) else { continue }
             let candidates = input.enumerated().filter { i, label in
                 guard i != index, !consumed.contains(i), label.readingKind == nil,
                       label.text.count <= 45, (!endsSentence(label.text) || hasMenuCaption(label)), !ReadingBlock.isListRow(label.text),
-                      label.text.rangeOfCharacter(from: .decimalDigits) == nil,
+                      menuLabel(label.text), !isMenuPrice(label.text),
                       amount.x > label.x + label.width + 0.015,
                       amount.x - label.x - label.width < 0.28,
                       abs(label.y + label.height / 2 - amount.y - amount.height / 2) < max(label.height, amount.height) * 1.25 else { return false }
@@ -519,13 +579,19 @@ enum OCRLayout {
                 return !input.contains { cell in
                     cell != label && cell != amount && cell.x > label.x + label.width && cell.x < amount.x
                         && abs(cell.y - amount.y) < max(cell.height, amount.height)
-                        && cell.text.rangeOfCharacter(from: .decimalDigits) != nil
+                        && cell.text.rangeOfCharacter(from: .alphanumerics) != nil
                 }
             }.sorted {
                 abs($0.element.y + $0.element.height / 2 - amount.y - amount.height / 2)
                     < abs($1.element.y + $1.element.height / 2 - amount.y - amount.height / 2)
             }
             guard let label = candidates.first else { continue }
+            // A price directly under another title takes precedence over a neighbour to its left.
+            if input.contains(where: { title in
+                let gap = title.y - amount.y - amount.height
+                return title != label.element && title.readingKind == nil && gap >= -0.002 && gap < 1.4 * title.height
+                    && abs(title.x - amount.x) < 0.035 && menuLabel(title.text)
+            }) { continue }
             var block = label.element
             block.cellBoxes = [label.element.box, amount.box]
             block.text += "：" + amount.text; block.readingKind = .field
@@ -540,11 +606,11 @@ enum OCRLayout {
 
     private static func groupStackedPrices(_ input: [RecognizedLine]) -> [RecognizedLine] {
         var consumed = Set<Int>(), grouped: [RecognizedLine] = []
-        for (index, amount) in input.enumerated() where amount.readingKind == nil && isAmount(amount.text)
-            && amount.text.range(of: #"[¥￥$€£]|円|yen|JPY|USD"#, options: [.regularExpression, .caseInsensitive]) != nil {
+        for (index, amount) in input.enumerated() where amount.readingKind == nil && isMenuPrice(amount.text) {
             // Side-by-side table cells must be handled by the table detector.
             let bodyOnSameRow = input.contains { other in
-                other != amount && !isAmount(other.text) && other.text.rangeOfCharacter(from: .alphanumerics) != nil
+                other != amount && !isMenuPrice(other.text) && !isAmount(other.text) && other.text.rangeOfCharacter(from: .alphanumerics) != nil
+                    && other.x < amount.x + amount.width && other.x + other.width > amount.x
                     && abs((other.y + other.height / 2) - (amount.y + amount.height / 2)) < min(other.height, amount.height) * 0.5
             }
             if bodyOnSameRow { continue }
@@ -553,19 +619,42 @@ enum OCRLayout {
                 let overlap = min(label.x + label.width, amount.x + amount.width) - max(label.x, amount.x)
                 return i != index && !consumed.contains(i) && label.readingKind == nil
                     && label.text.count <= 40 && !endsSentence(label.text) && !ReadingBlock.isListRow(label.text)
-                    && label.text.rangeOfCharacter(from: .decimalDigits) == nil
+                    && menuLabel(label.text) && !isMenuPrice(label.text)
                     && gap >= -min(label.height, amount.height) * 0.2 && gap < max(label.height, amount.height) * 1.4
                     && overlap > min(label.width, amount.width) * 0.5
             }.sorted { $0.element.y < $1.element.y }
             guard let label = labels.first else { continue }
+            if labels.dropFirst().contains(where: { abs($0.element.y - label.element.y) < amount.height * 0.5 }) { continue }
             var block = label.element
-            block.cellBoxes = [label.element.box, amount.box]
+            var topLine = label.element
+            consumed.insert(label.offset)
+            // Walk up the same narrow column. Require a tightly wrapped, full
+            // preceding line of similar type size, with no gutter or new item.
+            while block.text.count < 64 {
+                let matches = input.enumerated().filter { i, prior in
+                    let gap = prior.y - topLine.y - topLine.height
+                    return !consumed.contains(i) && prior.readingKind == nil
+                        && abs(prior.x - topLine.x) < 0.032 && prior.width >= topLine.width * 0.9
+                        && prior.width >= 0.18 && prior.text.count >= 7
+                        && (0.75...1.35).contains(prior.height / max(0.001, topLine.height))
+                        && gap >= -0.12 * prior.height && gap <= 0.52 * prior.height
+                        && !endsSentence(prior.text) && !ReadingBlock.isListRow(prior.text)
+                        && menuLabel(prior.text) && !isMenuPrice(prior.text)
+                }
+                guard matches.count == 1, let (i, prior) = matches.first else { break }
+                block.text = prior.text + (needsSpace(between: prior.text, and: block.text) ? " " : "") + block.text
+                let bounds = prior.box.union(block.box)
+                block.x = bounds.x; block.y = bounds.y; block.width = bounds.width; block.height = bounds.height
+                block.confidence = min(prior.confidence, block.confidence)
+                consumed.insert(i)
+                topLine = prior
+            }
+            block.cellBoxes = [block.box, amount.box]
             block.text += "：" + amount.text; block.readingKind = .field
-            let top = max(block.y + block.height, amount.y + amount.height)
-            block.y = min(block.y, amount.y); block.height = top - block.y
-            block.width = max(block.x + block.width, amount.x + amount.width) - min(block.x, amount.x)
-            block.x = min(block.x, amount.x)
-            grouped.append(block); consumed.insert(index); consumed.insert(label.offset)
+            let bounds = block.box.union(amount.box)
+            block.x = bounds.x; block.y = bounds.y; block.width = bounds.width; block.height = bounds.height
+            block.confidence = min(block.confidence, amount.confidence)
+            grouped.append(block); consumed.insert(index)
         }
         return input.enumerated().filter { !consumed.contains($0.offset) }.map(\.element) + grouped
     }

@@ -19,6 +19,7 @@ struct ReadingBlock: Codable, Equatable, Identifiable, Sendable {
     /// saved before 1.3.3 have neither.
     var sourceLineHeight: Double? = nil
     var sourceLineCount: Int? = nil
+    var checkAmount: Bool? = nil
     var untranslated: Bool? = nil
     /// Zero-based positions in the original OCR row. Plain text uses the part ID.
     var untranslatedCells: [Int]? = nil
@@ -29,6 +30,11 @@ struct ReadingBlock: Codable, Equatable, Identifiable, Sendable {
         sourceBox = source.sourceBox; sourceVertical = source.sourceVertical
         sourceCellBoxes = source.sourceCellBoxes
         sourceLineHeight = source.sourceLineHeight; sourceLineCount = source.sourceLineCount
+    }
+
+    static func numericCell(_ value: String) -> Bool {
+        guard let first = value.trimmingCharacters(in: .whitespaces).first else { return false }
+        return first.isNumber || "¥￥$€£−-+".contains(first)
     }
 
     var tableCells: [String]? {
@@ -86,6 +92,12 @@ struct ReadingBlock: Codable, Equatable, Identifiable, Sendable {
 
     var fieldParts: (label: String, value: String)? {
         guard kind == .field else { return nil }
+        if sourceCellBoxes?.count == 2, let split = text.firstIndex(of: "：") {
+            let value = String(text[text.index(after: split)...])
+            if OCRLayout.isMenuPrice(value) {
+                return (String(text[..<split]), value)
+            }
+        }
         let labels = OCRFieldReview.labels.union(["日付", "入場時間", "予約番号", "date", "entry time", "reference",
             "金额", "含税价", "税前价", "优惠价", "原价", "运费", "库存", "人数", "日期", "入场时间", "预订编号",
             "订单编号", "最低字数", "总付款", "已付总额", "总金额"])

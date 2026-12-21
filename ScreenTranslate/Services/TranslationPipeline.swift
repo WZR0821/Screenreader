@@ -76,7 +76,7 @@ struct TranslationPipeline {
         // A plain fallback can be read, but it cannot supply the requested overlay.
         let needsPositions = settings.imageOverlay && readingBlocks?.contains { $0.sourceBox?.isValid == true } == true
         let cached = needsPositions && candidate?.blocks == nil ? nil : candidate
-        let output: TranslationOutput
+        var output: TranslationOutput
         if let cached { output = cached }
         else { output = try await client.translate(clean, settings: settings, apiKey: key,
             timeout: settings.mode == .professional ? 90 : 25, fromImageText: fromImageText,
@@ -84,11 +84,12 @@ struct TranslationPipeline {
             onPartial: onPartial)
         }
         try Task.checkCancellation()
+        if cached == nil { output.engine = settings.engineLabel }
         if cached == nil && settings.cacheTranslations { await cache.insert(output, for: identity, generation: generation) }
         var result = TranslationResult(original: clean, translated: output.text,
             sourceLanguages: settings.source == .automatic ? (source ?? LanguageDetector.describe(clean)) : settings.source.title,
             target: settings.target.title,
-            engine: settings.engineLabel,
+            engine: output.engine,
             elapsed: Date().timeIntervalSince(started),
             warning: [initialWarning, output.warning].compactMap { $0 }.joinedIfNotEmpty())
         result.requestSeconds = cached == nil ? result.elapsed : 0
@@ -314,6 +315,7 @@ struct TranslationPipeline {
             onPartial: onPartial)
         result.imageMode = .text
         result.uncertainOCR = uncertain
+        result.markAmounts(recognized.suspectAmounts)
         if settings.imageOverlay, result.blocks == nil, recognized.blocks.contains(where: { $0.sourceBox?.isValid == true }) {
             result.warning = [result.warning, "本次回复无法逐行对应原图，已显示文字译文。"].compactMap { $0 }.joined(separator: "\n")
         }

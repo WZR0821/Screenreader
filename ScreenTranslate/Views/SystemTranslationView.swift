@@ -16,6 +16,7 @@ struct SystemTranslationRequest: Identifiable {
     var route: TranslationDiagnostic.Route = .reader
     var previous: [ReadingBlock]? = nil
     var preparePack = false
+    var suspectAmounts: [OCRTextBox] = []
     var language: TargetLanguage? {
         settings.source.targetLanguage ?? LanguageIdentification.quickSource(text, enabled: settings.enabledLanguages, origin: origin)
     }

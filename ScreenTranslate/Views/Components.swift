@@ -429,7 +429,7 @@ private struct TranslationInformationView: View {
                             .accessibilityIdentifier("targetNoteInformation")
                     }
                     LabeledContent("模式", value: result.displayMode)
-                    LabeledContent(hasReviews ? "初次翻译引擎" : "引擎", value: result.engine)
+                    LabeledContent(hasReviews ? "初次翻译引擎" : "引擎", value: result.readerEngine)
                     if result.usedCache == true { Label("复用译文", systemImage: "checkmark.circle") }
                 } header: { Text("翻译").sectionTitle() }
                 Section {

@@ -43,3 +43,23 @@ enum OCRCurrencyReview {
         return result == original ? nil : result
     }
 }
+
+extension TranslationResult {
+    static let amountWarning = "金额识别存疑，请对照原图核对。"
+
+    mutating func markAmounts(_ boxes: [OCRTextBox]) {
+        for box in boxes {
+            let matches = (blocks ?? []).indices.filter { index in
+                guard box.isValid, let block = blocks?[index].sourceBox, block.isValid else { return false }
+                let w = min(box.x + box.width, block.x + block.width) - max(box.x, block.x)
+                let h = min(box.y + box.height, block.y + block.height) - max(box.y, block.y)
+                return w > 0 && h > 0 && w * h >= box.width * box.height * 0.75
+            }
+            if matches.count == 1, let index = matches.first {
+                blocks?[index].checkAmount = true
+            } else if warning?.contains(Self.amountWarning) != true {
+                warning = LanguageIdentification.joined(warning, Self.amountWarning)
+            }
+        }
+    }
+}

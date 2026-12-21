@@ -836,7 +836,7 @@ struct TranslationResult: Codable, Equatable, Identifiable {
     var translated: String
     var sourceLanguages: String
     var target: String
-    var engine: String
+    var engine: String?
     var elapsed: TimeInterval
     var warning: String?
     var imageMode: ImageTranslationMode? = nil
@@ -890,6 +890,7 @@ struct TranslationOutput: Equatable, Sendable {
     var text: String
     var warning: String?
     var blocks: [ReadingBlock]? = nil
+    var engine: String? = nil
 }
 
 enum TranslationError: LocalizedError, Equatable {
@@ -1040,5 +1041,52 @@ extension TranslationError {
     /// 读屏全文 window shows a page that says so instead of an error.
     var isLanguageNotice: Bool {
         switch self { case .unsupportedLanguage, .languageNotEnabled: return true; default: return false }
+    }
+}
+
+extension TargetLanguage {
+    var cardAbbreviation: String {
+        switch self {
+        case .simplifiedChinese: return "中"
+        case .traditionalChinese: return "繁"
+        case .english: return "英"
+        case .japanese: return "日"
+        case .korean: return "韩"
+        case .french: return "法"
+        case .german: return "德"
+        case .spanish: return "西"
+        case .russian: return "俄"
+        }
+    }
+
+    var cardTitle: String { self == .simplifiedChinese ? "简体中文" : title }
+}
+
+extension TranslationResult {
+    var readerEngine: String {
+        let name = engine?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let label = name == "系统翻译" ? "本机 · Apple 翻译" : (name.isEmpty ? "未记录" : name)
+        return usedCache == true ? "缓存 · " + label : label
+    }
+
+    static let lowConfidenceNote = "部分文字不清晰，请对照原文核对。"
+    var cardNotices: (inline: String?, more: String?) {
+        let lines = warning?.components(separatedBy: "\n") ?? []
+        let inline = lines.filter { !$0.isEmpty && $0 != Self.lowConfidenceNote }
+        let ordinary = lines.contains(Self.lowConfidenceNote) || (uncertainOCR == true && lines.isEmpty)
+        return (inline.isEmpty ? nil : inline.joined(separator: "\n"), ordinary ? Self.lowConfidenceNote : nil)
+    }
+
+    func readerCopy(original source: Bool) -> String? {
+        if source && (mode == .visual || imageMode == .visual) && visualOCR != true { return nil }
+        var text = source ? original : translated
+        // Raw OCR may have flattened table columns. Use the lossless rows for both sides.
+        if let blocks, blocks.contains(where: { $0.tableCells != nil }),
+           !source || blocks.allSatisfy({ $0.original != nil }) {
+            text = blocks.map { source ? ($0.original ?? "") : $0.text }.joined(separator: "\n\n")
+        }
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        if !source, incomplete, !text.contains("〔未译〕") { return "〔未译〕" + text }
+        return text
     }
 }

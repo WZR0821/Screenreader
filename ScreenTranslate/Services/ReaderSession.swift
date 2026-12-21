@@ -1,5 +1,6 @@
 import Foundation
 import Combine
+import UIKit
 
 /// The shortcut passes a random token, never the screenshot, key or text, in a link.
 /// Only the most recent run can be opened. No reader session is written to disk.
@@ -22,7 +23,19 @@ final class ReaderSession: ObservableObject, Identifiable {
     @Published private(set) var closed = false
     private let store: SettingsStore
 
-    enum Page { case result, source, target }
+    enum Page { case result, source, target, more }
+    struct CopyFeedback {
+        let command: String
+        let succeeded: Bool
+        let notice: String?
+    }
+    @Published private(set) var copyFeedback: CopyFeedback?
+    var writePasteboard: (String) -> Bool = { text in
+        let board = UIPasteboard.general
+        let before = board.changeCount
+        board.string = text
+        return board.changeCount != before && board.string == text
+    }
     @Published var page: Page = .result
     @Published var pair: ReaderLanguagePair
     @Published var message: String?
@@ -55,6 +68,7 @@ final class ReaderSession: ObservableObject, Identifiable {
     static func releaseImages() {
         quickImage = nil
         latest?.image = nil
+        latest?.presentation = .reading
     }
     var busy: Bool { requestID != nil }
     var reader: ReaderPreferences {
@@ -196,9 +210,17 @@ final class ReaderSession: ObservableObject, Identifiable {
 
     func commit(_ expected: TranslationResult, _ next: TranslationResult) throws {
         guard Self.find(id.uuidString) === self, result == expected else { throw TranslationError.reviewConflict }
+        if !expected.incomplete && next.incomplete {
+            throw ReaderRetranslation.Notice(message: "本次重译未完成，已保留上次完整译文。请重试或取消修改。")
+        }
         do { result = try store.commitRevision(next, replacing: expected) }
         catch TranslationError.reviewConflict {
-            if let saved = store.history.first(where: { $0.id == expected.id }) { result = saved; pair = .init(saved, settings: store.settings) }
+            if let saved = store.history.first(where: { $0.id == expected.id }) {
+                result = saved
+                pair = .init(saved, settings: store.settings)
+                initialTiming = nil
+                if !supportsImage { presentation = .reading }
+            }
             throw TranslationError.reviewConflict
         }
         pair = .init(result, settings: store.settings)
@@ -218,24 +240,42 @@ final class ReaderSession: ObservableObject, Identifiable {
                 execute: (@MainActor (SystemTranslationRequest) async throws -> SystemTranslationOutput)? = nil,
                 refresh: (@MainActor () -> Void)? = nil) async {
         guard Self.find(id.uuidString) === self else { return }
-        if ["flip", "ruby", "picture", "compare-picture", "read"].contains(command) {
-            guard page == .result, !busy, !changed else { return }
-            switch command {
-            case "flip": originalVisible.toggle(); return
-            case "ruby" where JapaneseFurigana.isJapanese(target: result.target): furiganaVisible.toggle(); return
-            case "picture" where supportsImage: presentation = .translatedImage; return
-            case "compare-picture" where supportsImage: presentation = .sourceImage; return
-            case "read": presentation = .reading; return
-            default: return
-            }
+        guard !busy || command == "stop" else { return }
+        copyFeedback = nil
+        if command == "source" || command == "target" || command == "more" {
+            guard command != "more" || !changed else { return }
+            let next: Page = command == "source" ? .source : command == "target" ? .target : .more
+            page = page == next ? .result : next
+            return
         }
-        if busy && command != "stop" { return }
+        if command == "copy-original" || command == "copy-translated" {
+            let source = command == "copy-original"
+            guard page == .more, !changed, let text = result.readerCopy(original: source) else { return }
+            let success = writePasteboard(text)
+            let notice = success ? (!source && result.incomplete ? "含〔未译〕内容。" : nil)
+                : "复制失败，请点「查看详情」后在分享菜单中复制。"
+            copyFeedback = .init(command: command, succeeded: success, notice: notice)
+            return
+        }
+        if ["flip", "ruby", "picture", "compare-picture", "read"].contains(command) {
+            guard (page == .result || page == .more), !changed else { return }
+            switch command {
+            case "flip" where CardReadingLayout(result).canCompare:
+                originalVisible.toggle()
+                page = .result
+                presentation = .reading
+            case "ruby" where JapaneseFurigana.isJapanese(target: result.target): furiganaVisible.toggle()
+            case "picture" where supportsImage: presentation = .translatedImage
+            case "compare-picture" where supportsImage: presentation = .sourceImage
+            case "read": presentation = .reading
+            default: break
+            }
+            return
+        }
         message = nil
         cancel()
         page = .result
         switch command {
-        case "source": page = .source
-        case "target": page = .target
         case "back", "stop": break
         case "reset": pair = .init(result, settings: store.settings)
         case "auto": pair.source = .automatic
@@ -263,7 +303,7 @@ final class ReaderSession: ObservableObject, Identifiable {
                 refresh()
                 completion = Task { @MainActor in
                     await self.receive(task, expected: expected, nonce: nonce)
-                    refresh()
+                    if Self.latest === self && !self.closed { refresh() }
                 }
             } else {
                 await receive(task, expected: expected, nonce: nonce)

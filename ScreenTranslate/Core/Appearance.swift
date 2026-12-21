@@ -159,6 +159,15 @@ struct ReaderPreferences: Codable, Equatable {
     /// the translation alone.
     var showOriginal = false
     var showJapaneseFurigana = false
+    var cardCompactScale: Bool?
+    var cardScale: Double { cardCompactScale == false ? 1 : 0.95 }
+
+    // Each fallback starts from the chosen base, never the previous scaled size.
+    func cardPoints(dynamic: Double, cap: Double? = nil) -> (translation: Double, original: Double) {
+        let base = min(fontSize, cap ?? fontSize)
+        let points = max(12, base * cardScale * dynamic)
+        return (points, max(11, points * 0.82))
+    }
     var font: ReaderFont = .system
     var emphasized = false
     var customFontSize: Double?
@@ -202,6 +211,7 @@ struct ReaderPreferences: Codable, Equatable {
         // to see the source; now there is a button, so pages open with the
         // translation alone and an older choice does not carry over.
         case showOriginal = "showOriginalByDefault"
+        case cardCompactScale
         case textSize, spacing, font, emphasized, customFontSize, customLineSpacing, customParagraphSpacing, showJapaneseFurigana
     }
 
@@ -210,6 +220,7 @@ struct ReaderPreferences: Codable, Equatable {
         textSize = (try values.decodeIfPresent(String.self, forKey: .textSize)).flatMap(ReaderTextSize.init(rawValue:)) ?? .regular
         spacing = (try values.decodeIfPresent(String.self, forKey: .spacing)).flatMap(ReaderSpacing.init(rawValue:)) ?? .standard
         showOriginal = try values.decodeIfPresent(Bool.self, forKey: .showOriginal) ?? false
+        cardCompactScale = try values.decodeIfPresent(Bool.self, forKey: .cardCompactScale)
         showJapaneseFurigana = try values.decodeIfPresent(Bool.self, forKey: .showJapaneseFurigana) ?? false
         font = (try values.decodeIfPresent(String.self, forKey: .font)).flatMap(ReaderFont.init(rawValue:)) ?? .system
         emphasized = try values.decodeIfPresent(Bool.self, forKey: .emphasized) ?? false

@@ -41,6 +41,12 @@ struct FullReaderView: View {
         .onChange(of: session.pending?.id, initial: true) { _, id in if id != nil { adjusting = true } }
         .onChange(of: session.result, initial: true) { _, result in adjusting = result.incomplete }
         .task(id: session.result) { await makePage() }
+        .onChange(of: session.image == nil) { _, released in
+            if released && page?.image != nil {
+                page = nil
+                Task { await makePage() }
+            }
+        }
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
                 Menu {
@@ -50,9 +56,12 @@ struct FullReaderView: View {
                                   systemImage: "doc.richtext")
                         }
                     }
-                    ShareLink(item: session.result.translated) { Label("分享译文", systemImage: "square.and.arrow.up") }
+                    if let original = session.result.readerCopy(original: true) {
+                        Button { UIPasteboard.general.string = original } label: { Label("复制原文", systemImage: "doc.on.doc") }
+                    }
+                    ShareLink(item: session.result.readerCopy(original: false) ?? "") { Label("分享译文", systemImage: "square.and.arrow.up") }
                     Button {
-                        UIPasteboard.general.string = session.result.translated
+                        UIPasteboard.general.string = session.result.readerCopy(original: false)
                     } label: { Label("复制译文", systemImage: "doc.on.doc") }
                 } label: { Image(systemName: "square.and.arrow.up") }
                 .accessibilityLabel("分享与复制").accessibilityIdentifier("readerShare")
@@ -77,6 +86,10 @@ struct FullReaderView: View {
                               readingFirst: reading, compareImage: compare)
         }.value
         guard !Task.isCancelled, !session.closed, session.result == result else { return }
+        if next.image != nil && session.image == nil {
+            await makePage()
+            return
+        }
         page = next
     }
 }
@@ -123,9 +136,60 @@ struct ReaderPage: Transferable {
     }
 }
 
+enum ReaderPosition {
+    // Installed only in WKContentWorld.defaultClient, never embedded in the shared HTML.
+    static let script = """
+    (() => {
+        history.scrollRestoration = 'manual'
+        const nodes = Array.from(document.querySelectorAll('main [data-block-id]'))
+        const send = value => window.webkit.messageHandlers.readingOptions.postMessage(value)
+        function top(node) {
+            const source = node.matches('tr') ? node.previousElementSibling : null
+            return (source?.matches('tr.src') && source.getClientRects().length ? source : node)
+                .getBoundingClientRect().top
+        }
+        let saved = null
+        function current() {
+            if (window.scrollY < 1) return null
+            const node = nodes.find(item => {
+                const box = item.getBoundingClientRect()
+                return box.height > 0 && box.bottom > 0 && top(item) < innerHeight
+            })
+            return node ? {id:node.dataset.blockId, offset:top(node)} : null
+        }
+        function remember() {
+            if (document.getElementById('presentation-image')?.checked) return
+            saved = current()
+            send({anchor:saved})
+        }
+        function restore(anchor) {
+            if (!anchor) return
+            const node = nodes.find(item => item.dataset.blockId === anchor.id)
+            if (!node || !node.getClientRects().length) return
+            const y = top(node)
+            const offset = Math.max(anchor.offset, y - node.getBoundingClientRect().bottom + 1)
+            window.scrollBy(0, y - offset)
+            remember()
+        }
+        window.readerPosition = { current, restore }
+        window.addEventListener('scroll', remember, {passive:true})
+        document.addEventListener('click', event => {
+            if (event.target.closest('label')) remember()
+        }, true)
+        document.addEventListener('change', event => {
+            const input = event.target
+            if (input.id === 'toggle-lang') return
+            send({id: input.id, checked: input.checked})
+            if (input.id === 'presentation-image' || input.id === 'image-original') return
+            restore(saved)
+        })
+    })()
+    """
+}
+
 /// No web content can execute scripts or navigate off the local document.
 /// The isolated listener reads only the reader's checkboxes and radio buttons.
-private struct ReaderDocumentView: UIViewRepresentable {
+struct ReaderDocumentView: UIViewRepresentable {
     let page: ReaderPage
     let session: ReaderSession
     let working: Bool
@@ -140,15 +204,8 @@ private struct ReaderDocumentView: UIViewRepresentable {
         configuration.defaultWebpagePreferences.allowsContentJavaScript = false
         let controls = configuration.userContentController
         controls.add(context.coordinator, contentWorld: .defaultClient, name: "readingOptions")
-        controls.addUserScript(WKUserScript(source: """
-        document.addEventListener('change', event => {
-            const input = event.target
-            if (input.id === 'toggle-lang') return
-            window.webkit.messageHandlers.readingOptions.postMessage({
-                id: input.id, checked: input.checked
-            })
-        })
-        """, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient))
+        controls.addUserScript(WKUserScript(source: ReaderPosition.script, injectionTime: .atDocumentEnd,
+                                            forMainFrameOnly: true, in: .defaultClient))
         let view = WKWebView(frame: .zero, configuration: configuration)
         view.navigationDelegate = context.coordinator
         view.allowsLinkPreview = false
@@ -162,7 +219,7 @@ private struct ReaderDocumentView: UIViewRepresentable {
         if coordinator.revision != page.revision {
             coordinator.revision = page.revision
             coordinator.showSource = showSource
-            view.loadHTMLString(String(decoding: page.html, as: UTF8.self), baseURL: nil)
+            coordinator.navigation = view.loadHTMLString(String(decoding: page.html, as: UTF8.self), baseURL: nil)
         } else if coordinator.showSource != showSource {
             coordinator.showSource = showSource
             coordinator.evaluate("""
@@ -176,6 +233,8 @@ private struct ReaderDocumentView: UIViewRepresentable {
     @MainActor final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
         let session: ReaderSession
         var revision: UUID?
+        var navigation: WKNavigation?
+        var anchor: [String: Any]?
         var working = false
         var showSource = 0
         @Binding var loaded: Bool
@@ -185,15 +244,40 @@ private struct ReaderDocumentView: UIViewRepresentable {
             _loaded = loaded
         }
 
-        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { loaded = true }
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            guard self.navigation === navigation else { return }
+            guard let anchor else {
+                self.navigation = nil
+                loaded = true
+                return
+            }
+            // Ignore teardown and initial scroll events until the replacement page has laid out.
+            webView.callAsyncJavaScript("""
+                await document.fonts.ready
+                await new Promise(done => setTimeout(done, 0))
+                window.readerPosition.restore(position)
+                return window.readerPosition.current()
+                """, arguments: ["position": anchor], in: nil, in: .defaultClient) { [weak self] result in
+                guard let self, self.navigation === navigation else { return }
+                if case let .success(value) = result, let restored = value as? [String: Any] {
+                    self.anchor = restored
+                }
+                self.navigation = nil
+                self.loaded = true
+            }
+        }
 
         func evaluate(_ script: String, in view: WKWebView) {
             view.evaluateJavaScript(script, in: nil, in: .defaultClient, completionHandler: nil)
         }
 
         func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
-            guard !session.closed, message.frameInfo.isMainFrame, let change = message.body as? [String: Any],
-                  let id = change["id"] as? String, let checked = change["checked"] as? Bool else { return }
+            guard !session.closed, message.frameInfo.isMainFrame, let change = message.body as? [String: Any] else { return }
+            if change.keys.contains("anchor") {
+                if navigation == nil { anchor = change["anchor"] as? [String: Any] }
+                return
+            }
+            guard let id = change["id"] as? String, let checked = change["checked"] as? Bool else { return }
             switch id {
             case "show-original": session.setReadingOptions(original: checked)
             case "show-furigana": session.setReadingOptions(furigana: checked)

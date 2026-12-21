@@ -58,7 +58,7 @@ actor TranslationCache {
         expire(now: now)
         guard !output.text.isEmpty, output.blocks?.contains(where: { $0.untranslated == true }) != true,
               let data = try? JSONEncoder().encode(output.blocks), capacity > 0 else { return }
-        let size = output.text.utf8.count + data.count + (output.warning?.utf8.count ?? 0)
+        let size = output.text.utf8.count + data.count + (output.warning?.utf8.count ?? 0) + (output.engine?.utf8.count ?? 0)
         guard size <= byteLimit else { return }
         sequence += 1
         entries[key] = Entry(output: output, created: now, access: sequence, bytes: size)

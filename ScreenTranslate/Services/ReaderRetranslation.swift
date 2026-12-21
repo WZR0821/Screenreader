@@ -146,7 +146,8 @@ struct ReaderRetranslation {
                 warning: warning, recognitionSeconds: elapsed, cacheGeneration: await cache.generationToken(), readingBlocks: reading,
                 previous: previous.hasMissingRows && previous.sourceChoice == pair.source &&
                     previous.resolvedTarget == pair.target && previous.original == text ? previous.blocks : nil,
-                preparePack: previous.needsLanguagePack && previous.sourceChoice == pair.source && previous.resolvedTarget == pair.target)
+                preparePack: previous.needsLanguagePack && previous.sourceChoice == pair.source && previous.resolvedTarget == pair.target,
+                suspectAmounts: recognized?.suspectAmounts ?? [])
             #if DEBUG
             if DebugFixtures.enabled {
                 let translated = reading?.map { block -> ReadingBlock in
@@ -171,6 +172,7 @@ struct ReaderRetranslation {
         value.elapsed = Date().timeIntervalSince(start)
         value.recognitionSeconds = elapsed
         value.uncertainOCR = recognized?.lowConfidence
+        value.markAmounts(recognized?.suspectAmounts ?? [])
         if settings.imageOverlay, value.blocks == nil {
             value.warning = LanguageIdentification.joined(value.warning, "本次译文无法逐行对应原图，请在阅读页查看。")
         }
@@ -184,6 +186,7 @@ struct ReaderRetranslation {
         value.mode = .quick
         value.blocks = output.blocks
         value.localRecovery = output.recovery
+        value.markAmounts(request.suspectAmounts)
         value.recognitionSeconds = request.recognitionSeconds
         value.preparationSeconds = output.preparationSeconds
         value.requestSeconds = output.translationSeconds
@@ -203,6 +206,10 @@ struct ReaderRetranslation {
         if result.original == previous.original {
             if pair.source == .automatic { result.sourceLanguages = previous.sourceLanguages }
             result.rawOCR = previous.rawOCR
+            if previous.warning?.contains(TranslationResult.amountWarning) == true {
+                result.warning = LanguageIdentification.joined(result.warning, TranslationResult.amountWarning)
+            }
+            result.markAmounts((previous.blocks ?? []).filter { $0.checkAmount == true }.compactMap(\.sourceBox))
             result.uncertainOCR = result.uncertainOCR ?? previous.uncertainOCR
         }
         return result
@@ -223,7 +230,7 @@ extension SystemTranslationRequest {
     func cacheCardRevision(_ result: TranslationResult, in cache: TranslationCache = .shared) async {
         guard settings.cacheTranslations, !result.incomplete,
               let key = try? cardCacheKey(fromImage: result.imageMode != nil) else { return }
-        await cache.insert(.init(text: result.translated, warning: nil, blocks: result.blocks),
+        await cache.insert(.init(text: result.translated, warning: nil, blocks: result.blocks, engine: result.engine),
                            for: key, generation: cacheGeneration)
     }
 }

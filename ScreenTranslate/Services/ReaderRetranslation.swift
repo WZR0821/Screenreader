@@ -99,7 +99,7 @@ struct ReaderRetranslation {
     }
 
     @MainActor
-    func run(store: SettingsStore, pipeline: TranslationPipeline = TranslationPipeline()) async throws -> Outcome {
+    func run(store: SettingsStore, pipeline: TranslationPipeline = TranslationPipeline(), cache: TranslationCache = .shared) async throws -> Outcome {
         let start = Date()
         let settings = try snapshot(store.settings)
         if pair.source == .automatic && previous.sourceChoice?.targetLanguage != nil,
@@ -143,7 +143,7 @@ struct ReaderRetranslation {
         let elapsed = recognized.map { $0.recognitionSeconds + $0.refinementSeconds } ?? previous.recognitionSeconds
         guard let key else {
             let request = SystemTranslationRequest(id: UUID(), text: text, settings: settings, started: start,
-                warning: warning, recognitionSeconds: elapsed, readingBlocks: reading,
+                warning: warning, recognitionSeconds: elapsed, cacheGeneration: await cache.generationToken(), readingBlocks: reading,
                 previous: previous.hasMissingRows && previous.sourceChoice == pair.source &&
                     previous.resolvedTarget == pair.target && previous.original == text ? previous.blocks : nil,
                 preparePack: previous.needsLanguagePack && previous.sourceChoice == pair.source && previous.resolvedTarget == pair.target)
@@ -206,5 +206,24 @@ struct ReaderRetranslation {
             result.uncertainOCR = result.uncertainOCR ?? previous.uncertainOCR
         }
         return result
+    }
+}
+
+extension SystemTranslationRequest {
+    func cardCacheKey(fromImage: Bool) throws -> String {
+        var identity = settings
+        if !LocalWork(text, blocks: readingBlocks).requests.isEmpty {
+            identity.source = SourceLanguage(target: try LocalLanguage.resolve(text, settings: settings, origin: origin))
+        }
+        return try TranslationCache.key(text: text, settings: identity, apiKey: "", readingBlocks: readingBlocks,
+                                        fromImageText: fromImage, engine: "AppleTranslation")
+    }
+
+    // Only cache the accepted revision, using the generation captured before translation.
+    func cacheCardRevision(_ result: TranslationResult, in cache: TranslationCache = .shared) async {
+        guard settings.cacheTranslations, !result.incomplete,
+              let key = try? cardCacheKey(fromImage: result.imageMode != nil) else { return }
+        await cache.insert(.init(text: result.translated, warning: nil, blocks: result.blocks),
+                           for: key, generation: cacheGeneration)
     }
 }

@@ -83,7 +83,11 @@ struct ReaderLanguageBar: View {
                 guard id == system?.id, let active else { return }
                 do {
                     let work = ReaderRetranslation(previous: result, pair: selection, image: image, direction: direction)
-                    try finish(work.completed(request, output: try outcome.get()), id: active)
+                    let value = work.completed(request, output: try outcome.get())
+                    try finish(value, id: active)
+                    if session?.resultCard == true, store.settings.cacheTranslations {
+                        Task { await request.cacheCardRevision(value) }
+                    }
                 } catch { fail(error, id: active) }
             }, cancel: { reset() }).imageHandoffPresentation()
         }

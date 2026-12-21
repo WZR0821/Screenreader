@@ -253,3 +253,70 @@ extension StepOneIntegrationTests {
         }
     }
 }
+
+extension StepOneIntegrationTests {
+    func testFirstCompleteCardRecoveryRecordsAndCachesOnlyOnce() async throws {
+        guard #available(iOS 26, *) else { throw XCTSkip() }
+        try await isolated { store in
+            try store.change {
+                $0.source = .english
+                $0.target = .simplifiedChinese
+                $0.saveRecentResult = true
+                $0.cacheTranslations = true
+            }
+            for pack in [false, true] {
+                let cache = TranslationCache()
+                let first = try await CardTranslation.quick("Tea\nCake", store: store, cache: cache) { _ in
+                    if pack { throw LocalIssue.pack(.english, .simplifiedChinese) }
+                    return .init(text: "茶\n〔未译〕Cake", preparationSeconds: 0, translationSeconds: 1,
+                                 blocks: [.init(id: 0, text: "茶", original: "Tea"),
+                                          .init(id: 1, text: "〔未译〕Cake", original: "Cake", untranslated: true)])
+                }
+                XCTAssertTrue(first.incomplete)
+                XCTAssertFalse(store.history.contains { $0.id == first.id })
+                let session = ReaderSession.begin(first, image: nil, store: store, resultCard: true)
+                defer { session.close() }
+                let output = SystemTranslationOutput(text: "茶\n蛋糕", preparationSeconds: 0, translationSeconds: 1)
+                if pack {
+                    let work = ReaderRetranslation(previous: first, pair: session.pair, image: nil)
+                    guard case .system(let input) = try await work.run(store: store, cache: cache) else { return XCTFail() }
+                    XCTAssertTrue(input.preparePack)
+                    try session.commit(first, work.completed(input, output: output))
+                    await input.cacheCardRevision(session.result, in: cache)
+                } else {
+                    await session.select("retry", cache: cache, execute: { input in
+                        XCTAssertEqual(input.previous, first.blocks)
+                        return output
+                    })
+                }
+                XCTAssertEqual(store.history.first, session.result)
+                XCTAssertEqual(session.result.translated, output.text)
+                try store.deleteResult(first.id)
+                try session.commit(session.result, session.result)
+                _ = try store.commitRevision(session.result, replacing: first)
+                XCTAssertFalse(store.history.contains { $0.id == first.id })
+                let hit = try await CardTranslation.quick(first.original, store: store, cache: cache) { _ in
+                    XCTFail("Retry must populate the same cache key")
+                    throw CancellationError()
+                }
+                XCTAssertEqual(hit.usedCache, true)
+                XCTAssertEqual(hit.translated, output.text)
+            }
+        }
+    }
+
+    func testAIWithoutKeyFallsBackWithOneSuccessfulDiagnostic() async throws {
+        guard #available(iOS 26, *) else { throw XCTSkip() }
+        try await isolated { store in
+            try store.change { $0.lastModule = .ai; $0.source = .english; $0.target = .simplifiedChinese }
+            let decision = CardTranslation.decision(store, textOnly: false)
+            XCTAssertEqual(decision.module, .quick)
+            XCTAssertNotNil(decision.note)
+            _ = try await CardTranslation.quick("Tea", store: store, note: decision.note, cache: TranslationCache()) { _ in
+                .init(text: "茶", preparationSeconds: 0, translationSeconds: 1)
+            }
+            XCTAssertEqual(SpeedLog.diagnostics().count, 1)
+            XCTAssertNil(SpeedLog.diagnostics().first?.category)
+        }
+    }
+}

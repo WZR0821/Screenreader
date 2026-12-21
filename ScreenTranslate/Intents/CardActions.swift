@@ -174,13 +174,7 @@ enum CardTranslation {
         var loggedBySystem = false
         do {
             if let probeError { throw probeError }
-            let work = LocalWork(clean, blocks: request.readingBlocks)
-            var identity = settings
-            if !work.requests.isEmpty {
-                identity.source = SourceLanguage(target: try LocalLanguage.resolve(clean, settings: settings, origin: .external))
-            }
-            let key = try TranslationCache.key(text: clean, settings: identity, apiKey: "",
-                readingBlocks: request.readingBlocks, fromImageText: screenshotStart != nil, engine: "AppleTranslation")
+            let key = try request.cardCacheKey(fromImage: screenshotStart != nil)
             let generation = await cache.generationToken()
             if settings.cacheTranslations, let cached = await cache.value(for: key) {
                 value.usedCache = true
@@ -232,9 +226,6 @@ enum CardTranslation {
         try Task.checkCancellation()
         value.elapsed = Date().timeIntervalSince(screenshotStart ?? start)
         if !loggedBySystem { trace(value, route: route) }
-        if note != nil && store.settings.openingModule(hasAIKey: false) == .ai {
-            failure(TranslationError.missingKey, route: route, module: .quick, start: start)
-        }
         SpeedLog.add(speed(value, route: route))
         if !value.incomplete, store.settings.saveRecentResult {
             do { try store.record(value) }

@@ -18,6 +18,8 @@ final class SettingsStore: ObservableObject {
     let keychain: KeychainStore
     private let defaults: UserDefaults
     private let directory: URL
+    // A stale, incomplete snapshot can outlive a later save and deletion.
+    private var deletedResults = Set<UUID>()
     private var unsaved: (visible: TranslationResult, persisted: TranslationResult)?
     @Published private(set) var keychainUnavailable = false
     private let settingsKey = "screenTranslate.settings.v1"
@@ -170,6 +172,7 @@ final class SettingsStore: ObservableObject {
 
     /// Apply the same version and persistence rules in every reader.
     func commitRevision(_ replacement: TranslationResult, replacing expected: TranslationResult) throws -> TranslationResult {
+        guard replacement.id == expected.id else { throw TranslationError.reviewConflict }
         var result = replacement
         let previous = unsaved?.visible == expected ? unsaved?.persisted ?? expected : expected
         if result.incomplete {
@@ -178,7 +181,16 @@ final class SettingsStore: ObservableObject {
             return result
         }
         do {
-            try replaceRecordedResult(previous, with: result)
+            if previous.incomplete {
+                if settings.saveRecentResult && !deletedResults.contains(previous.id) {
+                    guard try !loadHistory().contains(where: { $0.id == previous.id }) else {
+                        throw TranslationError.reviewConflict
+                    }
+                    try record(result)
+                }
+            } else {
+                try replaceRecordedResult(previous, with: result)
+            }
             if unsaved?.visible.id == expected.id { unsaved = nil }
         }
         catch TranslationError.reviewConflict {
@@ -195,6 +207,7 @@ final class SettingsStore: ObservableObject {
     func deleteResult(_ id: UUID) throws {
         let updated = try loadHistory().filter { $0.id != id }
         try writeHistory(updated)
+        deletedResults.insert(id)
         history = updated
     }
 
@@ -225,6 +238,7 @@ final class SettingsStore: ObservableObject {
             for url in [recentURL, historyURL] where FileManager.default.fileExists(atPath: url.path) {
                 try FileManager.default.removeItem(at: url)
             }
+            deletedResults.formUnion(history.map(\.id))
             history = []; unsaved = nil
         } catch { throw TranslationError.persistence }
     }

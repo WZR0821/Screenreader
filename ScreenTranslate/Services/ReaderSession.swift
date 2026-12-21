@@ -26,7 +26,12 @@ final class ReaderSession: ObservableObject, Identifiable {
     @Published var page: Page = .result
     @Published var pair: ReaderLanguagePair
     @Published var message: String?
-    private var request: Task<ReaderRetranslation.Outcome, Error>?
+    private struct Revision {
+        let result: TranslationResult
+        var local: SystemTranslationRequest?
+        var cache: TranslationCache = .shared
+    }
+    private var request: Task<Revision, Error>?
     private var completion: Task<Void, Never>?
     @Published private var requestID: UUID?
     struct Selection: Identifiable {
@@ -209,7 +214,9 @@ final class ReaderSession: ObservableObject, Identifiable {
 
     /// Commands from buttons in an interactive snippet. Opening a menu cannot
     /// trigger OCR or a translation. Only an explicit stop or new selection invalidates late replies.
-    func select(_ command: String, refresh: (@MainActor () -> Void)? = nil) async {
+    func select(_ command: String, cache: TranslationCache = .shared,
+                execute: (@MainActor (SystemTranslationRequest) async throws -> SystemTranslationOutput)? = nil,
+                refresh: (@MainActor () -> Void)? = nil) async {
         guard Self.find(id.uuidString) === self else { return }
         if ["flip", "ruby", "picture", "compare-picture", "read"].contains(command) {
             guard page == .result, !busy, !changed else { return }
@@ -238,16 +245,18 @@ final class ReaderSession: ObservableObject, Identifiable {
             let work = ReaderRetranslation(previous: expected, pair: pair, image: image)
             let nonce = UUID()
             requestID = nonce
-            let task = Task { () throws -> ReaderRetranslation.Outcome in
-                let outcome = try await work.run(store: store)
-                if case .system(let input) = outcome {
+            let task = Task { () throws -> Revision in
+                switch try await work.run(store: store, cache: cache) {
+                case .translated(let value): return Revision(result: value)
+                case .system(let input):
                     if #available(iOS 26, *) {
-                        let output = try await CardTranslation.translate(input)
-                        return .translated(work.completed(input, output: output))
+                        let output: SystemTranslationOutput
+                        if let execute { output = try await execute(input) }
+                        else { output = try await CardTranslation.translate(input) }
+                        return Revision(result: work.completed(input, output: output), local: input, cache: cache)
                     }
                     throw ReaderRetranslation.Notice(message: "当前系统请在读屏内使用系统翻译。")
                 }
-                return outcome
             }
             request = task
             if let refresh {
@@ -268,13 +277,14 @@ final class ReaderSession: ObservableObject, Identifiable {
         }
     }
 
-    private func receive(_ task: Task<ReaderRetranslation.Outcome, Error>, expected: TranslationResult, nonce: UUID) async {
+    private func receive(_ task: Task<Revision, Error>, expected: TranslationResult, nonce: UUID) async {
         defer { if requestID == nonce { cancel() } }
         do {
             let answer = try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
             try Task.checkCancellation()
-            guard requestID == nonce, case .translated(let next) = answer else { return }
-            try commit(expected, next)
+            guard requestID == nonce else { return }
+            try commit(expected, answer.result)
+            if store.settings.cacheTranslations { await answer.local?.cacheCardRevision(answer.result, in: answer.cache) }
         } catch {
             if requestID == nonce && !(error is CancellationError) { message = error.localizedDescription }
         }

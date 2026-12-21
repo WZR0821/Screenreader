@@ -34,7 +34,8 @@ final class ReaderSession: ObservableObject, Identifiable {
         let board = UIPasteboard.general
         let before = board.changeCount
         board.string = text
-        return board.changeCount != before && board.string == text
+        // A background intent must never read back the general clipboard.
+        return board.changeCount != before
     }
     @Published var page: Page = .result
     @Published var pair: ReaderLanguagePair

@@ -149,7 +149,7 @@ final class SettingsStore: ObservableObject {
         guard !result.incomplete, settings.saveRecentResult else { return }
         var updated = try loadHistory()
         updated.removeAll { $0.id == result.id }
-        updated.insert(result, at: 0)
+        updated.insert(result.historyValue, at: 0)
         updated = Array(updated.prefix(settings.historyLimit))
         try writeHistory(updated)
         history = updated
@@ -163,8 +163,8 @@ final class SettingsStore: ObservableObject {
         guard settings.saveRecentResult else { return false }
         var updated = try loadHistory()
         guard let index = updated.firstIndex(where: { $0.id == expected.id }) else { return false }
-        guard updated[index] == expected else { throw TranslationError.reviewConflict }
-        updated[index] = replacement
+        guard updated[index].historyValue == expected.historyValue else { throw TranslationError.reviewConflict }
+        updated[index] = replacement.historyValue
         try writeHistory(updated)
         history = updated
         return true
@@ -226,7 +226,7 @@ final class SettingsStore: ObservableObject {
     private func writeHistory(_ results: [TranslationResult]) throws {
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            try JSONEncoder().encode(results).write(to: historyURL,
+            try JSONEncoder().encode(results.map(\.historyValue)).write(to: historyURL,
                 options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
             // Once the new file is safely written, the legacy file is no longer authoritative.
             if FileManager.default.fileExists(atPath: recentURL.path) { try FileManager.default.removeItem(at: recentURL) }
@@ -291,5 +291,15 @@ extension SettingsStore {
         var value = settings
         guard value.removeProvider(entryID, keyed: keyedIDs) else { return }
         try save(value, keys: [entryID: ""])
+    }
+}
+
+// 2.6.3 requires a string. Missing metadata must never inherit the current provider.
+private extension TranslationResult {
+    var historyValue: Self {
+        guard engine?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false else { return self }
+        var value = self
+        value.engine = "未记录"
+        return value
     }
 }

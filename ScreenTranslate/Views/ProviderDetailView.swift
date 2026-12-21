@@ -64,10 +64,10 @@ struct ProviderDetailView: View {
         .navigationTitle(displayName).navigationBarTitleDisplayMode(.inline)
         .safeAreaInset(edge: .top, spacing: 0) { SettingsFeedback(error: error, notice: notice) }
         .sheet(isPresented: $showCredentials) {
-            ProviderCredentialsEditor(store: store, entryID: entryID) { notice = $0; error = nil }
+            ProviderCredentialsEditor(store: store, entryID: entryID) { notice = $0; error = nil }.imageHandoffPresentation(editor: true)
         }
         .sheet(isPresented: $showAddModel) {
-            AddModelView(store: store, entryID: entryID) { notice = $0; error = nil }
+            AddModelView(store: store, entryID: entryID) { notice = $0; error = nil }.imageHandoffPresentation(editor: true)
         }
         .confirmationDialog("删除 \(displayName)？", isPresented: $confirmDelete, titleVisibility: .visible) {
             Button("删除", role: .destructive) { remove() }
@@ -258,7 +258,7 @@ struct AddModelView: View {
             .sheet(isPresented: $showFetched, onDismiss: {
                 if let id = selectedModel { selectedModel = nil; add(id) }
             }) {
-                FetchedModelPicker(models: fetched, kept: kept) { selectedModel = $0 }
+                FetchedModelPicker(models: fetched, kept: kept) { selectedModel = $0 }.imageHandoffPresentation()
             }
         }
         .onDisappear { stopConnection() }

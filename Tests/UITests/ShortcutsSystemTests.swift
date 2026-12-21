@@ -133,8 +133,9 @@ final class ShortcutsSystemTests: XCTestCase {
         for _ in 0..<4 where !entry.isHittable { app.swipeUp() }
         XCTAssertTrue(entry.waitForExistence(timeout: 5)); entry.tap()
         let installer = app.buttons[clipboard ? "importTextCardShortcut" : resultCard ? "importCardShortcut" : "importFullShortcut"]
+        // List creates off-screen install rows lazily, particularly on smaller displays.
+        for _ in 0..<4 where !installer.isHittable { app.swipeUp() }
         XCTAssertTrue(installer.waitForExistence(timeout: 5))
-        for _ in 0..<3 where !installer.isHittable { app.swipeUp() }
         installer.tap()
         let shareDebug = XCTAttachment(string: app.debugDescription)
         shareDebug.name = "分享指令文件界面"; shareDebug.lifetime = .keepAlways; add(shareDebug)

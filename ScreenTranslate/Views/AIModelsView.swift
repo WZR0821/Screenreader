@@ -57,9 +57,9 @@ struct AIModelsView: View {
                     .accessibilityLabel("说明").accessibilityIdentifier("aiHelpButton")
             }
         }
-        .sheet(isPresented: $showSwitcher) { ModelSwitcherView(store: store) { notice = $0; error = nil } }
-        .sheet(isPresented: $showAdd) { AddProviderView(store: store) { notice = $0; error = nil } }
-        .sheet(isPresented: $showHelp) { AIHelpView() }
+        .sheet(isPresented: $showSwitcher) { ModelSwitcherView(store: store) { notice = $0; error = nil }.imageHandoffPresentation() }
+        .sheet(isPresented: $showAdd) { AddProviderView(store: store) { notice = $0; error = nil }.imageHandoffPresentation(editor: true) }
+        .sheet(isPresented: $showHelp) { AIHelpView().imageHandoffPresentation() }
         .onAppear { store.refreshKeys() }
     }
 

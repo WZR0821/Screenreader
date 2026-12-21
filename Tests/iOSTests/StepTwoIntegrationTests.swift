@@ -363,3 +363,21 @@ extension StepTwoIntegrationTests {
         }
     }
 }
+
+extension StepTwoIntegrationTests {
+    func testHistoryAlwaysWritesARequiredNonemptyEngine() async throws {
+        try await isolated { store in
+            var legacy = sample
+            legacy.engine = nil
+            try store.record(legacy)
+            XCTAssertEqual(store.recentResult?.engine, "未记录")
+            var next = legacy
+            next.engine = "  "
+            next.translated = "お茶"
+            XCTAssertTrue(try store.replaceRecordedResult(legacy, with: next))
+            store.refreshRecent()
+            XCTAssertEqual(store.recentResult?.engine, "未记录")
+            XCTAssertEqual(store.recentResult?.translated, next.translated)
+        }
+    }
+}

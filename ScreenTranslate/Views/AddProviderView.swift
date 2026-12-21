@@ -42,7 +42,7 @@ struct AddProviderView: View {
                     }
                 }
             }
-            .sheet(isPresented: $showHelp) { AIHelpView() }
+            .sheet(isPresented: $showHelp) { AIHelpView().imageHandoffPresentation() }
         }
         .onAppear { store.refreshKeys() }
     }
@@ -171,7 +171,7 @@ struct ProviderSetupForm: View {
             ToolbarItemGroup(placement: .keyboard) { Spacer(); Button("完成") { editing = false } }
         }
         .sheet(isPresented: $showFetched) {
-            FetchedModelPicker(models: fetched) { modelID = $0 }
+            FetchedModelPicker(models: fetched) { modelID = $0 }.imageHandoffPresentation()
         }
         .onAppear {
             guard !loaded else { return }

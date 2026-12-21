@@ -35,6 +35,10 @@ struct ReaderLanguageBar: View {
                     VStack(spacing: 6) { pickers }
                 }
             }
+            if draft == nil && !working && result.incomplete && result.localRecovery != .changeLanguage {
+                Button(result.needsLanguagePack ? "准备语言包并续译" : (result.hasMissingRows ? "重试未译部分" : "重试本机翻译")) { start() }
+                    .accessibilityIdentifier("retryLocalTranslation")
+            }
             if draft != nil || working || error != nil {
                 Text(error ?? problem ?? selection.hint(result, hasImage: image != nil))
                     .font(.caption).foregroundStyle(error != nil || problem != nil ? Color.orange : Color.secondary)
@@ -81,7 +85,7 @@ struct ReaderLanguageBar: View {
                     let work = ReaderRetranslation(previous: result, pair: selection, image: image, direction: direction)
                     try finish(work.completed(request, output: try outcome.get()), id: active)
                 } catch { fail(error, id: active) }
-            }, cancel: { stop() })
+            }, cancel: { reset() }).imageHandoffPresentation()
         }
     }
 
@@ -164,11 +168,8 @@ struct ReaderLanguageBar: View {
                 switch outcome {
                 case .translated(let next): try finish(next, id: id)
                 case .system(let request):
-                    if #available(iOS 26, *), session?.resultCard == true {
-                        let output = try await CardTranslation.translate(request)
-                        try Task.checkCancellation()
-                        try finish(work.completed(request, output: output), id: id)
-                    } else { system = request }
+                    // A visible translationTask can prepare a missing pack and continue this exact request.
+                    system = request
                 }
             } catch { fail(error, id: id) }
         }

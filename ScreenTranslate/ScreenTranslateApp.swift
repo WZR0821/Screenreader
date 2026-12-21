@@ -4,6 +4,9 @@ import SwiftUI
 struct ScreenTranslateApp: App {
     @StateObject private var store = SettingsStore.shared
     @Environment(\.scenePhase) private var scenePhase
+    #if DEBUG
+    @State private var leftApp = false
+    #endif
     /// 2.3: banners from the 读屏 shortcut, and opening them.
     @UIApplicationDelegateAdaptor(NotificationRouting.self) private var notifications
 
@@ -12,6 +15,15 @@ struct ScreenTranslateApp: App {
             RootView(store: store)
                 .onChange(of: scenePhase) { _, phase in
                     if phase == .active { store.refreshRecent() }
+                    #if DEBUG
+                    if DebugFixtures.enabled && ProcessInfo.processInfo.arguments.contains("--fixture-handoff") {
+                        if phase == .background { leftApp = true }
+                        if phase == .active && leftApp {
+                            leftApp = false
+                            try? AppRouter.shared.openImage(DebugFixtures.image())
+                        }
+                    }
+                    #endif
                 }
         }
     }
@@ -53,8 +65,9 @@ struct RootView: View {
         } message: {
             Text("请重新读屏，在五分钟内打开最新结果，并选择已开启的语言。")
         }
+        .alert("截图已过期，请重新读屏", isPresented: $router.imageExpired) { Button("好") {} }
         .sheet(item: $router.reader) { session in
-            ReaderPopup(session: session, store: store)
+            ReaderPopup(session: session, store: store).imageHandoffPresentation()
         }
         #if DEBUG
         .task {

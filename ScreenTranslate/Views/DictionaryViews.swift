@@ -780,7 +780,7 @@ private struct DictionaryMissView: View {
             guard let response = try? await session.translate(word) else { return }
             await MainActor.run { if !Task.isCancelled && prepared == word { translation = response.targetText } }
         }
-        .sheet(isPresented: $showSystem) { SystemDictionaryView(term: word).ignoresSafeArea() }
+        .sheet(isPresented: $showSystem) { SystemDictionaryView(term: word).ignoresSafeArea().imageHandoffPresentation() }
     }
 
     private func lookUp() {

@@ -124,7 +124,8 @@ struct ReaderRetranslation {
         }
         try Task.checkCancellation()
         let text = try TextPreparation.validated(recognized?.text ?? previous.original)
-        let oldBlocks = TranslationReview.sourceBlocks(in: previous)
+        let plainPartial = previous.hasMissingRows && previous.blocks?.contains { $0.untranslatedCells != nil } != true
+        let oldBlocks = plainPartial ? [] : TranslationReview.sourceBlocks(in: previous)
         let blocks = recognized?.blocks ?? (oldBlocks.count == previous.blocks?.count ? oldBlocks : [])
         let reading = blocks.isEmpty ? nil : blocks
         var warning: String?
@@ -142,7 +143,10 @@ struct ReaderRetranslation {
         let elapsed = recognized.map { $0.recognitionSeconds + $0.refinementSeconds } ?? previous.recognitionSeconds
         guard let key else {
             let request = SystemTranslationRequest(id: UUID(), text: text, settings: settings, started: start,
-                warning: warning, recognitionSeconds: elapsed, readingBlocks: reading)
+                warning: warning, recognitionSeconds: elapsed, readingBlocks: reading,
+                previous: previous.hasMissingRows && previous.sourceChoice == pair.source &&
+                    previous.resolvedTarget == pair.target && previous.original == text ? previous.blocks : nil,
+                preparePack: previous.needsLanguagePack && previous.sourceChoice == pair.source && previous.resolvedTarget == pair.target)
             #if DEBUG
             if DebugFixtures.enabled {
                 let translated = reading?.map { block -> ReadingBlock in
@@ -174,11 +178,12 @@ struct ReaderRetranslation {
     }
 
     func completed(_ request: SystemTranslationRequest, output: SystemTranslationOutput) -> TranslationResult {
-        var value = TranslationResult(original: request.text, translated: TranslationFormatting.normalized(output.text),
+        var value = TranslationResult(original: request.text, translated: output.text,
             sourceLanguages: pair.source.targetLanguage?.title ?? LanguageDetector.describe(request.text),
-            target: pair.target.title, engine: "系统翻译", elapsed: Date().timeIntervalSince(request.started), warning: request.warning)
+            target: pair.target.title, engine: "系统翻译", elapsed: Date().timeIntervalSince(request.started), warning: LanguageIdentification.joined(request.warning, output.warning))
         value.mode = .quick
         value.blocks = output.blocks
+        value.localRecovery = output.recovery
         value.recognitionSeconds = request.recognitionSeconds
         value.preparationSeconds = output.preparationSeconds
         value.requestSeconds = output.translationSeconds

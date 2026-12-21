@@ -70,6 +70,23 @@ struct TranslationView: View {
 
     var body: some View {
         NavigationStack { presented }
+            .onChange(of: router.pendingImage?.id) { _, id in
+                guard id != nil, router.pendingImage?.id == id else { return }
+                cameraResult = nil
+                cameraDenied = false
+                if !router.hasEditor { imageModule.supersede() }
+            }
+            .onChange(of: router.readyImage, initial: true) { _, id in
+                guard let id, !showImagePage, !model.showReview, blockReview == nil,
+                      let request = router.consumeImage(id) else { return }
+                model.cancel()
+                if module != .image { moduleChangedByApp = true; module = .image }
+                openImagePage(request.data)
+            }
+            .fullScreenCover(isPresented: $showImagePage) {
+                ImageModulePage(model: imageModule, store: store)
+                    .environment(\.appTheme, theme).tint(theme.accent)
+            }
     }
 
     private var page: some View {
@@ -133,12 +150,6 @@ struct TranslationView: View {
                 store.refreshRecent()
                 if store.history.contains(where: { $0.id == id }) { historySelectionID = id }
             }
-            .onChange(of: router.pendingImage, initial: true) { _, data in
-                guard let data else { return }
-                router.pendingImage = nil
-                if module != .image { moduleChangedByApp = true; module = .image }
-                openImagePage(data)
-            }
     }
 
     private var working: some View {
@@ -159,15 +170,11 @@ struct TranslationView: View {
             .sheet(isPresented: $model.showReview) {
                 if let data = model.imageData, let recognized = model.recognizedOCR {
                     OCRReviewView(items: recognized.reviewItems, imageData: data, apply: model.applyReview)
-                        .readerSheet()
+                        .readerSheet().imageHandoffPresentation(editor: true)
                 }
             }
             .fullScreenCover(isPresented: $showCamera, onDismiss: finishCamera) {
-                CameraCaptureView { result in cameraResult = result; showCamera = false }.ignoresSafeArea()
-            }
-            .fullScreenCover(isPresented: $showImagePage) {
-                ImageModulePage(model: imageModule, store: store)
-                    .environment(\.appTheme, theme).tint(theme.accent)
+                CameraCaptureView { result in cameraResult = router.pendingImage == nil ? result : nil; showCamera = false }.ignoresSafeArea().imageHandoffPresentation()
             }
             .alert("需要相机权限", isPresented: $cameraDenied) {
                 Button("前往设置") {
@@ -175,12 +182,12 @@ struct TranslationView: View {
                 }
                 Button("取消", role: .cancel) {}
             } message: { Text("请允许读屏使用相机，然后重新拍照。") }
-            .sheet(isPresented: $showRecent) { RecentResultView(store: store).readerSheet() }
+            .sheet(isPresented: $showRecent) { RecentResultView(store: store).readerSheet().imageHandoffPresentation() }
             .sheet(item: $blockReview) { selection in
                 TranslationBlockReviewView(selection: selection, imageData: model.imageData, store: store,
                     pipeline: model.pipeline) { expected, updated in
                     try model.applyBlockReview(updated, expected: expected)
-                }.readerSheet()
+                }.readerSheet().imageHandoffPresentation(editor: true)
             }
     }
 
@@ -383,6 +390,9 @@ struct TranslationView: View {
                         .accessibilityIdentifier("quickOutput")
                 }
                 .transition(.opacity)
+            }
+            if quick.result?.hasMissingRows == true && quick.result?.localRecovery != .changeLanguage && quick.status == .done {
+                Button("重试未译部分") { quick.retryMissing() }
             }
             if let note = quick.result?.targetNote, quick.status == .done {
                 Label(note, systemImage: "arrow.triangle.branch").font(.caption2).foregroundStyle(.secondary).lineLimit(2)
@@ -791,7 +801,7 @@ struct TranslationView: View {
         guard let data else { return }
         // The loading job finishes in the same turn; act once it has.
         DispatchQueue.main.async {
-            guard model.imageData == data else { return }
+            guard model.imageData == data, !showImagePage, router.pendingImage == nil else { return }
             switch module {
             case .image: openImagePage(data)
             case .quick: if model.text.isEmpty { model.recognizeForQuick() }
@@ -845,6 +855,7 @@ struct TranslationView: View {
         Task { @MainActor in
             let granted = await CameraAccess.request()
             cameraStarting = false
+            guard !showImagePage, router.pendingImage == nil else { return }
             if granted { cameraResult = nil; showCamera = true } else { cameraDenied = true }
         }
     }

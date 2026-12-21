@@ -24,8 +24,9 @@ actor TranslationCache {
                     readingBlocks: [ReadingBlock]?, fromImageText: Bool, engine: String = "api") throws -> String {
         let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
         if engine == "AppleTranslation" {
-            return digest(try encoder.encode(["version": "AppleTranslation-2", "engine": engine,
+            return digest(try encoder.encode(["version": "AppleTranslation-3", "engine": engine,
                 "text": text, "source": settings.source.rawValue, "target": settings.target.rawValue,
+                "mode": settings.mode.rawValue, "image": String(fromImageText),
                 "blocks": String(decoding: try encoder.encode(readingBlocks), as: UTF8.self)]))
         }
         // Only what a request depends on: the other models kept under the provider do not matter.
@@ -55,7 +56,8 @@ actor TranslationCache {
                 generation expected: Int? = nil) {
         guard expected == nil || expected == generation else { return }
         expire(now: now)
-        guard !output.text.isEmpty, let data = try? JSONEncoder().encode(output.blocks), capacity > 0 else { return }
+        guard !output.text.isEmpty, output.blocks?.contains(where: { $0.untranslated == true }) != true,
+              let data = try? JSONEncoder().encode(output.blocks), capacity > 0 else { return }
         let size = output.text.utf8.count + data.count + (output.warning?.utf8.count ?? 0)
         guard size <= byteLimit else { return }
         sequence += 1

@@ -12,8 +12,15 @@ struct SystemTranslationRequest: Identifiable {
     var readingBlocks: [ReadingBlock]? = nil
     /// Set when 语言优先级 changed the target; shown with the result.
     var targetNote: String? = nil
+    var origin: LanguageGuess.Origin = .external
+    var route: TranslationDiagnostic.Route = .reader
+    var previous: [ReadingBlock]? = nil
+    var preparePack = false
+    var language: TargetLanguage? {
+        settings.source.targetLanguage ?? LanguageIdentification.quickSource(text, enabled: settings.enabledLanguages, origin: origin)
+    }
     var source: Locale.Language? {
-        settings.source.targetLanguage.map { Locale.Language(identifier: $0.languageCode) }
+        language.map { Locale.Language(identifier: $0.languageCode) }
     }
     var target: Locale.Language {
         Locale.Language(identifier: settings.target.languageCode)
@@ -25,6 +32,8 @@ struct SystemTranslationOutput {
     var preparationSeconds: TimeInterval
     var translationSeconds: TimeInterval
     var blocks: [ReadingBlock]? = nil
+    var warning: String? = nil
+    var recovery: LocalRecovery? = nil
 }
 
 /// Keep Apple's session anchored to this visible view for its entire lifetime.
@@ -33,6 +42,9 @@ struct SystemTranslationView: View {
     let completed: (UUID, Result<SystemTranslationOutput, Error>) -> Void
     let cancel: () -> Void
     @State private var stage = "检查本机语言包"
+    @State private var needsPreparation = false
+    @State private var allowPreparation = false
+    @State private var configuration: TranslationSession.Configuration?
     @State private var completedParts = 0
     @State private var totalParts = 0
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -49,7 +61,13 @@ struct SystemTranslationView: View {
         NavigationStack {
             ScrollView {
             VStack(spacing: 16) {
-                ProgressView()
+                if needsPreparation {
+                    Button("准备语言包并续译") {
+                        needsPreparation = false
+                        allowPreparation = true
+                        configuration?.invalidate()
+                    }.buttonStyle(.borderedProminent)
+                } else { ProgressView() }
                 Text(stage).font(.headline).accessibilityIdentifier("systemStage")
                 if totalParts > 1 { Text("已完成 \(completedParts) / \(totalParts) 段").font(.caption).monospacedDigit().accessibilityIdentifier("systemParts") }
                 Text("首次使用请按系统提示准备语言包。翻译完成后自动显示译文。")
@@ -59,56 +77,32 @@ struct SystemTranslationView: View {
                 .navigationTitle("快速 · 系统翻译").navigationBarTitleDisplayMode(.inline)
                 .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消", action: cancel).accessibilityIdentifier("cancelSystemTranslation") } }
                 .task {
-                    #if DEBUG
                     if simulatedProgress {
                         stage = "正在本机翻译"; totalParts = 3; completedParts = 1
+                        return
                     }
-                    #endif
+                    if LocalWork(request.text, blocks: request.readingBlocks).requests.isEmpty ||
+                        (try? LocalLanguage.resolve(request.text, settings: request.settings, origin: request.origin)) == nil {
+                        await run(nil)
+                    } else {
+                        stage = "检查语言包 · \(request.language?.title ?? "自动")→\(request.settings.target.title)"
+                        configuration = .init(source: request.source, target: request.target)
+                    }
                 }
-                .translationTask(simulatedProgress ? nil : .init(source: request.source, target: request.target)) { session in
-                    guard !simulatedProgress else { return }
-                    do {
-                        let started = ProcessInfo.processInfo.systemUptime
-                        let availability = LanguageAvailability()
-                        let status: LanguageAvailability.Status
-                        if let source = request.source { status = await availability.status(from: source, to: request.target) }
-                        else { status = try await availability.status(for: request.text, to: request.target) }
-                        guard status != .unsupported else { throw TranslationError.systemLanguageUnsupported }
-                        if status == .supported {
-                            stage = "按系统提示准备语言包"
-                            // An automatic source is resolved by translate(), not prepareTranslation().
-                            if request.source != nil { try await session.prepareTranslation() }
-                        }
-                        try Task.checkCancellation()
-                        let ready = ProcessInfo.processInfo.systemUptime
-                        stage = status == .supported && request.source == nil ? "准备语言并翻译" : "正在本机翻译"
-                        let plan = LocalTranslationPlan(request.text)
-                        let imagePlan = request.readingBlocks.map(LocalImageTranslationPlan.init)
-                        let requests = imagePlan?.requests ?? plan.requests
-                        let batch = requests.map {
-                            TranslationSession.Request(sourceText: $0.text, clientIdentifier: String($0.index))
-                        }
-                        let requestedIDs = Set(requests.map(\.index))
-                        totalParts = imagePlan == nil ? plan.totalParts : requests.count
-                        var responses: [Int: String] = [:]
-                        for try await response in session.translate(batch: batch) {
-                            try Task.checkCancellation()
-                            guard let rawID = response.clientIdentifier, let index = Int(rawID),
-                                  requestedIDs.contains(index), responses[index] == nil else {
-                                throw TranslationError.incompleteSystemTranslation
-                            }
-                            responses[index] = response.targetText
-                            completedParts = imagePlan == nil ? plan.completedParts(responseIDs: Set(responses.keys)) : responses.count
-                        }
-                        let blocks = try imagePlan?.restored(responses)
-                        let text = try blocks?.map(\.text).joined(separator: "\n\n") ?? plan.restored(responses)
-                        try Task.checkCancellation()
-                        let output = SystemTranslationOutput(text: text, preparationSeconds: ready - started,
-                            translationSeconds: ProcessInfo.processInfo.systemUptime - ready, blocks: blocks)
-                        await MainActor.run { completed(request.id, .success(output)) }
-                    } catch { await MainActor.run { completed(request.id, .failure(error)) } }
-                }
+                .translationTask(configuration) { session in await run(session) }
         }.interactiveDismissDisabled()
             .presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.medium, .large])
+    }
+
+    @MainActor private func run(_ session: TranslationSession?) async {
+        do {
+            let output = try await LocalSystem.translate(request, session: session, prepare: allowPreparation || request.preparePack,
+                stage: { stage = $0 }, progress: { done, total, _ in completedParts = done; totalParts = total })
+            try Task.checkCancellation()
+            completed(request.id, .success(output))
+        } catch LocalIssue.pack(let from, let to) {
+            stage = "\(from.title)→\(to.title) 需要本机语言包，取消后仍保留原文。"
+            needsPreparation = true
+        } catch { completed(request.id, .failure(error)) }
     }
 }

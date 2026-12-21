@@ -75,6 +75,7 @@ final class ReaderSession: ObservableObject, Identifiable {
         ], total: result.elapsed).summary
     }
     var enabled: [TargetLanguage] { store.settings.enabledLanguages }
+    var canRetry: Bool { !changed && (result.localRecovery == .retry || (result.hasMissingRows && result.localRecovery == nil)) }
     var changed: Bool { pair != ReaderLanguagePair(result, settings: store.settings) }
     var problem: String? { pair.problem(result, settings: store.settings) }
 
@@ -87,6 +88,8 @@ final class ReaderSession: ObservableObject, Identifiable {
         self.pair = .init(result, settings: store.settings)
         self.deadline = Date().addingTimeInterval(300)
     }
+
+    static func forgetQuick() { quickImage = nil }
 
     static func rememberQuick(_ image: Data, text: String, source: SourceLanguage) {
         let id = UUID()
@@ -229,8 +232,8 @@ final class ReaderSession: ObservableObject, Identifiable {
         case "back", "stop": break
         case "reset": pair = .init(result, settings: store.settings)
         case "auto": pair.source = .automatic
-        case "apply":
-            guard changed, problem == nil else { return }
+        case "apply", "retry":
+            guard command == "retry" ? canRetry : changed, problem == nil else { return }
             let expected = result
             let work = ReaderRetranslation(previous: expected, pair: pair, image: image)
             let nonce = UUID()

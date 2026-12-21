@@ -3,11 +3,22 @@ import UniformTypeIdentifiers
 import ImageIO
 
 enum ClipboardInput {
+    enum Unavailable: LocalizedError {
+        case missing, denied, unsupported
+        var errorDescription: String? {
+            switch self {
+            case .missing: return "没有收到粘贴内容，请重新复制文字或图片，也可直接输入。"
+            case .denied: return "无法读取粘贴的文字，请允许粘贴后重试，或直接输入文字。"
+            case .unsupported: return "不支持这种剪贴板内容，请复制纯文字或图片，也可直接输入。"
+            }
+        }
+    }
     enum Content { case text(String), image(Data) }
 
     // PasteButton supplies only items the user explicitly chose to paste.
     // Never poll the pasteboard or open a copied URL as a network resource.
     static func load(_ providers: [NSItemProvider], imagesOnly: Bool) async throws -> Content {
+        guard !providers.isEmpty else { throw Unavailable.missing }
         var offeredImage = false
         for provider in providers {
             let types = provider.registeredTypeIdentifiers.filter { UTType($0)?.conforms(to: .image) == true }
@@ -43,7 +54,7 @@ enum ClipboardInput {
             for provider in providers where provider.canLoadObject(ofClass: NSString.self) {
                 let value: String = try await loadCancellable { continuation in
                     provider.loadObject(ofClass: NSString.self) { object, error in
-                        if let error { continuation.resume(throwing: error) }
+                        if error != nil { continuation.resume(throwing: Unavailable.denied) }
                         else if let text = object as? String { continuation.resume(returning: text) }
                         else { continuation.resume(throwing: TranslationError.emptyText) }
                     }
@@ -51,7 +62,8 @@ enum ClipboardInput {
                 return .text(try TextPreparation.validated(value))
             }
         }
-        throw imagesOnly ? TranslationError.imageRequired : TranslationError.emptyText
+        if imagesOnly { throw TranslationError.imageRequired }
+        throw Unavailable.unsupported
     }
 
     private final class Transfer: @unchecked Sendable {

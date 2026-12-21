@@ -278,6 +278,15 @@ extension AppSettings {
         return copy
     }
 
+    func textAction(hasAIKey: Bool) -> (module: AppModule, note: String?) {
+        let action = actionModule(hasAIKey: hasAIKey)
+        guard action.module == .image else { return action }
+        if imageEngine == .ai && hasAIKey { return (.ai, "识图模式收到文字，本次只用 AI 翻译文字。") }
+        return (.quick, imageEngine == .ai
+            ? "识图模式收到文字，未设置 AI 密钥，本次只在本机翻译文字。"
+            : "识图模式收到文字，本次只在本机翻译文字。")
+    }
+
     /// What the 读屏 shortcut does: the part chosen in the app. AI without a
     /// model and key cannot run, so it falls back to 快速 and says so.
     func actionModule(hasAIKey: Bool) -> (module: AppModule, note: String?) {
@@ -856,6 +865,11 @@ struct TranslationResult: Codable, Equatable, Identifiable {
     var targetChoice: TargetLanguage? = nil
     var hasReviewedSource: Bool? = nil
     var manuallyTranslated: Bool? = nil
+    var localRecovery: LocalRecovery? = nil
+
+    var needsLanguagePack: Bool { localRecovery == .pack }
+    var hasMissingRows: Bool { blocks?.contains { $0.untranslated == true } == true }
+    var incomplete: Bool { localRecovery != nil || hasMissingRows }
 
     var resolvedTarget: TargetLanguage? { targetChoice ?? TargetLanguage.named(target) }
     var detectedSource: TargetLanguage? { sourceChoice?.targetLanguage ?? TargetLanguage.named(sourceLanguages) }
@@ -913,10 +927,10 @@ enum TranslationError: LocalizedError, Equatable {
         case .tooMuchGlossary: return "术语表过长，请缩短到 4,000 字符以内。"
         case .tooMuchPrompt: return "提示词过长，请缩短到 8,000 字符以内。"
         case .recognitionTimeout: return "识字超时，请稍后重试，或裁剪后分段识别。"
-        case .invalidImage: return "无法读取图片，请使用 PNG、JPEG 或 HEIC 格式。"
+        case .invalidImage: return "无法读取图片，请使用 PNG、JPEG 或 HEIC 格式，也可粘贴文字。"
         case .clipboardImageUnavailable: return "未能读取剪贴板中的图片，请重新复制图片，或保存到照片后选择。"
         case .imageTooLarge: return "图片过大，请裁剪后重试（文件上限 25 MB）。"
-        case .noText: return "没有识别到清晰文字。可以裁剪到文字区域再试。图里如果是读屏暂不支持的文字（如阿拉伯文、印地文），也会这样。"
+        case .noText: return "没有识别到清晰文字。可以裁剪到文字区域再试，或复制文字使用“读屏文字”。图里如果是读屏暂不支持的文字（如阿拉伯文、印地文），也会这样。"
         case .visionUnsupported: return "当前模型不支持看图。请到“设置 › AI 大模型”换一个能看图的模型。"
         case .malformedResponse: return "接口返回格式不兼容。请检查接口格式、API 地址和模型名称。"
         case .unexpectedLanguage: return "模型未按所选目标语言输出，请重试或更换模型。"

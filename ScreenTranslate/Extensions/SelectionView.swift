@@ -31,7 +31,7 @@ struct SelectionView: View {
             }
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    if text.isEmpty {
+                    if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                         Text("没有收到文字，请在原应用里选中文字后再试。")
                     } else {
                         Text(text).lineLimit(4).foregroundStyle(.secondary).textSelection(.enabled)
@@ -98,7 +98,7 @@ struct SelectionView: View {
             guard !configured else { return }
             configured = true
             if let value = try? keys.read(account: "key"), !value.isEmpty { key = value; saved = true }
-            if LanguageIdentification.quickSource(text, enabled: TargetLanguage.allCases) == target { target = .english }
+            if LanguageIdentification.quickSource(text, enabled: TargetLanguage.allCases, origin: .external) == target { target = .english }
         }
         .onChange(of: source) { clear() }
         .onChange(of: target) { clear() }

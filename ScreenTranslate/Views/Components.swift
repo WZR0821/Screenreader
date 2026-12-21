@@ -306,12 +306,12 @@ struct ResultContent: View {
             copied = false
         }
         .sheet(isPresented: $lookingUp) {
-            DictionaryLookupSheet(text: result.original, store: store ?? .shared)
+            DictionaryLookupSheet(text: result.original, store: store ?? .shared).imageHandoffPresentation()
                 .presentationDetents([.medium, .large]).presentationDragIndicator(.visible)
                 .environment(\.appTheme, theme)
         }
         .sheet(isPresented: $showInformation) {
-            TranslationInformationView(result: result)
+            TranslationInformationView(result: result).imageHandoffPresentation()
                 .presentationDetents([.medium, .large]).presentationDragIndicator(.visible)
                 .sheetSurface(Theme.background)
         }
@@ -563,7 +563,7 @@ struct RecentResultDetailView: View {
             .sheet(item: $review) { selection in
                 TranslationBlockReviewView(selection: selection, imageData: nil, store: store) { expected, updated in
                     _ = try store.commitRevision(updated, replacing: expected)
-                }.readerSheet()
+                }.readerSheet().imageHandoffPresentation(editor: true)
             }
     }
 }

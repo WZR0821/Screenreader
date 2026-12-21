@@ -30,7 +30,7 @@ struct ReaderPopup: View {
         }
         .sheet(item: $review) { selection in
             TranslationBlockReviewView(selection: selection, imageData: session.image, store: store,
-                commit: session.commit).readerSheet()
+                commit: session.commit).readerSheet().imageHandoffPresentation(editor: true)
         }
         .onChange(of: session.closed, initial: true) { _, _ in dismissExpired() }
         .onChange(of: review?.id) { _, _ in dismissExpired() }

@@ -39,7 +39,7 @@ struct FullReaderView: View {
             }
         }
         .onChange(of: session.pending?.id, initial: true) { _, id in if id != nil { adjusting = true } }
-        .onChange(of: session.result) { _, _ in adjusting = false }
+        .onChange(of: session.result, initial: true) { _, result in adjusting = result.incomplete }
         .task(id: session.result) { await makePage() }
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {

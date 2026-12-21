@@ -1,5 +1,13 @@
 import Foundation
 import Combine
+import SwiftUI
+
+struct PendingImageHandoff: Identifiable {
+    let requestID = UUID()
+    var id: UUID { requestID }
+    let data: Data
+    let expires: Date
+}
 
 /// Hands work from the 读屏识图 shortcut to the running app.
 @MainActor
@@ -16,8 +24,76 @@ final class AppRouter: ObservableObject {
         #endif
         return .dictionary
     }
-    /// A screenshot to open on the 识图 page.
-    @Published var pendingImage: Data?
+    // The foreground intent receives only the UUID. The image never enters a URL, defaults or history.
+    private var staged: PendingImageHandoff?
+    private var expiry: Task<Void, Never>?
+    @Published private(set) var pendingImage: PendingImageHandoff?
+    @Published private var presentations: [(id: UUID, editor: Bool)] = []
+    @Published var imageExpired = false
+
+    func stageImage(_ data: Data, now: Date = Date()) throws -> UUID {
+        expiry?.cancel()
+        staged = nil
+        pendingImage = nil
+        imageExpired = false
+        guard !data.isEmpty else { throw TranslationError.invalidImage }
+        guard data.count <= 25 * 1024 * 1024 else { throw TranslationError.imageTooLarge }
+        let request = PendingImageHandoff(data: data, expires: now.addingTimeInterval(120))
+        let id = request.id
+        staged = request
+        expiry = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(120)) } catch { return }
+            self?.expire(id)
+        }
+        return id
+    }
+
+    private func expire(_ id: UUID) {
+        if staged?.id == id { staged = nil }
+        if pendingImage?.id == id { pendingImage = nil; imageExpired = true }
+    }
+
+    func activateImage(_ id: UUID, now: Date = Date()) -> Bool {
+        guard let image = staged, image.id == id else { return false }
+        staged = nil
+        guard image.expires > now else { return false }
+        pendingResult = nil
+        invalidReaderLink = false
+        pendingImage = image
+        routeIfReady()
+        return true
+    }
+
+    func presented(_ id: UUID, editor: Bool) {
+        if !presentations.contains(where: { $0.id == id }) { presentations.append((id, editor)) }
+    }
+
+    func dismissed(_ id: UUID) {
+        presentations.removeAll { $0.id == id }
+        routeIfReady()
+    }
+
+    private func routeIfReady() {
+        guard pendingImage != nil, presentations.isEmpty else { return }
+        tab = .translate
+    }
+
+    var hasEditor: Bool { presentations.contains { $0.editor } }
+    var dismissForImage: UUID? {
+        guard pendingImage != nil, !hasEditor else { return nil }
+        return presentations.last?.id
+    }
+    var readyImage: UUID? {
+        guard presentations.isEmpty, reader == nil, tab == .translate else { return nil }
+        return pendingImage?.id
+    }
+    func consumeImage(_ id: UUID, now: Date = Date()) -> PendingImageHandoff? {
+        guard readyImage == id, let image = pendingImage else { return nil }
+        guard image.expires > now else { expire(id); return nil }
+        pendingImage = nil
+        expiry?.cancel()
+        return image
+    }
     @Published var reader: ReaderSession?
     @Published var invalidReaderLink = false
 
@@ -27,10 +103,9 @@ final class AppRouter: ObservableObject {
         reader = session
     }
 
-    func openImage(_ data: Data) {
-        reader = nil
-        tab = .translate
-        pendingImage = data
+    func openImage(_ data: Data) throws {
+        let id = try stageImage(data)
+        _ = activateImage(id)
     }
 
     /// 2.3: a result to open from its notification. Without one (the
@@ -41,5 +116,36 @@ final class AppRouter: ObservableObject {
         reader = nil
         tab = .translate
         pendingResult = id
+    }
+}
+
+/// Register the actual sheet content. Only the frontmost non-editing sheet
+/// dismisses. Its disappearance releases the next presenter, never a timer.
+private struct ImageHandoffPresentation: ViewModifier {
+    @Environment(\.dismiss) private var dismiss
+    @ObservedObject private var router = AppRouter.shared
+    @State private var id = UUID()
+    let editor: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .safeAreaInset(edge: .top) {
+                if editor && router.pendingImage != nil {
+                    Text("已暂存最新截图。保存或关闭核对后自动打开，放弃修改需先确认。截图保留两分钟。")
+                        .font(.footnote).padding(8).background(.regularMaterial)
+                        .accessibilityIdentifier("pendingImageEditor")
+                }
+            }
+            .onAppear { router.presented(id, editor: editor) }
+            .onChange(of: router.dismissForImage, initial: true) { _, active in
+                if !editor && active == id { dismiss() }
+            }
+            .onDisappear { router.dismissed(id) }
+    }
+}
+
+extension View {
+    func imageHandoffPresentation(editor: Bool = false) -> some View {
+        modifier(ImageHandoffPresentation(editor: editor))
     }
 }

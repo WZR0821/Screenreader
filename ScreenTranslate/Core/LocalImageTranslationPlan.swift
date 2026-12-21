@@ -5,18 +5,20 @@ import Foundation
 struct LocalImageTranslationPlan {
     let blocks: [ReadingBlock]
     let requests: [LocalTranslationPlan.Request]
-    private let cellIDs: [[Int?]]
+    let cellIDs: [[Int?]]
 
     init(_ blocks: [ReadingBlock]) {
         self.blocks = blocks
         var requests: [LocalTranslationPlan.Request] = [], ids: [[Int?]] = []
-        var existing: [String: Int] = [:]
+        var existing: [String: Int] = [:], nextID = 0
         for block in blocks {
-            let cells = block.tableCells ?? [block.text]
+            let cells = Self.cells(block.text)
             ids.append(cells.map { text in
                 guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
                 if let id = existing[text] { return id }
-                let id = requests.count
+                let id = nextID
+                nextID += 1
+                guard !LocalTranslationPlan.passthrough(text) else { return nil }
                 requests.append(.init(index: id, text: text)); existing[text] = id
                 return id
             })
@@ -24,10 +26,14 @@ struct LocalImageTranslationPlan {
         self.requests = requests; cellIDs = ids
     }
 
-    func restored(_ responses: [Int: String]) throws -> [ReadingBlock] {
+    static func cells(_ text: String) -> [String] { text.components(separatedBy: "\t") }
+
+    func restored(_ responses: [Int: String], missing: Set<Int> = []) throws -> [ReadingBlock] {
         try blocks.enumerated().map { index, source in
-            let cells = try cellIDs[index].map { id -> String in
-                guard let id else { return "" }
+            let original = Self.cells(source.text)
+            let cells = try cellIDs[index].enumerated().map { column, id -> String in
+                guard let id else { return original[column] }
+                if missing.contains(id) { return "〔未译〕" + original[column] }
                 guard let response = responses[id], !response.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                     throw TranslationError.incompleteSystemTranslation
                 }

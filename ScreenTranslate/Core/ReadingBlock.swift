@@ -19,6 +19,9 @@ struct ReadingBlock: Codable, Equatable, Identifiable, Sendable {
     /// saved before 1.3.3 have neither.
     var sourceLineHeight: Double? = nil
     var sourceLineCount: Int? = nil
+    var untranslated: Bool? = nil
+    /// Zero-based positions in the original OCR row. Plain text uses the part ID.
+    var untranslatedCells: [Int]? = nil
 
     /// Geometry comes from local OCR only; translated and corrected blocks
     /// carry their source block's geometry unchanged.

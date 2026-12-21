@@ -29,7 +29,7 @@ struct ReaderChoiceIntent: AppIntent {
     init(_ token: String, _ command: String) { self.token = token; self.command = command }
 
     @MainActor func perform() async throws -> some IntentResult {
-        if let session = ReaderSession.find(token), command == "apply", session.changed, session.problem == nil {
+        if let session = ReaderSession.find(token), ((command == "apply" && session.changed) || (command == "retry" && session.canRetry)), session.problem == nil {
             await session.select(command) { ReaderSnippetIntent.reload() }
             return .result()
         }
@@ -79,10 +79,12 @@ struct ReaderSnippet: View {
     let changed: Bool
     let busy: Bool
     let canApply: Bool
+    let retryTitle: String?
     let original: Bool?
 
     @MainActor init(session: ReaderSession?, picture: UIImage? = nil) {
         self.picture = picture
+        retryTitle = session?.canRetry == true ? (session?.result.hasMissingRows == true ? "重试未译部分" : "重试本机翻译") : nil
         supportsImage = session?.supportsImage == true
         comparingPicture = session?.presentation == .sourceImage
         japanese = JapaneseFurigana.isJapanese(target: session?.result.target ?? "")
@@ -141,6 +143,7 @@ struct ReaderSnippet: View {
                         choice("取消修改", "reset")
                     }
                 }
+                if !busy && !changed, let retryTitle { choice(retryTitle, "retry") }
                 if let reading {
                     if let note { Text(verbatim: note).font(.footnote).foregroundStyle(.secondary) }
                     if let warning {

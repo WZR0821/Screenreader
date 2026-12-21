@@ -144,7 +144,7 @@ final class SettingsStore: ObservableObject {
     }
 
     func record(_ result: TranslationResult) throws {
-        guard settings.saveRecentResult else { return }
+        guard !result.incomplete, settings.saveRecentResult else { return }
         var updated = try loadHistory()
         updated.removeAll { $0.id == result.id }
         updated.insert(result, at: 0)
@@ -156,6 +156,7 @@ final class SettingsStore: ObservableObject {
     /// Revisions replace the existing row, without reviving a deleted record.
     @discardableResult
     func replaceRecordedResult(_ expected: TranslationResult, with replacement: TranslationResult) throws -> Bool {
+        guard !replacement.incomplete else { return false }
         guard expected.id == replacement.id else { throw TranslationError.reviewConflict }
         guard settings.saveRecentResult else { return false }
         var updated = try loadHistory()
@@ -171,6 +172,11 @@ final class SettingsStore: ObservableObject {
     func commitRevision(_ replacement: TranslationResult, replacing expected: TranslationResult) throws -> TranslationResult {
         var result = replacement
         let previous = unsaved?.visible == expected ? unsaved?.persisted ?? expected : expected
+        if result.incomplete {
+            // Keep the last complete revision as the conflict check for the eventual retry.
+            unsaved = (result, previous)
+            return result
+        }
         do {
             try replaceRecordedResult(previous, with: result)
             if unsaved?.visible.id == expected.id { unsaved = nil }

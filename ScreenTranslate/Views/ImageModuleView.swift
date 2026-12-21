@@ -31,6 +31,8 @@ final class ImageModuleModel: ObservableObject {
     private var provisionalSeconds: TimeInterval?
     private var job: Task<Void, Never>?
     private var jobID = UUID()
+    private(set) var openID = UUID()
+    private var decode: Task<Void, Never>?
     private var started = Date()
     private var recognition: TimeInterval?
     let store: SettingsStore
@@ -46,20 +48,36 @@ final class ImageModuleModel: ObservableObject {
     var direction = OCRTextDirection.automatic
 
     func open(_ data: Data, direction: OCRTextDirection = .automatic) {
-        cancel()
+        supersede()
+        let id = openID
         self.direction = direction
         self.data = data; image = nil; pixels = nil; result = nil; error = nil; notice = nil; enableSuggestion = nil
         recognizedBoxes = []
-        Task {
-            let prepared = await Task.detached(priority: .userInitiated) { () -> (SourceImagePresentation?, ImageOverlayPalette.Pixels?) in
-                let presentation = SourceImagePresentation.prepare(data)
-                return (presentation, presentation.flatMap { ImageOverlayPalette.Pixels(data: $0.data) })
-            }.value
-            guard self.data == data else { return }
-            image = prepared.0.flatMap { UIImage(data: $0.data) }; pixels = prepared.1
-            if image == nil { error = TranslationError.invalidImage.localizedDescription }
+        decode = Task { [weak self] in
+            let worker = Task.detached(priority: .userInitiated) { () -> (SourceImagePresentation?, ImageOverlayPalette.Pixels?) in
+                guard !Task.isCancelled, let source = SourceImagePresentation.prepare(data),
+                      !Task.isCancelled else { return (nil, nil) }
+                return (source, ImageOverlayPalette.Pixels(data: source.data))
+            }
+            let prepared = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
+            guard !Task.isCancelled else { return }
+            self?.acceptDecoded(prepared.0, pixels: prepared.1, id: id)
         }
         translate()
+    }
+
+    func acceptDecoded(_ prepared: SourceImagePresentation?, pixels: ImageOverlayPalette.Pixels?, id: UUID) {
+        guard id == openID else { return }
+        image = prepared.flatMap { UIImage(data: $0.data) }
+        self.pixels = pixels
+        if image == nil { error = TranslationError.invalidImage.localizedDescription }
+    }
+
+    func supersede() {
+        openID = UUID()
+        decode?.cancel()
+        decode = nil
+        cancel()
     }
 
     func cancel() {
@@ -108,6 +126,8 @@ final class ImageModuleModel: ObservableObject {
                     } catch is CancellationError { throw CancellationError() }
                     catch let failure as TranslationError where failure.stopsImageTranslation { throw failure }
                     catch {
+                        try Task.checkCancellation()
+                        guard id == jobID else { return }
                         notice = "AI 翻译没有完成，已改用系统翻译。原因：\(error.localizedDescription)"
                         // The first translation is already on the picture: keep it.
                         if provisional, var value = result, id == jobID {
@@ -149,7 +169,7 @@ final class ImageModuleModel: ObservableObject {
                 systemRequest = SystemTranslationRequest(id: id, text: recognized.text, settings: resolution.settings, started: started,
                     warning: recognized.lowConfidence ? "部分文字不清晰，可点按译文核对。" : nil,
                     recognitionSeconds: recognition, readingBlocks: recognized.blocks,
-                    targetNote: LanguageIdentification.joined(languageNote, resolution.note))
+                    targetNote: LanguageIdentification.joined(languageNote, resolution.note), route: .image)
                 #endif
             } catch is CancellationError {
             } catch {
@@ -179,7 +199,7 @@ final class ImageModuleModel: ObservableObject {
         }
         #endif
         #if !targetEnvironment(simulator)
-        let source = resolution.settings.source.targetLanguage ?? LanguageIdentification.quickSource(recognized.text, enabled: resolution.settings.enabledLanguages)
+        let source = resolution.settings.source.targetLanguage ?? LanguageIdentification.quickSource(recognized.text, enabled: resolution.settings.enabledLanguages, origin: .external)
         provisionalConfiguration = .init(source: source.map { Locale.Language(identifier: $0.languageCode) },
                                          target: Locale.Language(identifier: resolution.settings.target.languageCode))
         #endif
@@ -193,13 +213,17 @@ final class ImageModuleModel: ObservableObject {
         do {
             let availability = LanguageAvailability()
             let target = Locale.Language(identifier: job.settings.target.languageCode)
-            let source = job.settings.source.targetLanguage ?? LanguageIdentification.quickSource(job.text, enabled: job.settings.enabledLanguages)
+            let source = job.settings.source.targetLanguage ?? LanguageIdentification.quickSource(job.text, enabled: job.settings.enabledLanguages, origin: .external)
             guard let source, source != job.settings.target,
                   await availability.status(from: Locale.Language(identifier: source.languageCode), to: target) == .installed else { return }
+            try Task.checkCancellation()
+            guard provisionalJob?.id == job.id, jobID == job.id else { return }
             let plan = LocalImageTranslationPlan(job.blocks)
             var responses: [Int: String] = [:]
             for try await response in session.translate(batch: plan.requests.map {
                 TranslationSession.Request(sourceText: $0.text, clientIdentifier: String($0.index)) }) {
+                try Task.checkCancellation()
+                guard provisionalJob?.id == job.id, jobID == job.id else { return }
                 guard let raw = response.clientIdentifier, let index = Int(raw) else { continue }
                 responses[index] = response.targetText
             }
@@ -231,8 +255,9 @@ final class ImageModuleModel: ObservableObject {
         case .success(let output):
             var value = TranslationResult(original: request.text, translated: TranslationFormatting.normalized(output.text),
                 sourceLanguages: request.settings.source == .automatic ? LanguageDetector.describe(request.text) : request.settings.source.title,
-                target: request.settings.target.title, engine: "系统翻译", elapsed: Date().timeIntervalSince(started), warning: request.warning)
+                target: request.settings.target.title, engine: "系统翻译", elapsed: Date().timeIntervalSince(started), warning: LanguageIdentification.joined(request.warning, output.warning))
             value.blocks = output.blocks; value.mode = .quick; value.imageMode = .text
+            value.localRecovery = output.recovery
             value.recognitionSeconds = request.recognitionSeconds
             value.preparationSeconds = output.preparationSeconds; value.requestSeconds = output.translationSeconds
             value.sourceChoice = request.settings.source; value.targetChoice = request.settings.target
@@ -276,6 +301,19 @@ final class ImageModuleModel: ObservableObject {
             if let saved = store.history.first(where: { $0.id == expected.id }) { result = saved }
             throw TranslationError.reviewConflict
         }
+    }
+
+    func retryMissing() {
+        guard let result, result.hasMissingRows, !busy, let target = result.resolvedTarget else { return }
+        var settings = store.settings
+        settings.source = result.sourceChoice ?? .automatic
+        settings.target = target
+        cancel()
+        started = Date()
+        stage = .translating
+        systemRequest = .init(id: jobID, text: result.original, settings: settings, started: started,
+                              warning: nil, recognitionSeconds: result.recognitionSeconds,
+                              readingBlocks: TranslationReview.sourceBlocks(in: result), route: .image, previous: result.blocks)
     }
 
     func enableSuggestedLanguage() {
@@ -329,6 +367,7 @@ private extension TranslationError {
 struct ImageModulePage: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.appTheme) private var theme
+    @ObservedObject private var router = AppRouter.shared
     @ObservedObject var model: ImageModuleModel
     @ObservedObject var store: SettingsStore
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -356,6 +395,7 @@ struct ImageModulePage: View {
                         highlights: model.result == nil && model.stage == .translating ? model.recognizedBoxes : []) { item in
                         if let result = model.result { review = .init(result: result, blockID: item.blockID, imageItem: item) }
                     }
+                    .id(model.openID)
                     // The zoom view inside keeps its own identifier, imageTranslationZoom.
                 } else if model.error == nil {
                     ProgressView("正在准备原图").frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -380,11 +420,11 @@ struct ImageModulePage: View {
             .translationTask(model.provisionalConfiguration) { session in await model.runProvisional(session) }
             .sheet(item: $model.systemRequest) { request in
                 SystemTranslationView(request: request, completed: { model.completeSystem($0, outcome: $1) }, cancel: model.cancel)
-                    .presentationDragIndicator(.visible).sheetCorners()
+                    .presentationDragIndicator(.visible).sheetCorners().imageHandoffPresentation()
             }
             .alert("无法生成分享图片，请重试", isPresented: $shareFailed) { Button("好") {} }
             .sheet(isPresented: $showReader, onDismiss: {
-                guard retranslateAfterReader else { return }
+                guard retranslateAfterReader, router.pendingImage == nil else { return }
                 retranslateAfterReader = false
                 model.translate(force: true)
             }) {
@@ -398,25 +438,36 @@ struct ImageModulePage: View {
                                 .padding(20)
                         }.pageBackground(Theme.canvas).navigationTitle("阅读").navigationBarTitleDisplayMode(.inline)
                             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { showReader = false } } }
-                    }.environment(\.appTheme, theme).readerSheet()
+                    }.environment(\.appTheme, theme).readerSheet().imageHandoffPresentation()
                 }
             }
             .sheet(isPresented: $lookingUp) {
                 if let result = model.result {
                     DictionaryLookupSheet(text: result.original, store: store).environment(\.appTheme, theme)
-                        .presentationDetents([.medium, .large])
+                        .presentationDetents([.medium, .large]).imageHandoffPresentation()
                 }
             }
             .sheet(item: $review) { selection in
                 TranslationBlockReviewView(selection: selection, imageData: model.data, store: store, pipeline: model.pipeline) { expected, updated in
                     try model.applyReview(updated, expected: expected)
-                }.readerSheet()
+                }.readerSheet().imageHandoffPresentation(editor: true)
             }
             .sheet(item: $shared) { item in
-                ShareSheetContent(image: item.image).presentationDetents([.medium])
+                ShareSheetContent(image: item.image).presentationDetents([.medium]).imageHandoffPresentation()
             }
         }
         .environment(\.appTheme, theme)
+        .onChange(of: router.pendingImage?.id, initial: true) { _, id in
+            guard id != nil, router.pendingImage?.id == id else { return }
+            shareFailed = false
+            retranslateAfterReader = false
+            if review == nil && !router.hasEditor { model.supersede() }
+        }
+        .onChange(of: router.readyImage, initial: true) { _, id in
+            guard let id, review == nil, let request = router.consumeImage(id) else { return }
+            showsOriginal = false
+            model.open(request.data, direction: model.direction)
+        }
     }
 
     private var bottomBar: some View {
@@ -480,6 +531,9 @@ struct ImageModulePage: View {
                 Label(warning, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
+            if model.result?.hasMissingRows == true && model.result?.localRecovery != .changeLanguage && !model.busy {
+                Button("重试未译部分") { model.retryMissing() }
+            }
             if model.result != nil && !model.provisional {
                 // One VStack, so the buttons and the hint come and go as one.
                 VStack(spacing: 10) {
@@ -492,9 +546,12 @@ struct ImageModulePage: View {
                             shareBounce += 1
                             guard !sharing else { return }
                             sharing = true
+                            let id = model.openID
                             Task {
                                 defer { sharing = false }
-                                if let image = await model.renderedImage() { shared = .init(image: Image(uiImage: image)) }
+                                let image = await model.renderedImage()
+                                guard id == model.openID, router.pendingImage == nil else { return }
+                                if let image { shared = .init(image: Image(uiImage: image)) }
                                 else { shareFailed = true }
                             }
                         }

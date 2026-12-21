@@ -52,7 +52,7 @@ final class ImageTranslationTests: XCTestCase {
     }
 
     func testBatchRestorationKeepsGeometryWhenResponsesArriveInReverseOrder() throws {
-        let sources: [ReadingBlock] = [.init(id: 4, text: "Coffee\t\t450 yen", kind: .tableRow,
+        let sources: [ReadingBlock] = [.init(id: 4, text: "Coffee\t\t450 yen each", kind: .tableRow,
             sourceBox: box, sourceCellBoxes: [box, box, box]),
             .init(id: 7, text: "Coffee", sourceBox: box, sourceVertical: true)]
         let plan = LocalImageTranslationPlan(sources)

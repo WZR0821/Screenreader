@@ -5,6 +5,8 @@ import SwiftUI
 struct SpeedLogView: View {
     @State private var records: [SpeedRecord] = []
     @State private var confirmClear = false
+    @State private var diagnostics: [TranslationDiagnostic] = []
+    @State private var clearDiagnostics = false
 
     var body: some View {
         List {
@@ -28,6 +30,20 @@ struct SpeedLogView: View {
                     Text("从开始识字算到译文可以看。操作按钮那一路不含系统弹出窗口本身的时间。记录只存在本机，最多 40 条。")
                 }
             }
+            if !diagnostics.isEmpty {
+                Section {
+                    ForEach(diagnostics.indices, id: \.self) { index in
+                        Text(diagnostics[index].detail).font(.footnote).monospacedDigit()
+                    }
+                    Button("清除诊断", role: .destructive) { clearDiagnostics = true }
+                        .accessibilityIdentifier("clearDiagnostics")
+                } header: { Text("翻译诊断").sectionTitle() } footer: {
+                    Text("仅在本机保留最近 40 条。补跑按去重后的请求计数。清除诊断保留速度记录和历史译文。")
+                }
+            }
+        }
+        .confirmationDialog("仅清除翻译诊断？", isPresented: $clearDiagnostics, titleVisibility: .visible) {
+            Button("清除诊断", role: .destructive) { SpeedLog.clearDiagnostics() }
         }
         .listStyle(.insetGrouped)
         .settingsList().navigationTitle("速度记录").navigationBarTitleDisplayMode(.inline)
@@ -43,9 +59,9 @@ struct SpeedLogView: View {
                 withAnimation(Motion.animation()) { records = [] }
             }
         }
-        .onAppear { records = SpeedLog.all() }
+        .onAppear { records = SpeedLog.all(); diagnostics = SpeedLog.diagnostics() }
         .onReceive(NotificationCenter.default.publisher(for: SpeedLog.changed).receive(on: RunLoop.main)) { _ in
-            records = SpeedLog.all()
+            records = SpeedLog.all(); diagnostics = SpeedLog.diagnostics()
         }
         .accessibilityIdentifier("speedLogList")
     }

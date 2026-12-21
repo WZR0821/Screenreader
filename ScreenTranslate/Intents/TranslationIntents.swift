@@ -200,6 +200,8 @@ struct RecognizeScreenshotTextIntent: AppIntent, ProgressReportingIntent {
             let settings = await SettingsStore.shared.settings
             var snapshot = settings; snapshot.mode = .quick
             let pipeline = TranslationPipeline()
+            await ReaderSession.forgetQuick()
+            guard !image.data.isEmpty else { throw TranslationError.invalidImage }
             let recognized = try await pipeline.recognize(image.data, settings: snapshot)
             // 2.2: 快速 reads the picture once; a second reading with every
             // language only when almost nothing was read.
@@ -213,8 +215,14 @@ struct RecognizeScreenshotTextIntent: AppIntent, ProgressReportingIntent {
             }
             await ReaderSession.rememberQuick(image.data, text: text, source: settings.source)
             return .result(value: text)
-        } catch is CancellationError { throw CancellationError() }
-        catch { throw IntentTranslationWork.displayError(error) }
+        } catch {
+            var trace = TranslationDiagnostic(route: .legacyQuick, module: .quick)
+            trace.failed(error)
+            SpeedLog.diagnose(trace)
+            SpeedLog.endRun()
+            if error is CancellationError { throw CancellationError() }
+            throw IntentTranslationWork.displayError(error)
+        }
     }
 }
 
@@ -245,12 +253,15 @@ struct QuickDocumentIntent: AppIntent {
         let settings = await store.settings
         let source = original.trimmingCharacters(in: .whitespacesAndNewlines)
         let output = translated.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !output.isEmpty else { throw IntentTranslationWork.displayError(TranslationError.emptyResponse) }
-        let target = LanguageIdentification.quickSource(output, enabled: settings.enabledLanguages)
+        guard !source.isEmpty else { throw IntentTranslationWork.displayError(TranslationError.emptyText) }
+        guard !output.isEmpty else {
+            throw IntentTranslationWork.displayError(ReaderRetranslation.Notice(message: "系统未返回译文。请在读屏的快速页检查语言，或复制文字重试。"))
+        }
+        let target = LanguageIdentification.quickSource(output, enabled: settings.enabledLanguages, origin: .external)
         // 操作按钮 set to AI without a model comes here instead (2.2).
         let note = await MainActor.run { settings.actionModule(hasAIKey: !store.apiKey(for: settings.activeID).isEmpty).note }
         var result = TranslationResult(original: source, translated: output,
-            sourceLanguages: LanguageIdentification.quickSource(source, enabled: TargetLanguage.allCases)?.title ?? LanguageDetector.describe(source),
+            sourceLanguages: LanguageIdentification.quickSource(source, enabled: TargetLanguage.allCases, origin: .external)?.title ?? LanguageDetector.describe(source),
             target: target?.title ?? "译文", engine: "系统翻译", elapsed: now.timeIntervalSince(run.start), warning: note)
         result.mode = .quick; result.module = .quick
         let input = await ReaderSession.takeQuick(text: source)
@@ -260,6 +271,11 @@ struct QuickDocumentIntent: AppIntent {
         let record = SpeedRecord(route: route, stages: [("识字", recognized),
             ("系统翻译", recognized == nil ? nil : now.timeIntervalSince(run.lastStep))], total: Date().timeIntervalSince(run.start))
         result.recognitionSeconds = recognized
+        var trace = TranslationDiagnostic(route: .legacyQuick, module: .quick, source: result.detectedSource, target: target)
+        trace.ocr = recognized
+        trace.translation = recognized == nil ? nil : now.timeIntervalSince(run.lastStep)
+        trace.elapsed = record.total
+        SpeedLog.diagnose(trace)
         let final = result
         SpeedLog.add(record); SpeedLog.endRun()
         let saved = await MainActor.run { store.settings.saveRecentResult && (try? store.record(final)) != nil }
@@ -300,6 +316,7 @@ struct CurrentModuleIntent: AppIntent {
             let store = SettingsStore.shared
             return store.settings.actionModule(hasAIKey: !store.apiKey(for: store.settings.activeID).isEmpty).module
         }
+        SpeedLog.diagnose(.init(route: .legacy, module: module))
         return .result(value: module.title)
     }
 }
@@ -317,7 +334,8 @@ struct ImageScreenshotIntent: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult {
-        AppRouter.shared.openImage(image.data)
+        try AppRouter.shared.openImage(image.data)
+        SpeedLog.diagnose(.init(route: .legacyImage, module: .image))
         return .result()
     }
 }
@@ -378,9 +396,10 @@ enum IntentTranslationWork {
     }
 
     static func text(_ text: String, store: SettingsStore,
-                     pipeline: TranslationPipeline = TranslationPipeline(), mode: TranslationMode? = nil) async throws -> (TranslationResult, Bool) {
+                     pipeline: TranslationPipeline = TranslationPipeline(), mode: TranslationMode? = nil,
+                     note: String? = nil) async throws -> (TranslationResult, Bool) {
         let (settings, key) = try await credentials(store: store, mode: mode)
-        let result = try await pipeline.text(text, settings: settings, key: key, origin: .external)
+        let result = try await pipeline.text(text, settings: settings, key: key, initialWarning: note, origin: .external)
         return try await record(result, store: store)
     }
 

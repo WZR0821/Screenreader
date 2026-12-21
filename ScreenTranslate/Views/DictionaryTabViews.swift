@@ -383,11 +383,11 @@ struct WordbookView: View {
                 }
             }
         }
-        .sheet(item: $exportFile) { item in ExportSheet(file: item.url) }
+        .sheet(item: $exportFile) { item in ExportSheet(file: item.url).imageHandoffPresentation() }
         .alert("未能导出生词本", isPresented: Binding(get: { exportError != nil }, set: { if !$0 { exportError = nil } })) {
             Button("好") { exportError = nil }
         } message: { Text(exportError ?? "") }
-        .fullScreenCover(item: $deck) { deck in FlashcardReviewView(words: deck.words) }
+        .fullScreenCover(item: $deck) { deck in FlashcardReviewView(words: deck.words).imageHandoffPresentation() }
     }
 
     private func row(_ word: WordbookEntry) -> some View {

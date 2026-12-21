@@ -92,7 +92,7 @@ struct ImageTranslationView: View {
                                 Button("完成") { expanded = false }.accessibilityIdentifier("closeImageTranslation")
                             }
                         }
-                }
+                }.imageHandoffPresentation()
             }
         }
     }

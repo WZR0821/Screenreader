@@ -122,8 +122,9 @@ enum LanguageIdentification {
     /// the reader to pick a language when it cannot tell, which interrupts
     /// typing; a best guess avoids that for short text too. Nil leaves it to
     /// Apple.
-    static func quickSource(_ text: String, enabled: [TargetLanguage]) -> TargetLanguage? {
-        if case .supported(let language)? = identify(text, origin: .keyboard) { return language }
+    static func quickSource(_ text: String, enabled: [TargetLanguage],
+                            origin: LanguageGuess.Origin = .keyboard) -> TargetLanguage? {
+        if case .supported(let language)? = identify(text, origin: origin) { return language }
         var kana = 0, hangul = 0, han = 0, cyrillic = 0, ascii = 0, latin = 0
         for scalar in text.unicodeScalars {
             switch scalar.value {
@@ -136,9 +137,14 @@ enum LanguageIdentification {
             default: break
             }
         }
-        if kana > 0 { return .japanese }
+        if kana >= 2 || (kana == 1 && han == 0 && latin == 0 && hangul == 0) { return .japanese }
         if hangul > 0 { return .korean }
-        if han > 0 { return LanguageGuess.cjkLanguage(text) ?? (enabled.contains(.traditionalChinese) && !enabled.contains(.simplifiedChinese) ? .traditionalChinese : .simplifiedChinese) }
+        if han > 0 {
+            if let language = LanguageGuess.cjkLanguage(text) { return language }
+            // Shared kanji on an external page need an explicit choice, not a false same-language result.
+            if origin == .external { return nil }
+            return enabled.contains(.traditionalChinese) && !enabled.contains(.simplifiedChinese) ? .traditionalChinese : .simplifiedChinese
+        }
         if cyrillic > 0 { return .russian }
         guard latin > 0 else { return nil }
         #if canImport(NaturalLanguage)

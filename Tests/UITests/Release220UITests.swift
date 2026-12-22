@@ -144,7 +144,13 @@ final class Release220UITests: XCTestCase {
         XCTAssertTrue(apple.waitForExistence(timeout: 5))
         XCTAssertTrue(apple.label.contains("apple"), apple.label)
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH '英语'")).firstMatch.exists)
-        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH '日语'")).firstMatch.exists)
+        if app.keyboards.firstMatch.exists {
+            app.buttons["dismissDictionaryKeyboard"].tap()
+            XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
+        }
+        let japanese = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH '日语'")).firstMatch
+        for _ in 0..<5 where !japanese.exists { app.swipeUp() }
+        XCTAssertTrue(japanese.exists)
         attach("2.2-中文查词")
     }
 

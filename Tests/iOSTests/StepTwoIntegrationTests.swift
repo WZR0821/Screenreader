@@ -227,7 +227,53 @@ extension StepTwoIntegrationTests {
             controller.addUserScript(WKUserScript(source: ReaderPosition.script, injectionTime: .atDocumentEnd,
                                                    forMainFrameOnly: true, in: .defaultClient))
             let web = WKWebView(frame: CGRect(x: 0, y: 0, width: 320, height: 460), configuration: config)
+            // An offscreen web view can finish navigation before it has a scrollable viewport.
+            let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+            let window = UIWindow(windowScene: scene)
+            window.frame = web.frame
+            window.rootViewController = UIViewController()
+            web.scrollView.contentInsetAdjustmentBehavior = .never
+            window.rootViewController?.view.addSubview(web)
+            window.isHidden = false
+            window.layoutIfNeeded()
+            defer { window.isHidden = true }
             web.navigationDelegate = coordinator
+
+            @MainActor func run(_ script: String) async throws -> String {
+                let answer = try await web.callAsyncJavaScript(script, contentWorld: .defaultClient)
+                return try XCTUnwrap(answer as? String)
+            }
+
+            // Wait for geometry only. Never retry a click or move the page to the expected anchor.
+            @MainActor func waitForLayout(_ stage: String) async throws {
+                var previous = ""
+                var stable = 0
+                for _ in 0..<100 {
+                    let geometry = try await run("""
+                        const height = document.documentElement.scrollHeight
+                        if (document.readyState !== 'complete' || document.fonts.status !== 'loaded'
+                            || innerHeight <= 0 || height <= innerHeight) return ''
+                        return [innerWidth, innerHeight, height, scrollY].join(',')
+                        """)
+                    stable = !geometry.isEmpty && geometry == previous ? stable + 1 : 0
+                    if stable >= 2 { return }
+                    previous = geometry
+                    try await Task.sleep(for: .milliseconds(50))
+                }
+                XCTFail("WebKit layout did not settle at \(stage). Last geometry: \(previous)")
+            }
+
+            @MainActor func anchor(_ stage: String, action: String = "") async throws -> String {
+                if !action.isEmpty { _ = try await run(action + "\nreturn 'done'") }
+                try await waitForLayout(stage)
+                let id = try await run("""
+                    return window.readerPosition.current()?.id ??
+                        ('missing, scrollY=' + scrollY + ', viewport=' + innerHeight
+                         + ', height=' + document.documentElement.scrollHeight)
+                    """)
+                return id.hasPrefix("missing,") ? "\(stage): \(id)" : id
+            }
+
             @MainActor func load(_ result: TranslationResult) async throws {
                 var settings = store.settings
                 settings.reader = session.reader
@@ -241,35 +287,25 @@ extension StepTwoIntegrationTests {
                 coordinator.navigation = web.loadHTMLString(String(decoding: page.html, as: UTF8.self), baseURL: nil)
                 for _ in 0..<300 where coordinator.navigation != nil { try await Task.sleep(for: .milliseconds(50)) }
                 XCTAssertNil(coordinator.navigation)
-            }
-            @MainActor func run(_ script: String) async throws -> String {
-                let answer = try await web.callAsyncJavaScript(script, contentWorld: .defaultClient)
-                return try XCTUnwrap(answer as? String)
+                try await waitForLayout("navigation")
             }
             try await load(value)
-            let id = try await run("""
+            let id = try await anchor("initial scroll", action: """
                 const node = document.querySelector('[data-block-id="b16"]')
-                window.scrollTo(0, node.getBoundingClientRect().top + 3)
+                window.scrollBy(0, node.getBoundingClientRect().top + 3)
                 window.dispatchEvent(new Event('scroll'))
-                return window.readerPosition.current().id
                 """)
             XCTAssertEqual(id, "b16")
             for option in ["show-original","show-furigana"] {
-                let after = try await run("""
-                    document.getElementById('\(option)').click()
-                    return window.readerPosition.current().id
-                    """)
-                XCTAssertEqual(after, id)
+                let after = try await anchor(option, action: "document.getElementById('\(option)').click()")
+                XCTAssertEqual(after, id, option)
             }
             XCTAssertTrue(session.originalVisible)
             XCTAssertTrue(session.furiganaVisible)
             XCTAssertEqual(coordinator.anchor?["id"] as? String, id)
             value.blocks?[0].text += String(repeating: "長い文章です。", count: 15)
             try await load(value)
-            let restored = try await run("""
-                await new Promise(done => setTimeout(done, 100))
-                return window.readerPosition.current()?.id ?? ('missing, scrollY=' + scrollY + ', height=' + document.documentElement.scrollHeight)
-                """)
+            let restored = try await anchor("reload")
             XCTAssertEqual(restored, id)
             let offset = try await run("return String(window.readerPosition.current()?.offset)")
             XCTAssertEqual(try XCTUnwrap(Double(offset)), -3, accuracy: 2)
@@ -285,19 +321,15 @@ extension StepTwoIntegrationTests {
                              original: "Item \(index)\t\t500 yen")
             }
             try await load(value)
-            let rows = try await run("""
-                const state = () => window.readerPosition.current()?.id
-                const toggle = document.getElementById('show-original')
+            let first = try await anchor("table source", action: """
                 const row = document.querySelector('tr[data-block-id="b20"]')
                 window.scrollBy(0, row.previousElementSibling.getBoundingClientRect().top + 3)
                 window.dispatchEvent(new Event('scroll'))
-                const positions = [state()]
-                toggle.click()
-                positions.push(state())
-                toggle.click()
-                positions.push(state())
-                return positions.join(',')
                 """)
+            let toggle = "document.getElementById('show-original').click()"
+            let hidden = try await anchor("table translation", action: toggle)
+            let shown = try await anchor("table source restored", action: toggle)
+            let rows = [first, hidden, shown].joined(separator: ",")
             XCTAssertEqual(rows, "b20,b20,b20")
         }
     }

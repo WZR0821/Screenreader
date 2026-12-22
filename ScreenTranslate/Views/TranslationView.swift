@@ -572,17 +572,25 @@ struct TranslationView: View {
 
     // MARK: Shared pieces
 
-    private var aiInputLabel: String {
+    private var aiInputLabels: (full: String, compact: String) {
         if model.imageData != nil && model.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && store.settings.visualProofread {
-            return "原文 · 校对时可能发送图片"
+            return ("原文 · 校对时可能发送图片", "原文 · 可能发图")
         }
-        return "原文 · 仅发送文字"
+        return ("原文 · 仅发送文字", "原文 · 仅发文字")
     }
 
     private var inputHeader: some View {
         let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: ReaderDesign.gap)) : AnyLayout(HStackLayout(spacing: 10))
         return layout {
-            Text(module == .ai ? aiInputLabel : "原文").font(.caption.weight(.medium)).foregroundStyle(.secondary)
+            if module == .ai {
+                let (aiInputLabel, compactLabel) = aiInputLabels
+                Text(typeSize.isAccessibilitySize ? compactLabel : aiInputLabel)
+                    .font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                    .lineLimit(1).minimumScaleFactor(0.75)
+                    .accessibilityLabel(aiInputLabel)
+            } else {
+                Text("原文").font(.caption.weight(.medium)).foregroundStyle(.secondary)
+            }
             if !typeSize.isAccessibilitySize { Spacer() }
             if !model.text.isEmpty {
                 Text("\(model.text.count) / 16000").font(.caption2.monospacedDigit())

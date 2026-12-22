@@ -14,7 +14,7 @@ final class Release250UITests: XCTestCase {
         let a = XCTAttachment(screenshot: app.screenshot())
         a.name = "250-" + title; a.lifetime = .keepAlways; add(a)
     }
-    private func tab(_ title: String) { app.tabBars.buttons[title].tap() }
+    private func tab(_ title: String) { app.selectTab(title) }
     private func back() { app.navigationBars.buttons.firstMatch.tap() }
     private func button(_ id: String) -> XCUIElement { app.buttons[id].firstMatch }
     private func tap(_ id: String) {

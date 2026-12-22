@@ -430,7 +430,7 @@ final class ScreenTranslateUITests: XCTestCase {
         toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
         XCTAssertEqual(toggle.value as? String, "1")
         attach("译文显示自定义")
-        app.tabBars.buttons["翻译"].tap()
+        app.selectTab("翻译")
         app.openTranslationHistory()
         let row = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'historyRow-'" )).firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 5)); row.tap()

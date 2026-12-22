@@ -1,6 +1,20 @@
 import XCTest
 
 extension XCUIApplication {
+    /// On iOS 26 a scrolled tab can collapse the bar to the selected button.
+    @MainActor func selectTab(_ title: String) {
+        let target = tabBars.buttons[title]
+        if !target.exists {
+            let first = tabBars.buttons.firstMatch
+            if first.waitForExistence(timeout: 5), !target.exists { first.tap() }
+        }
+        guard target.waitForExistence(timeout: 5) else {
+            XCTFail("未找到底部标签「\(title)」")
+            return
+        }
+        target.tap()
+    }
+
     /// Waits for a result and leaves it in reading form. Since 1.3.3 原图直译 is
     /// optional: without it the result opens as text and has no picker.
     @MainActor func showReadingPresentation() {

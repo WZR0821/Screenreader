@@ -32,8 +32,8 @@ final class Release120UITests: XCTestCase {
         let chosenParagraph = app.staticTexts["readerParagraphSpacingValue"].label
         XCTAssertGreaterThan(Int(chosenParagraph.split(separator: " ")[0]) ?? 0, 14)
         attach("1.2.0-custom-spacing")
-        app.tabBars.buttons["翻译"].tap()
-        app.tabBars.buttons["设置"].tap()
+        app.selectTab("翻译")
+        app.selectTab("设置")
         reveal(size, towardTop: true)
         XCTAssertEqual(app.staticTexts["readerFontSizeValue"].label, chosenSize)
         reveal(font); XCTAssertTrue(font.label.contains("衬线字体"))

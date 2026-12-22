@@ -24,21 +24,17 @@ final class FuriganaUITests: XCTestCase {
         app.tabBars.buttons["设置"].tap()
         app.buttons["displaySettingsLink"].tap()
         app.buttons["readerSettingsLink"].tap()
-        let setting = app.switches["readerFuriganaToggle"]
-        reveal(app, setting)
-        XCTAssertEqual(setting.value as? String, "1")
-        setting.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
+        changeFurigana(app, from: "1", to: "0")
         app.selectTab("翻译")
         XCTAssertEqual(toggle.value as? String, "关闭")
         XCTAssertEqual(result.label, plain)
         XCTAssertNotEqual(result.value as? String, "假名注音已开启")
         let plainHeight = result.frame.height
         app.selectTab("设置")
-        reveal(app, setting)
-        XCTAssertEqual(setting.value as? String, "0")
-        setting.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
+        changeFurigana(app, from: "0", to: "1")
         let sizePreset = app.segmentedControls["readerTextSizePicker"]
-        reveal(app, sizePreset); sizePreset.buttons["较大"].tap()
+        revealSetting(app, sizePreset, towardTop: true)
+        sizePreset.buttons["较大"].tap()
         capture(app, "日语注音-设置与预览")
         app.selectTab("翻译")
         XCTAssertEqual(toggle.value as? String, "开启")
@@ -76,6 +72,39 @@ final class FuriganaUITests: XCTestCase {
         reveal(app, ending)
         XCTAssertTrue(ending.label.contains("最後"))
         capture(app, "日语注音-表格与末段")
+    }
+
+    @MainActor private func changeFurigana(_ app: XCUIApplication, from old: String, to new: String) {
+        let setting = app.switches["readerFuriganaToggle"]
+        revealSetting(app, setting, towardTop: false)
+        XCTAssertEqual(setting.value as? String, old)
+        let track = setting.frame.width > 100
+            ? setting.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 0.5)).withOffset(CGVector(dx: -46, dy: 0))
+            : setting.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        track.tap()
+        let changed = expectation(for: NSPredicate(format: "value == %@", new), evaluatedWith: setting)
+        wait(for: [changed], timeout: 5)
+    }
+
+    @MainActor private func revealSetting(_ app: XCUIApplication, _ element: XCUIElement, towardTop: Bool) {
+        // A full swipe can move the switch straight from behind the tab bar to behind the navigation bar.
+        // Drag the Form margin, outside both scrollable previews, and stop without momentum.
+        let upper = app.coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.38))
+        let lower = app.coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.65))
+        for _ in 0..<10 {
+            var dragDown = towardTop
+            if element.exists {
+                let frame = element.frame
+                let top = app.navigationBars.firstMatch.frame.maxY + 8
+                let bottom = app.tabBars.firstMatch.frame.minY - 8
+                if frame.minY >= top && frame.maxY <= bottom && element.isHittable { return }
+                if !frame.isEmpty { dragDown = frame.minY < top }
+            }
+            let start = dragDown ? upper : lower
+            start.press(forDuration: 0.08, thenDragTo: dragDown ? lower : upper,
+                        withVelocity: .default, thenHoldForDuration: 0.28)
+        }
+        XCTFail("设置控件未完整滚入导航栏与标签栏之间：\(element)")
     }
 
     @MainActor private func reveal(_ app: XCUIApplication, _ element: XCUIElement) {

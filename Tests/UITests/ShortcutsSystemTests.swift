@@ -80,6 +80,12 @@ final class ShortcutsSystemTests: XCTestCase {
     // and its text child in screen coordinates. Tap the visible label's centre.
     @MainActor private func tapSnippet(_ button: XCUIElement, owner: XCUIApplication) {
         let text = button.staticTexts.firstMatch
+        // During a snippet refresh the button can return before its screen-space label.
+        let deadline = Date().addingTimeInterval(15)
+        while Date() < deadline {
+            if text.exists && !text.frame.isEmpty { break }
+            RunLoop.current.run(until: min(deadline, Date().addingTimeInterval(0.25)))
+        }
         if text.exists && !text.frame.isEmpty {
             let visible = NSPredicate { object, _ in
                 guard let element = object as? XCUIElement else { return false }
@@ -93,7 +99,21 @@ final class ShortcutsSystemTests: XCTestCase {
             XCTAssertTrue(owner.frame.contains(frame))
             owner.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(
                 dx: frame.midX - owner.frame.minX, dy: frame.midY - owner.frame.minY)).tap()
-        } else { button.tap() }
+        } else {
+            XCTAssertTrue(button.isHittable)
+            button.tap()
+        }
+    }
+
+    @MainActor private func openLanguageMenu(_ button: XCUIElement, owner: XCUIApplication, choice: XCUIElement) {
+        tapSnippet(button, owner: owner)
+        // SpringBoard can keep the previous card visible while the intent is running.
+        // Do not tap again: a second tap would close the newly opened menu.
+        let deadline = Date().addingTimeInterval(25)
+        while Date() < deadline {
+            if choice.exists || (button.exists && button.value as? String == "已展开") { return }
+            RunLoop.current.run(until: min(deadline, Date().addingTimeInterval(0.25)))
+        }
     }
 
     @MainActor func testShortcutLanguageCardThenFullText() {
@@ -255,16 +275,18 @@ final class ShortcutsSystemTests: XCTestCase {
                             XCTAssertTrue(owner.buttons["对照"].firstMatch.waitForExistence(timeout: 8))
                             verifyContinuousReading(owner: owner, system: system, app: app)
                         }
-                        tapSnippet(target, owner: owner)
                         let ja = owner.buttons["日语"].firstMatch
+                        openLanguageMenu(target, owner: owner, choice: ja)
                         XCTAssertTrue(ja.waitForExistence(timeout: 10))
                         tapSnippet(ja, owner: owner)
+                        XCTAssertTrue(ja.waitForNonExistence(timeout: 30))
                         let source = owner.buttons.matching(NSPredicate(format: "label BEGINSWITH '原文语言' OR label BEGINSWITH '原（'")).firstMatch
                         XCTAssertTrue(source.waitForExistence(timeout: 8))
-                        tapSnippet(source, owner: owner)
                         let en = owner.buttons["英语"].firstMatch
+                        openLanguageMenu(source, owner: owner, choice: en)
                         XCTAssertTrue(en.waitForExistence(timeout: 8))
                         tapSnippet(en, owner: owner)
+                        XCTAssertTrue(en.waitForNonExistence(timeout: 30))
                         let confirm = owner.buttons["重新翻译"].firstMatch
                         XCTAssertTrue(confirm.waitForExistence(timeout: 8))
                         tapSnippet(confirm, owner: owner)

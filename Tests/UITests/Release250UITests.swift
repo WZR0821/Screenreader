@@ -368,15 +368,23 @@ extension Release250UITests {
         XCTAssertTrue(translate.waitForExistence(timeout: 4))
         translate.tap()
         let system = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-        for surface in [app!, system] {
-            let allow = surface.buttons.matching(NSPredicate(format: "label IN %@", ["继续", "Continue"])).firstMatch
-            if allow.waitForExistence(timeout: 4) {
-                allow.tap()
-                break
-            }
-        }
         let ai = app.segmentedControls.buttons["DeepSeek"].firstMatch
-        let presented = ai.waitForExistence(timeout: 14)
+        let confirmation = NSPredicate(format: "label IN %@", ["继续", "Continue"])
+        let buttons = [app!, system].map { $0.buttons.matching(confirmation).firstMatch }
+        let deadline = Date().addingTimeInterval(16)
+        var presented = false
+        while Date() < deadline {
+            if ai.exists { presented = true; break }
+            // The first-use prompt can appear in either hierarchy after the sheet opens.
+            for allow in buttons {
+                if Date() >= deadline { break }
+                if allow.exists && allow.isHittable {
+                    allow.tap()
+                    break
+                }
+            }
+            RunLoop.current.run(until: min(deadline, Date().addingTimeInterval(0.25)))
+        }
         let hierarchy = XCTAttachment(string: app.debugDescription + "\n" + system.debugDescription)
         hierarchy.name = "默认翻译扩展层级"; hierarchy.lifetime = .keepAlways; add(hierarchy)
         shot("默认翻译扩展")

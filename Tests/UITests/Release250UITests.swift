@@ -5,10 +5,20 @@ final class Release250UITests: XCTestCase {
     private var app: XCUIApplication!
     private func start(_ extra: [String] = []) {
         continueAfterFailure = false
+        // An aborted test can leave the simulator in landscape.
+        XCUIDevice.shared.orientation = .portrait
         app = XCUIApplication()
         app.launchArguments = ["--ui-test"] + extra
         app.launch()
+        waitForPortrait()
         XCTAssertTrue(app.tabBars.buttons["设置"].waitForExistence(timeout: 12))
+    }
+    private func waitForPortrait() {
+        let deadline = Date().addingTimeInterval(5)
+        while app.frame.height <= app.frame.width && Date() < deadline {
+            RunLoop.current.run(until: min(deadline, Date().addingTimeInterval(0.1)))
+        }
+        XCTAssertGreaterThan(app.frame.height, app.frame.width)
     }
     private func shot(_ title: String) {
         let a = XCTAttachment(screenshot: app.screenshot())
@@ -952,7 +962,10 @@ extension Release250UITests {
 
     func testStepThreeLandscapeInputAndKeyboardDismissal() {
         start(["--fixture-reduced"])
-        defer { XCUIDevice.shared.orientation = .portrait }
+        defer {
+            XCUIDevice.shared.orientation = .portrait
+            waitForPortrait()
+        }
         let editor = app.textViews["sourceEditor"]
         XCTAssertTrue(editor.waitForExistence(timeout: 8))
         editor.tap()
@@ -964,8 +977,20 @@ extension Release250UITests {
         }
         XCTAssertGreaterThan(app.frame.width, app.frame.height)
         if button("完成").isHittable { tap("完成") }
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
+        let scroll = app.scrollViews["translationScroll"].firstMatch
+        XCTAssertTrue(scroll.waitForExistence(timeout: 5))
         let action = button("translateButton")
-        for _ in 0..<5 where !action.isHittable { app.swipeUp() }
+        let tree = XCTAttachment(string: app.debugDescription)
+        tree.name = "横屏收键盘后"; tree.lifetime = .keepAlways; add(tree)
+        // Drag in the outer scroll view's padding, clear of the editor and both bars.
+        let bounds = scroll.frame
+        let edge = (editor.frame.minX - bounds.minX - 8) / bounds.width
+        for _ in 0..<5 where !action.isHittable {
+            let from = scroll.coordinate(withNormalizedOffset: CGVector(dx: edge, dy: 0.75))
+            let to = scroll.coordinate(withNormalizedOffset: CGVector(dx: edge, dy: 0.30))
+            from.press(forDuration: 0.05, thenDragTo: to, withVelocity: .slow, thenHoldForDuration: 0.2)
+        }
         XCTAssertTrue(action.isHittable)
         XCTAssertTrue(action.isEnabled)
         XCTAssertLessThanOrEqual(action.frame.maxX, app.frame.width)

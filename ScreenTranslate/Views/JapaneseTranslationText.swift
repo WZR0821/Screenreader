@@ -10,7 +10,10 @@ struct JapaneseTranslationText: View {
     var heading = false
     var semibold = false
     var medium = false
+    var quiet = false
     var alignment: NSTextAlignment = .natural
+    /// The amount in it may have been misread: a sign right behind it.
+    var checksAmount = false
     @Environment(\.colorScheme) private var colorScheme
     @State private var readings: [JapaneseFurigana.Annotation] = []
     @State private var annotatedText = ""
@@ -21,16 +24,17 @@ struct JapaneseTranslationText: View {
             if enabled, annotatedText == text, !readings.isEmpty {
                 let content = RubyTextLayout.attributed(text, annotations: readings,
                     reader: reader, scale: textScale, heading: heading, semibold: semibold, medium: medium,
-                    alignment: alignment, dark: colorScheme == .dark)
+                    quiet: quiet, alignment: alignment, dark: colorScheme == .dark, checksAmount: checksAmount)
                 RubyTextRepresentable(content: content)
                     .alignmentGuide(.firstTextBaseline) { [input = RubyBaseline(content)] dimensions in
                         input.baseline(width: dimensions.width)
                     }
-                    .accessibilityLabel(text).accessibilityValue("假名注音已开启")
+                    .accessibilityLabel(checksAmount ? text + "，" + AmountSign.label : text).accessibilityValue("假名注音已开启")
                     .contextMenu { Button("复制这段译文", systemImage: "doc.on.doc") { UIPasteboard.general.string = text } }
             } else {
-                Text(text).font(reader.displayFont(scale: textScale, heading: heading))
+                AmountSign.text(text, checks: checksAmount).font(reader.displayFont(scale: textScale, heading: heading))
                     .fontWeight(semibold ? .semibold : (heading ? .semibold : (reader.emphasized || medium ? .medium : .regular)))
+                    .foregroundStyle(quiet ? .secondary : .primary)
                     .lineSpacing(reader.lineSpacing * textScale)
                     .multilineTextAlignment(alignment == .right ? .trailing : (alignment == .center ? .center : .leading))
                     .textSelection(.enabled)
@@ -68,15 +72,18 @@ enum RubyTextLayout {
         return height - origin.y + 2
     }
 
+    static func font(_ reader: ReaderPreferences, size: Double, weight: UIFont.Weight? = nil) -> UIFont {
+        let design: UIFontDescriptor.SystemDesign = reader.font == .serif ? .serif : (reader.font == .rounded ? .rounded : .default)
+        let base = UIFont.systemFont(ofSize: size, weight: weight ?? (reader.emphasized ? .medium : .regular))
+        return UIFont(descriptor: base.fontDescriptor.withDesign(design) ?? base.fontDescriptor, size: size)
+    }
+
     static func attributed(_ text: String, annotations: [JapaneseFurigana.Annotation], reader: ReaderPreferences,
                            scale: Double = 1, heading: Bool = false, semibold: Bool = false, medium: Bool = false,
-                           alignment: NSTextAlignment = .natural, dark: Bool = false) -> NSAttributedString {
+                           quiet: Bool = false, alignment: NSTextAlignment = .natural, dark: Bool = false, checksAmount: Bool = false) -> NSAttributedString {
         let size = (reader.fontSize + (heading ? 3 : 0)) * scale
-        let weight: UIFont.Weight = heading || semibold ? .semibold : (reader.emphasized || medium ? .medium : .regular)
-        let design: UIFontDescriptor.SystemDesign = reader.font == .serif ? .serif : (reader.font == .rounded ? .rounded : .default)
-        let base = UIFont.systemFont(ofSize: size, weight: weight)
-        let font = UIFont(descriptor: base.fontDescriptor.withDesign(design) ?? base.fontDescriptor, size: size)
-        let color = UIColor.label.resolvedColor(with: UITraitCollection(userInterfaceStyle: dark ? .dark : .light))
+        let font = font(reader, size: size, weight: heading || semibold ? .semibold : (reader.emphasized || medium ? .medium : .regular))
+        let color = (quiet ? UIColor.secondaryLabel : .label).resolvedColor(with: UITraitCollection(userInterfaceStyle: dark ? .dark : .light))
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineSpacing = reader.lineSpacing * scale; paragraph.alignment = alignment
         let value = NSMutableAttributedString(string: text, attributes: [.font: font, .foregroundColor: color, .paragraphStyle: paragraph,
@@ -85,6 +92,11 @@ enum RubyTextLayout {
             let ruby = CTRubyAnnotationCreateWithAttributes(.center, .none, .before, annotation.reading as CFString,
                 [kCTRubyAnnotationSizeFactorAttributeName: 0.5, kCTForegroundColorAttributeName: color.cgColor] as CFDictionary)
             value.addAttribute(NSAttributedString.Key(kCTRubyAnnotationAttributeName as String), value: ruby, range: annotation.range)
+        }
+        if checksAmount {
+            let at = NSRange(OCRCurrencyReview.markPosition(in: text)..., in: text).location
+            value.insert(NSAttributedString(string: " \u{26A0}\u{FE0E}", attributes: [.font: font, .foregroundColor: UIColor.systemOrange,
+                                                                                      .paragraphStyle: paragraph]), at: at)
         }
         return value
     }
@@ -132,6 +144,19 @@ final class RubyTextCanvas: UIView {
         context.translateBy(x: 0, y: bounds.height); context.scaleBy(x: 1, y: -1)
         CTFrameDraw(textFrame(size: bounds.size), context)
         context.restoreGState()
+    }
+}
+
+/// The sign behind an amount that may have been misread (3.0.0 (54)); it was
+/// a line of its own above the text, which moved everything below it.
+enum AmountSign {
+    static let label = "请核对本行金额"
+
+    static func text(_ value: String, checks: Bool) -> Text {
+        guard checks else { return Text(verbatim: value) }
+        let at = OCRCurrencyReview.markPosition(in: value)
+        let sign = Text(Image(systemName: "exclamationmark.triangle.fill")).foregroundStyle(.orange).accessibilityLabel(label)
+        return Text(verbatim: String(value[..<at]) + "\u{2009}") + sign + Text(verbatim: String(value[at...]))
     }
 }
 

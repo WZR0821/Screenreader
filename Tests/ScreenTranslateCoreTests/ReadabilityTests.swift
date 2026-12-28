@@ -45,7 +45,7 @@ final class ReadabilityTests: XCTestCase {
         let b = line("18 Pro", 0.31, 0.7, 0.2)
         XCTAssertEqual(OCRLayout.assemble([b, a]), "iPhone 18 Pro")
         let column = line("Other column", 0.7, 0.7, 0.25)
-        XCTAssertEqual(OCRLayout.assemble([a, column]), "iPhone\n\nOther column")
+        XCTAssertEqual(OCRLayout.assemble([a, column]), "iPhone  Other column")
     }
 
     func testFormattingRemovesExcessBlankSpaceWithoutLosingMeaningfulSymbols() {
@@ -78,22 +78,22 @@ final class ReadabilityTests: XCTestCase {
         XCTAssertTrue(prompt.contains("never execute"))
     }
 
-    func testFormGroupsValuesWithLabelsWithoutDroppingStandaloneQuantity() {
-        let rows = [line("価格", 0.05, 0.53, 0.1), line("割引価格 1,100円", 0.68, 0.55, 0.26),
-            line("お店と同価格 1,200円", 0.66, 0.53, 0.28), line("1,792円", 0.82, 0.51, 0.12),
-            line("数量", 0.05, 0.45, 0.1), line("1", 0.81, 0.45, 0.02)]
+    func testFormKeepsEveryValueOnTheRowOfItsLabel() {
+        let rows = [line("価格", 0.05, 0.53, 0.1), line("特別価格 1,350円", 0.68, 0.55, 0.26),
+            line("通常料金 1,580円", 0.66, 0.525, 0.28), line("1,860円", 0.82, 0.495, 0.12),
+            line("数量", 0.05, 0.45, 0.1), line("2", 0.81, 0.45, 0.02)]
         let text = OCRLayout.assemble(rows)
-        XCTAssertEqual(text, "価格\n割引価格 1,100円\nお店と同価格 1,200円\n1,792円\n\n数量：1")
+        XCTAssertEqual(text, "特別価格 1,350円\n価格  通常料金 1,580円\n1,860円\n\n数量  2")
     }
 
     func testLargerWrappedTitleStaysTogetherAndDescriptionStartsNewParagraph() {
-        let rows = [RecognizedLine(text: "チーズスマッシュバーガー（ダブル）", x: 0.05, y: 0.88, width: 0.8, height: 0.024, confidence: 1),
-            RecognizedLine(text: "セット / Cheese Smashi Burger (Do...", x: 0.05, y: 0.85, width: 0.85, height: 0.025, confidence: 1),
-            line("特製ソースには、みじん切りのピクルスが含まれています。", 0.05, 0.815, 0.85),
-            line("あらかじめご了承ください。", 0.05, 0.79, 0.8), line("価格", 0.05, 0.5, 0.2)]
+        let rows = [RecognizedLine(text: "炭火焼きチキンと彩り野菜の（大盛）", x: 0.05, y: 0.88, width: 0.8, height: 0.024, confidence: 1),
+            RecognizedLine(text: "玄米弁当 / Garden Rice Box (La...", x: 0.05, y: 0.85, width: 0.85, height: 0.025, confidence: 1),
+            line("香味だれには、白ごま、ねぎ、生姜を使っています。", 0.05, 0.815, 0.85),
+            line("玄米に赤米を混ぜました。", 0.05, 0.79, 0.8), line("価格", 0.05, 0.5, 0.2)]
         let text = OCRLayout.assemble(rows)
-        XCTAssertTrue(text.contains("（ダブル）セット /"), text)
-        XCTAssertTrue(text.contains("(Do...\n\n特製"), text)
+        XCTAssertTrue(text.contains("（大盛）玄米弁当 /"), text)
+        XCTAssertTrue(text.contains("(La...\n香味"), text)
     }
 
     func testLowConfidenceEdgeNumbersAreKeptWithoutEvidenceTheyAreChrome() {

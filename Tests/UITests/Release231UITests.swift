@@ -13,11 +13,8 @@ final class Release231UITests: XCTestCase {
         let dark = ProcessInfo.processInfo.environment["SCREENREADER_UI_DARK"] == "1" ? ["--fixture-dark"] : []
         app.launchArguments = ["--ui-test", "--fixture-image", fixture, "--fixture-image-system", "--fixture-reader-collapsed"] + dark
         app.launch()
-        app.tabBars.buttons["翻译"].tap()
-        app.segmentedControls["translationModePicker"].buttons["识图"].tap()
-        let open = app.buttons["openCurrentImage"]
-        XCTAssertTrue(open.waitForExistence(timeout: 5))
-        open.tap()
+        app.selectTab("翻译")
+        app.switchTranslationMode("image")
     }
 
     @MainActor private func attach(_ name: String) {

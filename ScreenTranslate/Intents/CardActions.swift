@@ -181,6 +181,7 @@ enum CardTranslation {
                 value.engine = cached.engine ?? "系统翻译"
                 value.translated = cached.text
                 value.blocks = cached.blocks
+                value.warning = LanguageIdentification.joined(note, ProfessionalLayout.numberMismatchWarning(for: cached.blocks ?? []))
                 value.requestSeconds = Date().timeIntervalSince(start)
             } else {
                 let output: SystemTranslationOutput
@@ -226,11 +227,7 @@ enum CardTranslation {
         }
         try Task.checkCancellation()
         value.elapsed = Date().timeIntervalSince(screenshotStart ?? start)
-        if let recognition {
-            value.uncertainOCR = recognition.lowConfidence
-            if recognition.lowConfidence { value.warning = LanguageIdentification.joined(value.warning, TranslationResult.lowConfidenceNote) }
-            value.markAmounts(recognition.suspectAmounts)
-        }
+        recognition?.applyNotices(to: &value)
         if !loggedBySystem { trace(value, route: route) }
         SpeedLog.add(speed(value, route: route))
         if !value.incomplete, store.settings.saveRecentResult {

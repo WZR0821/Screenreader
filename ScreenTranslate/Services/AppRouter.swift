@@ -111,6 +111,13 @@ final class AppRouter: ObservableObject {
     /// 2.3: a result to open from its notification. Without one (the
     /// history is off, or it was a notice) the translation page opens.
     @Published var pendingResult: UUID?
+    /// 3.0.0 (55): "管理语言" in the language picker opens 设置 › 语言.
+    @Published var openLanguagesInSettings = false
+
+    func openLanguagesSettings() {
+        openLanguagesInSettings = true
+        tab = .settings
+    }
 
     func openResult(_ id: UUID?) {
         reader = nil

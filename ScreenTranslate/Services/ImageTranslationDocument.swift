@@ -28,9 +28,7 @@ enum ImageTranslationDocument {
         var overflowLinks: [String] = []
         let erased = scene.patch != nil
         let canvas = CGSize(width: width, height: height)
-        let measured = items.indices.map { index in
-            ImageTranslationLayout.placement(of: items[index], in: canvas, room: index < scene.rooms.count ? scene.rooms[index] : .none)
-        }
+        let measured = ImageTranslationLayout.placements(for: items, in: canvas, rooms: scene.rooms)
         func annotations(_ item: ImageTranslationLayout.Item) -> [JapaneseFurigana.Annotation] {
             japanese ? JapaneseFurigana.annotations(for: item.text) : []
         }
@@ -139,8 +137,9 @@ enum ImageTranslationDocument {
     .presentation-control label { flex:1; text-align:center; padding:12px 6px; cursor:pointer; border-radius:8px; }
     #presentation-image:checked ~ .presentation-control label[for="presentation-image"], #presentation-reading:checked ~ .presentation-control label[for="presentation-reading"] { background:var(--paper); box-shadow:0 1px 3px #0002; }
     .presentation-input:focus-visible ~ .presentation-control { outline:2px solid var(--accent); }
-    #presentation-image:checked ~ main, #presentation-image:checked ~ .original, #presentation-image:checked ~ .original-toggle { display:none; }
+    #presentation-image:checked ~ main, .reader:has(#presentation-image:checked) :is(.original, .original-toggle, #show-original) { display:none; }
     #presentation-reading:checked ~ .image-pane { display:none; }
+    #presentation-reading:checked ~ main { margin-top:16px; }
     .image-actions { display:flex; justify-content:space-between; gap:8px; align-items:center; font:12px/1.5 \(WebFonts.systemShort); color:var(--muted); }
     .image-actions label { display:inline-flex; min-height:44px; align-items:center; padding:0 8px; cursor:pointer; }
     #image-original:checked ~ .image-actions label { color:var(--accent); font-weight:600; }
@@ -169,7 +168,6 @@ enum ImageTranslationDocument {
     .image-detail header { position:sticky; top:0; background:var(--paper); display:flex; justify-content:space-between; align-items:center; gap:12px; }
     .image-detail header label { display:inline-flex; align-items:center; min-height:44px; color:var(--accent); cursor:pointer; }
     .image-detail h2 { font-size:13px; color:var(--muted); font-weight:500; margin:16px 0 8px; }
-    #show-furigana:checked ~ .image-pane ruby { display:revert; }
-    #show-furigana:checked ~ .image-pane rt { display:revert; }
+    .reader:has(#show-furigana:checked) .image-pane :is(ruby,rt) { display:revert; }
     """
 }

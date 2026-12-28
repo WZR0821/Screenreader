@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// When a word's page starts AI 查词 by itself.
 enum DictionaryAIStart: String, Hashable {
@@ -14,283 +15,1151 @@ enum DictionaryAIStart: String, Hashable {
 struct DictionaryRoute: Hashable, Identifiable {
     var word: String
     var ai: DictionaryAIStart = .never
-    var id: String { word + "|" + ai.rawValue }
+    var context: String? = nil
+    var sourceID: String? = nil
+    var id: String { word + "|" + ai.rawValue + "|" + (sourceID ?? "") }
 }
 
-/// The 词典 tab, first in the tab bar: a large search field, what it finds,
-/// and 最近查过 underneath, as a system list (swipe a row to delete it).
-/// Chinese finds the English and Japanese words that mean it (2.2).
+/// Destination for pushing a bundled entry with zoom transition.
+private struct EntryRoute: Hashable, Identifiable {
+    let entry: DictionaryEntry
+    let sourceID: String
+    var id: String { entry.id + "|" + sourceID }
+    func hash(into hasher: inout Hasher) { hasher.combine(id) }
+}
+
+/// The redesigned 词典 tab (3.0.0 (55), 08–10):
+/// - Shared orange dividing line (172 when idle or listing multiple results;
+///   smoothly shifts down to ~310 when a single entry matches after a 0.4s pause).
+/// - Dictionary only: search, entry detail, recent lookups, and 收藏 (no review/Anki/word-of-day).
 struct DictionaryTabView: View {
     @Environment(\.appTheme) private var theme
+    @Environment(\.readerReduceMotion) private var reduceMotion
     @ObservedObject var dictionary = DictionaryService.shared
     @ObservedObject var store: SettingsStore
+    @ObservedObject private var router = AppRouter.shared
+    @ObservedObject private var stage = SplitStageCoordinator.shared
+
     @State private var query = ""
     @State private var results = DictionarySearchResults()
     @State private var searching = false
-    @State private var route: DictionaryRoute?
-    @FocusState private var focused: Bool
+    @State private var expandedEntry: DictionaryEntry? = nil
+    @State private var measuredHeadHeight: CGFloat = 0
+    @State private var headwordRevealed = false
+    @State private var wordRoute: DictionaryRoute? = nil
+    @State private var entryRoute: EntryRoute? = nil
+    @State private var showFavorites = false
     @State private var clearRecents = false
+    @State private var keyboardHeight: CGFloat = 0
+    @FocusState private var focused: Bool
+    @Namespace private var zoomNamespace
 
     private var term: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var isCompactHeader: Bool { focused || keyboardHeight > 0 || !term.isEmpty }
+
+    /// Exact single match in `results.direct` (headword, reading, alternate form, or inflected form).
+    private var exactSingleMatch: DictionaryEntry? {
+        guard !term.isEmpty else { return nil }
+        let lower = term.lowercased()
+        let exact = results.direct.filter { entry in
+            entry.headword.lowercased() == lower
+                || (entry.language == .japanese && entry.reading == term)
+                || entry.otherForms.contains { $0.lowercased() == lower }
+                || entry.note != nil
+        }
+        if exact.count == 1 { return exact[0] }
+        return nil
+    }
+
+    /// Remaining direct matches when `expandedEntry` is already hoisted above the line.
+    private var similarMatches: [DictionaryEntry] {
+        guard let expandedEntry else { return Array(results.direct.prefix(30)) }
+        return Array(results.direct.filter { $0.id != expandedEntry.id }.prefix(12))
+    }
 
     var body: some View {
         NavigationStack {
-            List {
-                Section {
-                    DictionarySearchField(query: $query, focused: $focused, submit: submit)
-                        .listRowInsets(EdgeInsets())
-                        .listRowBackground(Color.clear)
-                    if dictionary.store.languages.isEmpty {
-                        Text("词库没有装好，请重新安装读屏。").font(.footnote).foregroundStyle(.secondary)
-                            .listRowBackground(Color.clear)
-                    }
-                }
-                .listSectionSpacing(8)
-                if term.isEmpty { history } else { found }
+            SplitStageView(tab: .dictionary) { metrics in
+                upperContent(metrics)
+            } lower: { metrics in
+                lowerContent(metrics)
+            } overlay: { _ in
+                EmptyView()
             }
-            .listStyle(.insetGrouped)
-            .scrollContentBackground(.hidden)
-            .dictionaryTextSize()
-            .pageBackground()
-            .scrollDismissesKeyboard(.interactively)
-            .motion(.snappy(duration: 0.28), value: results)
-            .motion(.snappy(duration: 0.28), value: dictionary.history)
-            .navigationTitle("词典")
-            .onDisappear { focused = false }
+            .onDisappear {
+                focused = false
+                keyboardHeight = 0
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in
+                guard let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
+                let overlap = max(0, UIScreen.main.bounds.height - frame.minY)
+                if abs(keyboardHeight - overlap) > 1 { keyboardHeight = overlap }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+                if keyboardHeight != 0 { keyboardHeight = 0 }
+            }
             .toolbar {
                 ToolbarItemGroup(placement: .keyboard) {
                     Spacer()
-                    Button("完成") { focused = false }.accessibilityIdentifier("dismissDictionaryKeyboard")
+                    Button("完成") { focused = false }
+                        .accessibilityIdentifier("dismissDictionaryKeyboard")
                 }
             }
-            .toolbar {
-                ToolbarItemGroup(placement: .topBarTrailing) {
-                    DictionaryTextSizeButton()
-                    NavigationLink { WordbookView() } label: { Image(systemName: "star") }
-                        .tint(theme.accent)
-                        .accessibilityLabel("生词本").accessibilityIdentifier("openWordbook")
+            .navigationDestination(item: $wordRoute) { route in
+                zoomedDestination(sourceID: route.sourceID) {
+                    DictionaryWordPage(word: route.word, context: route.context, ai: route.ai, store: store)
                 }
             }
-            .navigationDestination(item: $route) { route in
-                DictionaryWordPage(word: route.word, ai: route.ai, store: store)
+            .navigationDestination(item: $entryRoute) { route in
+                zoomedDestination(sourceID: route.sourceID) {
+                    DictionaryEntryPage(entry: route.entry, store: store)
+                }
+            }
+            .navigationDestination(isPresented: $showFavorites) {
+                zoomedDestination(sourceID: "favorites-button") {
+                    WordbookView(store: store)
+                }
             }
             .task(id: term) {
-                guard !term.isEmpty else { results = DictionarySearchResults(); searching = false; return }
-                searching = true
-                try? await Task.sleep(for: .milliseconds(150))
-                guard !Task.isCancelled else { return }
-                let found = await dictionary.search(term)
-                guard !Task.isCancelled else { return }
-                results = found; searching = false
+                await runSearch(for: term)
+            }
+            .onAppear {
+                updateLinePosition(animated: false)
+            }
+            .onChange(of: focused) { _, _ in
+                updateLinePosition(animated: true, duration: 0.32)
+            }
+            .onChange(of: keyboardHeight > 0) { _, _ in
+                updateLinePosition(animated: true, duration: 0.32)
+            }
+            .onChange(of: measuredHeadHeight) { _, _ in
+                if expandedEntry != nil {
+                    updateLinePosition(animated: true, duration: 0.32)
+                }
+            }
+            .onChange(of: router.tab) { _, newTab in
+                if newTab == .dictionary {
+                    updateLinePosition(animated: false)
+                }
+            }
+            .lineConfirmSheet(
+                isPresented: $clearRecents,
+                title: "清除最近查过？",
+                message: "最近查过的词会被清空，不会影响已收藏的词。",
+                cancelTitle: "先不清",
+                confirmTitle: "清除",
+                isDestructive: true,
+                confirmIdentifier: "confirmClearDictionaryHistory"
+            ) {
+                dictionary.clearHistory()
+                LineToastCenter.shared.show("已清除最近查过", systemImage: "checkmark")
+            }
+            .lineToastHost(bottomOffset: 112)
+        }
+    }
+
+    @ViewBuilder
+    private func zoomedDestination<Content: View>(sourceID: String?, @ViewBuilder content: () -> Content) -> some View {
+        if let sourceID, !reduceMotion {
+            content().navigationTransition(.zoom(sourceID: sourceID, in: zoomNamespace))
+        } else {
+            content()
+        }
+    }
+
+    // MARK: - Upper Dark Half
+
+    private func upperContent(_ metrics: SplitStageGeometry) -> some View {
+        let headerTop = metrics.headerTop
+        let compact = isCompactHeader
+        let titleSize: CGFloat = compact ? 28 : 46
+        let titleTop: CGFloat = compact ? headerTop + 6 : headerTop + 9
+        let buttonsTop: CGFloat = compact ? headerTop - 2 : headerTop + 13
+        let searchTop: CGFloat = compact ? headerTop + 51 : headerTop + 91
+        let searchHeight: CGFloat = compact ? 54 : 58
+        let headTop: CGFloat = searchTop + searchHeight + 14
+
+        return ZStack(alignment: .topLeading) {
+            // Title (46pt bold idle -> 28pt bold compact) + two 48pt circular buttons
+            HStack(alignment: .center, spacing: 8) {
+                Text("词典")
+                    .font(.system(size: titleSize, weight: .bold))
+                    .tracking(-0.5)
+                    .foregroundStyle(theme.upperText)
+                    .padding(.leading, 6)
+                    .accessibilityAddTraits(.isHeader)
+
+                Spacer()
+            }
+            .offset(y: titleTop)
+            .padding(.horizontal, 16)
+            .animation(reduceMotion ? nil : SplitStageCoordinator.lineAnimation(duration: 0.32), value: compact)
+
+            HStack(spacing: 8) {
+                Spacer()
+                DictionaryTextSizeButton(onDarkSurface: true)
+
+                Button {
+                    focused = false
+                    showFavorites = true
+                } label: {
+                    Image(systemName: "star")
+                }
+                .buttonStyle(LineCircleButtonStyle(onDarkSurface: true, diameter: 48, iconSize: 20))
+                .matchedTransitionSource(id: "favorites-button", in: zoomNamespace)
+                .accessibilityLabel("收藏")
+                .accessibilityIdentifier("openWordbook")
+            }
+            .padding(.horizontal, 18)
+            .offset(y: buttonsTop)
+            .animation(reduceMotion ? nil : SplitStageCoordinator.lineAnimation(duration: 0.32), value: compact)
+
+            // Search bar (58pt idle / 54pt compact, corner radius 19, 20pt text, orange focus line)
+            HStack(spacing: 12) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 19, weight: .medium))
+                    .foregroundStyle(theme.upperText.opacity(0.80))
+                    .accessibilityHidden(true)
+
+                TextField(
+                    "",
+                    text: $query,
+                    prompt: Text("输入英语、日语或中文").foregroundStyle(theme.upperText.opacity(0.75))
+                )
+                .scaledFont(size: 20, relativeTo: .body, maxSize: 26)
+                .foregroundStyle(theme.upperText)
+                .tint(theme.scanLine)
+                .focused($focused)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .submitLabel(.search)
+                .onSubmit(submit)
+                .accessibilityIdentifier("dictionarySearchField")
+
+                if !query.isEmpty {
+                    Button {
+                        query = ""
+                        focused = true
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(theme.upperSecondary)
+                            .frame(width: 40, height: 40)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("清除输入")
+                    .accessibilityIdentifier("clearDictionarySearch")
+                }
+            }
+            .lineInputField(isFocused: focused, onDarkSurface: true, height: searchHeight, cornerRadius: 19)
+            .contentShape(Rectangle())
+            .onTapGesture { focused = true }
+            .padding(.horizontal, 16)
+            .offset(y: searchTop)
+            .animation(reduceMotion ? nil : SplitStageCoordinator.lineAnimation(duration: 0.32), value: compact)
+
+            // Hoisted single-match headword block (09词典-查到就显示.png)
+            if let entry = expandedEntry {
+                DictionaryDarkHeadwordBlock(entry: entry, searchTerm: term)
+                    .dictionaryTextSize()
+                    .padding(.horizontal, 22)
+                    .background {
+                        GeometryReader { geo in
+                            Color.clear
+                                .onAppear { measuredHeadHeight = geo.size.height }
+                                .onChange(of: geo.size.height) { _, h in measuredHeadHeight = h }
+                        }
+                    }
+                    .opacity(headwordRevealed || reduceMotion ? 1 : 0)
+                    .offset(y: headTop + (headwordRevealed || reduceMotion ? 0 : 10))
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.26), value: headwordRevealed)
+            }
+        }
+        .frame(width: metrics.size.width, height: max(0, metrics.lineY), alignment: .topLeading)
+    }
+
+    // MARK: - Lower Surface Half
+
+    private func lowerContent(_ metrics: SplitStageGeometry) -> some View {
+        // Round 3 1.2: keyboardFrameEnd already includes the keyboard accessory toolbar ("完成"),
+        // so only add 8pt breathing room instead of subtracting an extra 56pt.
+        let keyboardClearance: CGFloat = keyboardHeight > 0 ? keyboardHeight + 8 : 0
+        let availableHeight = max(80, metrics.size.height - metrics.lowerTopY - keyboardClearance)
+        return ScrollView(showsIndicators: false) {
+            VStack(alignment: .leading, spacing: 0) {
+                if dictionary.store.languages.isEmpty {
+                    Text("词库没有装好，请重新安装读屏。")
+                        .font(.footnote)
+                        .foregroundStyle(theme.lowerSecondary)
+                        .padding(.top, 16)
+                }
+
+                if term.isEmpty {
+                    recentHistorySection
+                } else {
+                    searchResultsSection
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.bottom, keyboardHeight > 0 ? 16 : max(metrics.bottomInset, 24) + 32)
+            .dictionaryTextSize()
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .frame(maxWidth: .infinity, maxHeight: keyboardHeight > 0 ? availableHeight : .infinity, alignment: .top)
+        .clipped()
+    }
+
+    // MARK: - Recent Lookups (08词典-最近查过.png)
+
+    @ViewBuilder
+    private var recentHistorySection: some View {
+        if dictionary.history.isEmpty {
+            Text("查过的词会留在这里。")
+                .font(.subheadline)
+                .foregroundStyle(theme.lowerSecondary)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 48)
+                .accessibilityIdentifier("dictionaryEmptyHistory")
+        } else {
+            HStack {
+                Text("最近查过")
+                    .scaledFont(size: 14, relativeTo: .footnote, maxSize: 22)
+                    .foregroundStyle(theme.lowerSecondary)
+                    .accessibilityAddTraits(.isHeader)
+                Spacer()
+                Button("清除") {
+                    clearRecents = true
+                }
+                .scaledFont(size: 15, weight: .semibold, relativeTo: .footnote, maxSize: 22)
+                .foregroundStyle(theme.lowerAccent)
+                .accessibilityIdentifier("clearDictionaryHistory")
+            }
+            .padding(.horizontal, 4)
+            .padding(.top, 16)
+            .padding(.bottom, 7)
+
+            VStack(spacing: 0) {
+                ForEach(Array(dictionary.history.enumerated()), id: \.element.id) { index, item in
+                    let sourceID = "recent-\(item.id)"
+                    let lang: DictionaryLanguage = item.id.hasPrefix("ja:") || DictionaryStore.isJapaneseOrKanji(item.headword) ? .japanese : .english
+                    let parsed = HistoryFormatting.splitPartOfSpeech(from: item.meaning, explicitPOS: item.partOfSpeech, maxSenses: 3)
+                    let saved = dictionary.wordbook.contains { $0.id == item.id || $0.headword == item.headword }
+                    SwipeToDeleteRow(onDelete: { dictionary.removeHistory(item.id) }, onOpen: {
+                        focused = false
+                        wordRoute = DictionaryRoute(word: item.headword, ai: item.viaAI ? .always : .never, sourceID: sourceID)
+                    }) { open in
+                        Button(action: open) {
+                            DictionarySplitRow(
+                                language: lang,
+                                headword: item.headword,
+                                reading: item.reading,
+                                partOfSpeech: parsed.pos,
+                                meaning: parsed.body,
+                                viaAI: item.viaAI,
+                                isSaved: saved,
+                                timeText: item.date.map { HistoryFormatting.relativeTime($0) }
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .matchedTransitionSource(id: sourceID, in: zoomNamespace)
+                        .accessibilityIdentifier("dictionaryHistory-" + item.headword)
+                    }
+
+                    if index < dictionary.history.count - 1 {
+                        Rectangle().fill(theme.lowerSeparator).frame(height: 0.7)
+                    }
+                }
+            }
+            .background(theme.lowerCard, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        }
+    }
+
+    // MARK: - Search Results (09 & 10)
+
+    @ViewBuilder
+    private var searchResultsSection: some View {
+        if searching && results.isEmpty {
+            VStack(alignment: .leading, spacing: 18) {
+                StageWords(
+                    upperText: "正在查",
+                    lowerText: "正在查",
+                    preferredSize: 34,
+                    minSize: 26,
+                    upperColor: theme.scanLine,
+                    lowerColor: theme.lowerText,
+                    lineColor: theme.scanLine,
+                    reduceMotionOverride: reduceMotion,
+                    accessibilityAnnouncement: "正在查词"
+                )
+                OrangeShimmerSkeleton(
+                    widths: [0.48, 1.0, 0.76],
+                    baseColor: theme.lowerSeparator,
+                    sweepColor: theme.scanLine,
+                    reduceMotionOverride: reduceMotion
+                )
+            }
+            .padding(.horizontal, 4)
+            .padding(.top, 28)
+            .accessibilityIdentifier("dictionarySearchWorking")
+        } else if results.isEmpty {
+            VStack(spacing: 14) {
+                Text("词库里没有「\(term)」")
+                    .font(.headline)
+                    .foregroundStyle(theme.lowerText)
+                Text("可以让 AI 查这个词的读音和释义。")
+                    .font(.subheadline)
+                    .foregroundStyle(theme.lowerSecondary)
+                Button {
+                    focused = false
+                    wordRoute = DictionaryRoute(word: term, ai: .always)
+                } label: {
+                    Label("AI 查词", systemImage: "sparkles")
+                }
+                .buttonStyle(LinePrimaryButtonStyle(height: 58, cornerRadius: 20, fontSize: 19, variant: .primary, fullWidth: true))
+                .accessibilityIdentifier("dictionaryAISearch")
+                .padding(.top, 4)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, 12)
+            .padding(.top, 42)
+        } else {
+            let hoistAI = results.shouldHoistAILookup(for: term)
+
+            // Round 3 1.2: Only hoist 「用 AI 查『…』」 to the first row when there are at most
+            // 2 hits and no exact/inflected match (so long prefix lists like "reserv" don't jump).
+            if hoistAI {
+                aiLookupRow(title: "用 AI 查「\(term)」", topPadding: 14)
+            }
+
+            if let expanded = expandedEntry {
+                DictionarySplitEntryBody(entry: expanded, store: store)
+                    .padding(.top, 16)
+                    .padding(.bottom, 8)
+            }
+
+            let directList = similarMatches
+            if !directList.isEmpty {
+                sectionHeader(expandedEntry != nil ? "相近的词" : "词条")
+                entriesCard(directList, query: nil, prefix: "direct")
+            }
+
+            if !results.english.isEmpty {
+                sectionHeader("英语 · 意思是「\(term)」")
+                entriesCard(results.english, query: term, prefix: "rev-en")
+            }
+
+            if !results.japanese.isEmpty {
+                sectionHeader("日语 · 意思是「\(term)」")
+                entriesCard(results.japanese, query: term, prefix: "rev-ja")
+            }
+
+            // When an exact/inflected match exists or there are >2 prefix hits, keep AI lookup at the bottom.
+            if !hoistAI {
+                aiLookupRow(title: "没有想找的？用 AI 查「\(term)」", topPadding: 16)
             }
         }
     }
 
-    /// Return: the word's own page; with nothing in the dictionary, AI 查词.
+    private func aiLookupRow(title: String, topPadding: CGFloat) -> some View {
+        Button {
+            focused = false
+            wordRoute = DictionaryRoute(word: term, ai: .always)
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "sparkles")
+                Text(title)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 6)
+                Image(systemName: "chevron.right")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(theme.lowerSecondary)
+            }
+            .font(.subheadline.weight(.medium))
+            .foregroundStyle(theme.lowerAccent)
+            .padding(.horizontal, 15)
+            .padding(.vertical, 12)
+            .frame(minHeight: 50)
+            .background(theme.lowerCard, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .padding(.top, topPadding)
+        .accessibilityIdentifier("dictionaryAISearch")
+        .reportLayoutFrame("dictionaryAISearch")
+    }
+
+    private func sectionHeader(_ title: String) -> some View {
+        Text(title)
+            .scaledFont(size: 14, relativeTo: .footnote, maxSize: 22)
+            .foregroundStyle(theme.lowerSecondary)
+            .padding(.horizontal, 4)
+            .padding(.top, 16)
+            .padding(.bottom, 7)
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    private func entriesCard(_ entries: [DictionaryEntry], query: String?, prefix: String) -> some View {
+        VStack(spacing: 0) {
+            ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
+                let sourceID = "\(prefix)-\(entry.id)"
+                let formatted = HistoryFormatting.dictionaryRowMeaning(for: entry, query: query, maxSenses: 3)
+                Button {
+                    focused = false
+                    entryRoute = EntryRoute(entry: entry, sourceID: sourceID)
+                } label: {
+                    DictionarySplitRow(
+                        language: entry.language,
+                        headword: entry.headword,
+                        reading: entry.reading,
+                        partOfSpeech: formatted.pos,
+                        meaning: formatted.body,
+                        viaAI: entry.isAIEntry,
+                        isSaved: dictionary.isSaved(entry),
+                        searchTerm: term,
+                        reverseLookup: query != nil
+                    )
+                }
+                .buttonStyle(.plain)
+                .matchedTransitionSource(id: sourceID, in: zoomNamespace)
+                .accessibilityIdentifier("dictionaryResult-" + entry.id)
+
+                if index < entries.count - 1 {
+                    Rectangle().fill(theme.lowerSeparator).frame(height: 0.7)
+                }
+            }
+        }
+        .background(theme.lowerCard, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+    }
+
+    private func shortMeaning(_ raw: String) -> String {
+        var stripped = raw.replacingOccurrences(
+            of: #"^(?:[a-z]{1,6}\.(?:\s*&\s*[a-z]{1,6}\.)?|\[[^\]]{1,6}\])\s*"#,
+            with: "",
+            options: .regularExpression
+        )
+        // Strip Japanese Chinese-language POS chains such as 「名词 · する动词 · 自动词 停业」
+        stripped = stripped.replacingOccurrences(
+            of: #"^(?:(?:名词|动词|形容词|副词|连词|助词|叹词|代词|数词|量词|接头词?|接尾词?|惯用语?|自动词|他动词|一段动词|五段动词|する动词|な形容词|い形容词|サ变动词|カ变动词|表达|短语|专有名词|代名词|接续词|感动词)(?:\s*·\s*)?)+\s+"#,
+            with: "",
+            options: .regularExpression
+        )
+        let first = stripped.components(separatedBy: CharacterSet(charactersIn: ";；,，、"))
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .first { !$0.isEmpty }
+        return first ?? raw
+    }
+
+    // MARK: - Search & Line Animation
+
     private func submit() {
         focused = false
         guard !term.isEmpty else { return }
-        route = DictionaryRoute(word: term, ai: .ifMissing)
+        if let expandedEntry {
+            dictionary.noteLookup(expandedEntry)
+            return
+        }
+        wordRoute = DictionaryRoute(word: term, ai: .ifMissing)
     }
 
-    @ViewBuilder private var found: some View {
-        if searching && results.isEmpty {
-            Section { ReaderLoading(title: "正在查词…").listRowBackground(Color.clear) }
-        } else if results.isEmpty {
-            Section {
-                ContentUnavailableView {
-                    Label("没有“\(term)”", systemImage: "magnifyingglass")
-                } description: {
-                    Text("本机词库里没有这个词，可以让 AI 查。")
-                } actions: {
-                    Button { focused = false; route = DictionaryRoute(word: term, ai: .always) } label: {
-                        Label("AI 查词", systemImage: "sparkles").font(.headline).foregroundStyle(theme.onAccent)
-                            .frame(maxWidth: .infinity)
-                    }
-                    .glassButton(prominent: true) { $0.buttonStyle(.borderedProminent).buttonBorderShape(.roundedRectangle(radius: 14)) }
-                    .controlSize(.large).tint(theme.accent)
-                    .accessibilityIdentifier("dictionaryAISearch")
+    private func runSearch(for currentTerm: String) async {
+        guard !currentTerm.isEmpty else {
+            results = DictionarySearchResults()
+            searching = false
+            collapseExpanded(animated: true, duration: 0.30)
+            return
+        }
+        searching = true
+        try? await Task.sleep(for: .milliseconds(150))
+        guard !Task.isCancelled else { return }
+        let found = await dictionary.search(currentTerm)
+        guard !Task.isCancelled else { return }
+        results = found
+        searching = false
+
+        let candidate = exactSingleMatch
+        guard let candidate else {
+            collapseExpanded(animated: true, duration: 0.26)
+            return
+        }
+
+        // Wait ~0.4s after typing pauses before hoisting the lone entry above the line (section 3).
+        // Do not record into 最近查过 yet so half-typed words never pollute history (fix #14).
+        if expandedEntry == nil {
+            try? await Task.sleep(for: .milliseconds(400))
+            guard !Task.isCancelled else { return }
+        }
+        headwordRevealed = false
+        expandedEntry = candidate
+        updateLinePosition(animated: true, duration: 0.32)
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.26)) {
+            headwordRevealed = true
+        }
+    }
+
+    private func collapseExpanded(animated: Bool, duration: Double) {
+        if expandedEntry != nil {
+            expandedEntry = nil
+            headwordRevealed = false
+            measuredHeadHeight = 0
+        }
+        updateLinePosition(animated: animated, duration: duration)
+    }
+
+    private func updateLinePosition(animated: Bool, duration: Double = 0.30) {
+        let topInset = stage.topInset
+        let targetY: CGFloat
+        if expandedEntry != nil {
+            let headTop = SplitLineMetrics.headerTop(topInset: topInset) + 47 + 54 + 14
+            targetY = measuredHeadHeight > 0
+                ? SplitLineMetrics.dictionaryExpandedY(topInset: topInset, measuredBottom: headTop + measuredHeadHeight)
+                : SplitLineMetrics.dictionaryExpandedY(topInset: topInset)
+        } else if isCompactHeader {
+            targetY = SplitLineMetrics.dictionaryCollapsedY(topInset: topInset)
+        } else {
+            targetY = SplitLineMetrics.dictionaryIdleY(topInset: topInset)
+        }
+        stage.setDesiredY(targetY, for: .dictionary, activeTab: router.tab, animated: animated, duration: duration, reduceMotion: reduceMotion)
+    }
+}
+
+// MARK: - Shared List Row (08 & 10)
+
+/// Arranges headword (+ optional AI sparkle) and Japanese reading on one horizontal line when
+/// both fit inside the proposed width; wraps the reading neatly onto a second line below the
+/// headword when narrow screens or large dictionary text sizes would otherwise truncate it (B).
+private struct DictionaryLeadingLayout: Layout {
+    let spacing: CGFloat
+    let lineSpacing: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard !subviews.isEmpty else { return .zero }
+        let head = subviews[0].sizeThatFits(.unspecified)
+        guard subviews.count >= 2 else {
+            let maxW = proposal.width ?? head.width
+            return CGSize(width: min(head.width, maxW), height: head.height)
+        }
+        let sub = subviews[1].sizeThatFits(.unspecified)
+        let inlineWidth = head.width + spacing + sub.width
+        if let maxW = proposal.width, inlineWidth > maxW + 0.5 {
+            let stackedW = min(maxW, max(head.width, sub.width))
+            return CGSize(width: stackedW, height: head.height + lineSpacing + sub.height)
+        }
+        return CGSize(width: inlineWidth, height: max(head.height, sub.height))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard !subviews.isEmpty else { return }
+        let head = subviews[0].sizeThatFits(.unspecified)
+        guard subviews.count >= 2 else {
+            subviews[0].place(
+                at: CGPoint(x: bounds.minX, y: bounds.midY),
+                anchor: .leading,
+                proposal: ProposedViewSize(width: min(head.width, bounds.width), height: head.height)
+            )
+            return
+        }
+        let sub = subviews[1].sizeThatFits(.unspecified)
+        let inlineWidth = head.width + spacing + sub.width
+        if inlineWidth <= bounds.width + 0.5 {
+            // Single line, visually aligned near the baseline.
+            let headY = bounds.midY
+            let subY = bounds.midY + (head.height - sub.height) * 0.22
+            subviews[0].place(
+                at: CGPoint(x: bounds.minX, y: headY),
+                anchor: .leading,
+                proposal: ProposedViewSize(width: head.width, height: head.height)
+            )
+            subviews[1].place(
+                at: CGPoint(x: bounds.minX + head.width + spacing, y: subY),
+                anchor: .leading,
+                proposal: ProposedViewSize(width: sub.width, height: sub.height)
+            )
+        } else {
+            // Stacked: headword on top, full reading underneath so neither truncates.
+            let totalH = head.height + lineSpacing + sub.height
+            let startY = bounds.midY - totalH / 2
+            subviews[0].place(
+                at: CGPoint(x: bounds.minX, y: startY),
+                anchor: .topLeading,
+                proposal: ProposedViewSize(width: min(head.width, bounds.width), height: head.height)
+            )
+            subviews[1].place(
+                at: CGPoint(x: bounds.minX, y: startY + head.height + lineSpacing),
+                anchor: .topLeading,
+                proposal: ProposedViewSize(width: min(sub.width, bounds.width), height: sub.height)
+            )
+        }
+    }
+}
+
+/// Horizontal row layout for dictionary entries (B):
+/// - Badge takes its natural size.
+/// - Trailing meaning takes only its actual natural width up to `maxMeaningWidth` (165pt),
+///   never reserving empty space when short.
+/// - Leading headword + reading get priority so long words and Japanese readings stay intact;
+///   when single-line leading + meaning overflows, first lets leading stack reading under headword
+///   so headword, reading, and meaning all fit cleanly; only if still tight does meaning shrink
+///   first (keeping at least `minMeaningWidth`), and only after that does leading shrink.
+private struct DictionarySplitRowLayout: Layout {
+    let badgeSpacing: CGFloat
+    let minGap: CGFloat
+    let maxMeaningWidth: CGFloat
+    let minMeaningWidth: CGFloat
+
+    private func allocate(totalWidth: CGFloat, subviews: Subviews) -> (badgeW: CGFloat, leadW: CGFloat, meanW: CGFloat) {
+        guard !subviews.isEmpty else { return (0, 0, 0) }
+        let badgeW = subviews[0].sizeThatFits(.unspecified).width
+        let available = max(0, totalWidth - badgeW - badgeSpacing)
+        guard subviews.count >= 2 else { return (badgeW, 0, 0) }
+        let leadIdeal = subviews[1].sizeThatFits(.unspecified).width
+        guard subviews.count >= 3 else {
+            return (badgeW, min(leadIdeal, available), 0)
+        }
+        let meanIdeal = subviews[2].sizeThatFits(.unspecified).width
+        let meanCap = min(meanIdeal, maxMeaningWidth)
+
+        if leadIdeal + minGap + meanCap <= available {
+            // Everything fits cleanly on a single line at natural width.
+            return (badgeW, leadIdeal, meanCap)
+        }
+        // Check if leading can stack (e.g. Japanese headword + reading) so neither headword nor reading truncates.
+        if leadIdeal > 2 {
+            let leadInlineH = subviews[1].sizeThatFits(.unspecified).height
+            let stackedProbe = subviews[1].sizeThatFits(ProposedViewSize(width: leadIdeal - 1, height: nil))
+            if stackedProbe.height > leadInlineH + 2 {
+                let stackedW = stackedProbe.width
+                if stackedW + minGap + meanCap <= available {
+                    return (badgeW, stackedW, meanCap)
                 }
-                .listRowBackground(Color.clear)
+                let reservedMean = min(meanCap, minMeaningWidth)
+                let leadW = min(stackedW, max(0, available - minGap - reservedMean))
+                let meanW = min(meanCap, max(0, available - leadW - minGap))
+                return (badgeW, leadW, meanW)
+            }
+        }
+        // Tight row (single-item leading): preserve headword first while keeping at least minMeaningWidth for meaning.
+        let reservedMean = min(meanCap, minMeaningWidth)
+        let leadW = min(leadIdeal, max(0, available - minGap - reservedMean))
+        let meanW = min(meanCap, max(0, available - leadW - minGap))
+        return (badgeW, leadW, meanW)
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.width ?? 340
+        let (badgeW, leadW, meanW) = allocate(totalWidth: width, subviews: subviews)
+        var height: CGFloat = 0
+        if subviews.count >= 1 {
+            height = max(height, subviews[0].sizeThatFits(ProposedViewSize(width: badgeW, height: nil)).height)
+        }
+        if subviews.count >= 2 {
+            height = max(height, subviews[1].sizeThatFits(ProposedViewSize(width: leadW, height: nil)).height)
+        }
+        if subviews.count >= 3 {
+            height = max(height, subviews[2].sizeThatFits(ProposedViewSize(width: meanW, height: nil)).height)
+        }
+        return CGSize(width: width, height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let (badgeW, leadW, meanW) = allocate(totalWidth: bounds.width, subviews: subviews)
+        if subviews.count >= 1 {
+            subviews[0].place(
+                at: CGPoint(x: bounds.minX, y: bounds.midY),
+                anchor: .leading,
+                proposal: ProposedViewSize(width: badgeW, height: bounds.height)
+            )
+        }
+        if subviews.count >= 2 {
+            subviews[1].place(
+                at: CGPoint(x: bounds.minX + badgeW + badgeSpacing, y: bounds.midY),
+                anchor: .leading,
+                proposal: ProposedViewSize(width: leadW, height: bounds.height)
+            )
+        }
+        if subviews.count >= 3 && meanW > 0 {
+            subviews[2].place(
+                at: CGPoint(x: bounds.maxX, y: bounds.midY),
+                anchor: .trailing,
+                proposal: ProposedViewSize(width: meanW, height: bounds.height)
+            )
+        }
+    }
+}
+
+/// 3.3 Two-row dictionary entry list item (mockup #1, ~84pt tall):
+/// - Row 1: headword 21pt bold + reading 14pt (never truncated; wraps under headword if needed) + optional star + time 13pt
+/// - Row 2: accented part-of-speech + up to 3 senses (16pt, max 2 lines)
+/// Top-row header layout for `DictionarySplitRow`:
+/// - Subview 0: headword (+ optional AI sparkle)
+/// - Subview 1: reading (or 0-width spacer when absent)
+/// - Subview 2: trailing star & time metadata (or 0-width spacer when absent)
+/// Keeps headword + reading + trailing on one line when all fit cleanly; otherwise
+/// keeps headword + trailing on line 1 and drops reading cleanly to line 2 across the
+/// full row width so star/time never squeeze reading into ellipsis.
+private struct DictionaryHeaderRowLayout: Layout {
+    let spacing: CGFloat
+    let trailingSpacing: CGFloat
+    let lineSpacing: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard subviews.count >= 3 else {
+            let maxW = proposal.width ?? 340
+            let h = subviews.map { $0.sizeThatFits(proposal).height }.max() ?? 0
+            return CGSize(width: maxW, height: h)
+        }
+        let maxW = proposal.width ?? 340
+        let head = subviews[0].sizeThatFits(.unspecified)
+        let reading = subviews[1].sizeThatFits(.unspecified)
+        let trailing = subviews[2].sizeThatFits(.unspecified)
+        let headW = ceil(head.width)
+        let readW = reading.width > 0.5 ? ceil(reading.width) : 0
+        let trailW = trailing.width > 0.5 ? ceil(trailing.width) : 0
+        let readGap: CGFloat = readW > 0 ? spacing : 0
+        let trailGap: CGFloat = trailW > 0 ? trailingSpacing : 0
+
+        if readW == 0 {
+            let line1MaxHead = max(40, maxW - trailW - trailGap)
+            let h1 = max(subviews[0].sizeThatFits(ProposedViewSize(width: min(headW, line1MaxHead), height: nil)).height, trailing.height)
+            return CGSize(width: maxW, height: h1)
+        }
+        if headW + readGap + readW + trailGap + trailW <= maxW {
+            return CGSize(width: maxW, height: max(head.height, max(reading.height, trailing.height)))
+        }
+        let line1MaxHead = max(40, maxW - trailW - trailGap)
+        let h1 = max(subviews[0].sizeThatFits(ProposedViewSize(width: min(headW, line1MaxHead), height: nil)).height, trailing.height)
+        let readFitW = min(readW, maxW)
+        let h2 = subviews[1].sizeThatFits(ProposedViewSize(width: readFitW, height: nil)).height
+        return CGSize(width: maxW, height: h1 + lineSpacing + h2)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard subviews.count >= 3 else { return }
+        let maxW = bounds.width
+        let head = subviews[0].sizeThatFits(.unspecified)
+        let reading = subviews[1].sizeThatFits(.unspecified)
+        let trailing = subviews[2].sizeThatFits(.unspecified)
+        let headW = ceil(head.width)
+        let readW = reading.width > 0.5 ? ceil(reading.width) : 0
+        let trailW = trailing.width > 0.5 ? ceil(trailing.width) : 0
+        let readGap: CGFloat = readW > 0 ? spacing : 0
+        let trailGap: CGFloat = trailW > 0 ? trailingSpacing : 0
+
+        if readW == 0 {
+            let line1MaxHead = max(40, maxW - trailW - trailGap)
+            let headFitted = subviews[0].sizeThatFits(ProposedViewSize(width: min(headW, line1MaxHead), height: nil))
+            let midY = bounds.midY
+            subviews[0].place(at: CGPoint(x: bounds.minX, y: midY), anchor: .leading,
+                              proposal: ProposedViewSize(width: min(headW, line1MaxHead), height: headFitted.height))
+            subviews[1].place(at: bounds.origin, anchor: .topLeading, proposal: ProposedViewSize(width: 0, height: 0))
+            if trailW > 0 {
+                subviews[2].place(at: CGPoint(x: bounds.maxX, y: midY), anchor: .trailing,
+                                  proposal: ProposedViewSize(width: trailW, height: trailing.height))
+            } else {
+                subviews[2].place(at: bounds.origin, anchor: .topLeading, proposal: ProposedViewSize(width: 0, height: 0))
+            }
+            return
+        }
+
+        if headW + readGap + readW + trailGap + trailW <= maxW {
+            let lineH = max(head.height, max(reading.height, trailing.height))
+            let midY = bounds.minY + lineH / 2
+            subviews[0].place(at: CGPoint(x: bounds.minX, y: midY), anchor: .leading,
+                              proposal: ProposedViewSize(width: headW, height: head.height))
+            subviews[1].place(at: CGPoint(x: bounds.minX + headW + readGap, y: midY + (head.height - reading.height) * 0.2), anchor: .leading,
+                              proposal: ProposedViewSize(width: readW, height: reading.height))
+            if trailW > 0 {
+                subviews[2].place(at: CGPoint(x: bounds.maxX, y: midY), anchor: .trailing,
+                                  proposal: ProposedViewSize(width: trailW, height: trailing.height))
+            } else {
+                subviews[2].place(at: bounds.origin, anchor: .topLeading, proposal: ProposedViewSize(width: 0, height: 0))
             }
         } else {
-            let meaning = !results.english.isEmpty || !results.japanese.isEmpty
-            if !results.direct.isEmpty {
-                Section {
-                    ForEach(results.direct.prefix(30)) { entry in resultRow(entry, highlight: .headword) }
-                } header: {
-                    if meaning { Text("词条") }
-                }
-            }
-            if !results.english.isEmpty {
-                Section {
-                    ForEach(results.english) { entry in resultRow(entry, highlight: .meaning) }
-                } header: { Text("英语 · 意思是“\(term)”") }
-            }
-            if !results.japanese.isEmpty {
-                Section {
-                    ForEach(results.japanese) { entry in resultRow(entry, highlight: .meaning) }
-                } header: { Text("日语 · 意思是“\(term)”") }
-            }
-            Section {
-                Button { focused = false; route = DictionaryRoute(word: term, ai: .always) } label: {
-                    Label("没有想找的？用 AI 查“\(term)”", systemImage: "sparkles").foregroundStyle(theme.accent)
-                        .lineLimit(1)
-                }
-                .glassListRow()
-                .accessibilityIdentifier("dictionaryAISearch")
-            }
-        }
-    }
-
-    private func resultRow(_ entry: DictionaryEntry, highlight: DictionaryRow.Highlight) -> some View {
-        NavigationLink { DictionaryEntryPage(entry: entry, store: store) } label: {
-            DictionaryRow(headword: entry.headword, reading: entry.reading, meaning: entry.summary,
-                          language: entry.language, viaAI: false, term: term, highlight: highlight)
-        }
-        .glassListRow()
-        .accessibilityIdentifier("dictionaryResult-" + entry.id)
-    }
-
-    /// 最近查过: one row a word; swipe or hold a row to delete it.
-    @ViewBuilder private var history: some View {
-        if !dictionary.history.isEmpty {
-            Section {
-                ForEach(dictionary.history) { item in
-                    // An AI row opens what the model wrote (kept on the phone), not the bundled entry.
-                    NavigationLink { DictionaryWordPage(word: item.headword, ai: item.viaAI ? .always : .never, store: store) } label: {
-                        DictionaryRow(headword: item.headword, reading: item.reading, meaning: item.meaning,
-                                      language: DictionaryStore.isJapaneseOrKanji(item.headword) ? .japanese : .english,
-                                      viaAI: item.viaAI)
-                    }
-                    .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                        Button(role: .destructive) { dictionary.removeHistory(item.id) } label: { Label("删除", systemImage: "trash") }
-                    }
-                    .contextMenu { Button("从最近查过中删除", systemImage: "trash", role: .destructive) { dictionary.removeHistory(item.id) } }
-                    .glassListRow()
-                    .accessibilityIdentifier("dictionaryHistory-" + item.headword)
-                }
-            } header: {
-                HStack(alignment: .firstTextBaseline) {
-                    Text("最近查过")
-                    Spacer()
-                    Button("清除") { focused = false; clearRecents = true }.font(.footnote).tint(theme.accent).textCase(nil)
-                        .accessibilityIdentifier("clearDictionaryHistory")
-                        .confirmationDialog("清除最近查过？", isPresented: $clearRecents) {
-                            Button("确认清除", role: .destructive) { dictionary.clearHistory() }
-                        }
-                }
-            }
-        }
-    }
-}
-
-/// The 词典 page's search field: a glass capsule from iOS 26 that answers a
-/// touch, a filled rounded box before. A view of its own, so that its height
-/// follows the dictionary's text size.
-private struct DictionarySearchField: View {
-    @Environment(\.appTheme) private var theme
-    @Binding var query: String
-    var focused: FocusState<Bool>.Binding
-    let submit: () -> Void
-    @ScaledMetric(relativeTo: .title3) private var fieldHeight: CGFloat = 54
-
-    var body: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "magnifyingglass").font(.title3.weight(.medium)).foregroundStyle(.secondary).accessibilityHidden(true)
-            TextField("输入英语、日语或中文", text: $query)
-                .font(.title3).focused(focused).submitLabel(.search).tint(theme.accent)
-                .autocorrectionDisabled().textInputAutocapitalization(.never)
-                .onSubmit(submit)
-                .accessibilityIdentifier("dictionarySearchField")
-            if !query.isEmpty {
-                Button { query = "" } label: {
-                    Image(systemName: "xmark.circle.fill").font(.body).frame(width: 44, height: 44).contentShape(Rectangle())
-                }.buttonStyle(.plain).foregroundStyle(.tertiary).padding(.trailing, -10).accessibilityLabel("清除输入")
-                    .transition(.lift(y: 0, scale: 0.6))
-            }
-        }
-        .motion(Motion.quick, value: query.isEmpty)
-        .padding(.horizontal, LiquidGlass.isActive ? 20 : 16).frame(minHeight: fieldHeight)
-        .modifier(Surface())
-        .contentShape(Rectangle()).onTapGesture { focused.wrappedValue = true }
-    }
-
-    private struct Surface: ViewModifier {
-        func body(content: Content) -> some View {
-            if LiquidGlass.isActive {
-                content.glassCard(Capsule(), fallback: Theme.card, interactive: true)
+            let line1MaxHead = max(40, maxW - trailW - trailGap)
+            let headFitted = subviews[0].sizeThatFits(ProposedViewSize(width: min(headW, line1MaxHead), height: nil))
+            let line1H = max(headFitted.height, trailing.height)
+            subviews[0].place(at: CGPoint(x: bounds.minX, y: bounds.minY + line1H / 2), anchor: .leading,
+                              proposal: ProposedViewSize(width: min(headW, line1MaxHead), height: headFitted.height))
+            if trailW > 0 {
+                subviews[2].place(at: CGPoint(x: bounds.maxX, y: bounds.minY + line1H / 2), anchor: .trailing,
+                                  proposal: ProposedViewSize(width: trailW, height: trailing.height))
             } else {
-                content.background(Theme.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                subviews[2].place(at: bounds.origin, anchor: .topLeading, proposal: ProposedViewSize(width: 0, height: 0))
             }
+            let readFittedW = min(readW, maxW)
+            let readFittedH = subviews[1].sizeThatFits(ProposedViewSize(width: readFittedW, height: nil)).height
+            subviews[1].place(at: CGPoint(x: bounds.minX, y: bounds.minY + line1H + lineSpacing), anchor: .topLeading,
+                              proposal: ProposedViewSize(width: readFittedW, height: readFittedH))
         }
     }
 }
 
-/// A word on one row of a system list: headword and reading, then its
-/// meaning. In search results the part that matches what was typed stands out.
-struct DictionaryRow: View {
-    enum Highlight { case none, headword, meaning }
+extension DictionaryHit {
+    static func styled(_ text: String, ranges: [Range<String.Index>], base: Color, emphasis: Color) -> AttributedString {
+        var result = AttributedString()
+        var start = text.startIndex
+        for range in ranges {
+            var plain = AttributedString(String(text[start..<range.lowerBound]))
+            plain.foregroundColor = base
+            result += plain
+            var hit = AttributedString(String(text[range]))
+            hit.foregroundColor = emphasis
+            hit.inlinePresentationIntent = .stronglyEmphasized
+            result += hit
+            start = range.upperBound
+        }
+        var tail = AttributedString(String(text[start...]))
+        tail.foregroundColor = base
+        result += tail
+        return result
+    }
+}
 
+struct DictionarySplitRow: View {
+    @Environment(\.appTheme) private var theme
+    @Environment(\.dynamicTypeSize) private var typeSize
+    let language: DictionaryLanguage
     let headword: String
     let reading: String?
+    var partOfSpeech: String? = nil
     let meaning: String
-    /// For the reading's style: IPA in slashes for English.
-    let language: DictionaryLanguage
-    let viaAI: Bool
-    var term = ""
-    var highlight: Highlight = .none
+    var viaAI: Bool = false
+    var isSaved: Bool = false
+    var timeText: String? = nil
+    var searchTerm: String = ""
+    var reverseLookup = false
+
+    private var visibleReading: String? {
+        guard let reading, !reading.isEmpty, reading != headword else { return nil }
+        return reading
+    }
+
+    private var parsedMeaning: (pos: String?, body: String) {
+        HistoryFormatting.splitPartOfSpeech(from: meaning, explicitPOS: partOfSpeech, maxSenses: 3)
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                headwordText.foregroundStyle(.primary).lineLimit(1)
-                if let reading, !reading.isEmpty, reading != headword {
-                    Text(dictionaryReading(reading, english: language == .english))
-                        .font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+        let detail = parsedMeaning
+        let hit = DictionaryHit.find(searchTerm, headword: headword, reading: visibleReading, language: language,
+                                     reverseMeaning: reverseLookup ? detail.body : nil)
+        let unchanged = hit.headword.isEmpty || hit.headword.first == (headword.startIndex..<headword.endIndex)
+        VStack(alignment: .leading, spacing: 5) {
+            // Top layer: headword (21pt bold) + reading (14pt) + trailing star & time (13pt)
+            DictionaryHeaderRowLayout(spacing: 8, trailingSpacing: 8, lineSpacing: 3) {
+                HStack(alignment: .firstTextBaseline, spacing: 5) {
+                    Text(DictionaryHit.styled(headword, ranges: hit.headword,
+                                              base: unchanged ? theme.lowerText : theme.lowerSecondary, emphasis: theme.lowerText))
+                        .scaledFont(size: 21, weight: unchanged ? .bold : .regular, relativeTo: .title3, maxSize: 32)
+                        .transaction { $0.animation = nil }
+                        .foregroundStyle(theme.lowerText)
+                        .fixedSize(horizontal: !typeSize.isAccessibilitySize, vertical: true)
+                        .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
+                        .layoutPriority(2)
+                        .reportLayoutFrame("dictRowHeadword-\(headword)")
+                    if viaAI { aiSparkle }
                 }
-                if viaAI {
-                    Image(systemName: "sparkles").font(.caption).foregroundStyle(.secondary)
-                        .accessibilityLabel("由 AI 查得")
+
+                if let visibleReading {
+                    Text(DictionaryHit.styled(visibleReading, ranges: hit.reading, base: theme.lowerSecondary, emphasis: theme.lowerText))
+                        .scaledFont(size: 14, relativeTo: .footnote, maxSize: 22)
+                        .transaction { $0.animation = nil }
+                        .foregroundStyle(theme.lowerSecondary)
+                        .fixedSize(horizontal: !typeSize.isAccessibilitySize, vertical: true)
+                        .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
+                        .layoutPriority(2)
+                        .reportLayoutFrame("dictRowReading-\(headword)")
+                } else {
+                    Color.clear.frame(width: 0, height: 0)
+                }
+
+                if isSaved || (timeText != nil && !(timeText?.isEmpty ?? true)) {
+                    HStack(spacing: 4) {
+                        if isSaved {
+                            Image(systemName: "star.fill")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(theme.scanLine)
+                                .accessibilityLabel("已收藏")
+                        }
+                        if let timeText, !timeText.isEmpty {
+                            Text(timeText)
+                                .scaledFont(size: 13, relativeTo: .caption, maxSize: 18)
+                                .foregroundStyle(theme.lowerSecondary)
+                                .monospacedDigit()
+                                .lineLimit(1)
+                                .fixedSize()
+                                .accessibilityIdentifier("dictRowTime-\(headword)")
+                        }
+                    }
+                } else {
+                    Color.clear.frame(width: 0, height: 0)
                 }
             }
-            if !meaning.isEmpty {
-                meaningText.font(.subheadline).lineLimit(1)
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            // Second layer: accented part-of-speech + up to 3 senses (16pt, max 2 lines)
+            if !detail.body.isEmpty || detail.pos != nil {
+                meaningText(pos: detail.pos, body: detail.body, ranges: hit.meaning)
+                    .transaction { $0.animation = nil }
+                    .scaledFont(size: 16, relativeTo: .body, maxSize: 24)
+                    .lineSpacing(3)
+                    .lineLimit(typeSize.isAccessibilitySize ? 3 : 2)
+                    .multilineTextAlignment(.leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .reportLayoutFrame("dictRowMeaning-\(headword)")
             }
         }
-        .padding(.vertical, 2)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 13)
+        .frame(maxWidth: .infinity, minHeight: 84, alignment: .leading)
+        .contentShape(Rectangle())
     }
 
-    /// The typed prefix in bold, the rest lighter, as Spotlight shows it.
-    private var headwordText: Text {
-        guard highlight == .headword, !term.isEmpty,
-              let range = headword.range(of: term, options: [.caseInsensitive, .anchored, .diacriticInsensitive]),
-              range.upperBound < headword.endIndex else {
-            return Text(headword).font(.body.weight(.medium))
-        }
-        return Text(headword[..<range.upperBound]).font(.body.weight(.semibold))
-            + Text(headword[range.upperBound...]).font(.body)
+    private func meaningText(pos: String?, body: String, ranges: [Range<String.Index>]) -> Text {
+        let gloss = DictionaryHit.styled(body, ranges: ranges, base: theme.lowerSecondary, emphasis: theme.lowerText)
+        guard let pos, !pos.isEmpty else { return Text(gloss) }
+        var prefix = AttributedString(pos + (body.isEmpty ? "" : " "))
+        prefix.foregroundColor = theme.lowerAccent
+        prefix.inlinePresentationIntent = .stronglyEmphasized
+        return Text(prefix + gloss)
     }
 
-    /// For a word found by its Chinese meaning: that meaning in the text colour.
-    private var meaningText: Text {
-        guard highlight == .meaning, !term.isEmpty, let range = meaning.range(of: term) else {
-            return Text(meaning).foregroundStyle(.secondary)
-        }
-        return Text(meaning[..<range.lowerBound]).foregroundStyle(.secondary)
-            + Text(meaning[range]).foregroundStyle(.primary).fontWeight(.medium)
-            + Text(meaning[range.upperBound...]).foregroundStyle(.secondary)
+    private var aiSparkle: some View {
+        Image(systemName: "sparkles")
+            .font(.caption2)
+            .foregroundStyle(theme.lowerSecondary)
+            .accessibilityLabel("由 AI 查得")
     }
 }
 
-/// 生词本, newest first and grouped by the day each word was added, with a
-/// review in cards.
+/// Reject vertical motion *before* recognizing a drag. Ignoring it in
+/// onChanged is too late if a fast swipe already cancelled the parent scroll.
+private struct RowSwipePan: UIGestureRecognizerRepresentable {
+    let canClose: Bool
+    let action: (UIPanGestureRecognizer) -> Void
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        var canClose = false
+
+        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            guard let pan = gestureRecognizer as? UIPanGestureRecognizer else { return false }
+            let velocity = pan.velocity(in: nil)
+            return (canClose || velocity.x < 0) && abs(velocity.x) > abs(velocity.y) * 1.35
+        }
+    }
+
+    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator { Coordinator() }
+
+    func makeUIGestureRecognizer(context: Context) -> UIPanGestureRecognizer {
+        let pan = UIPanGestureRecognizer()
+        pan.maximumNumberOfTouches = 1
+        pan.delegate = context.coordinator
+        return pan
+    }
+
+    func updateUIGestureRecognizer(_ recognizer: UIPanGestureRecognizer, context: Context) {
+        context.coordinator.canClose = canClose
+    }
+
+    func handleUIGestureRecognizerAction(_ recognizer: UIPanGestureRecognizer, context: Context) {
+        action(recognizer)
+    }
+}
+
+/// Lightweight swipe-left-to-delete row wrapper for card lists outside `List`.
+struct SwipeToDeleteRow<Content: View>: View {
+    var cornerRadius: CGFloat = 0
+    var includeDeleteContextMenu: Bool = true
+    let onDelete: () -> Void
+    let onOpen: () -> Void
+    @ViewBuilder var content: (@escaping () -> Void) -> Content
+    @Environment(\.readerReduceMotion) private var reduceMotion
+    @State private var offsetX: CGFloat = 0
+    @State private var revealed = false
+    @State private var swiping = false
+
+    private let deleteWidth: CGFloat = 76
+
+    private func settle(open: Bool) {
+        withAnimation(reduceMotion ? nil : .snappy(duration: 0.22)) {
+            revealed = open
+            offsetX = open ? -deleteWidth : 0
+        }
+    }
+
+    private func activate() {
+        // A drag and Button can both end on the same touch-up.
+        guard !swiping else { return }
+        if revealed { settle(open: false) } else { onOpen() }
+    }
+
+    private func swipe(_ pan: UIPanGestureRecognizer) {
+        let dx = pan.translation(in: nil).x
+        let base: CGFloat = revealed ? -deleteWidth : 0
+        switch pan.state {
+        case .began, .changed:
+            swiping = true
+            offsetX = min(0, max(-deleteWidth - 20, base + dx))
+            return
+        case .ended:
+            let rate = UIScrollView.DecelerationRate.normal.rawValue
+            let projected = dx + pan.velocity(in: nil).x / 1000 * rate / (1 - rate)
+            settle(open: base + dx < -deleteWidth * 0.45 || projected < -60)
+        case .cancelled, .failed:
+            guard swiping else { return }
+            settle(open: revealed)
+        default:
+            return
+        }
+        // Keep the release consumed through both callbacks, in either order.
+        DispatchQueue.main.async { swiping = false }
+    }
+
+    var body: some View {
+        let base = ZStack(alignment: .trailing) {
+            if offsetX < -2 || revealed {
+                Button(role: .destructive) {
+                    settle(open: false)
+                    onDelete()
+                } label: {
+                    Text("删除")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: deleteWidth)
+                        .frame(maxHeight: .infinity)
+                        .background(Color.red)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("删除")
+            }
+
+            content(activate)
+                .offset(x: offsetX)
+                .gesture(RowSwipePan(canClose: revealed, action: swipe))
+        }
+        .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+
+        if includeDeleteContextMenu {
+            base.contextMenu {
+                Button("删除", systemImage: "trash", role: .destructive, action: onDelete)
+            }
+        } else {
+            base
+        }
+    }
+}
+
+// MARK: - 收藏 (Favorites; formerly 生词本, preserves wordbook.json untouched)
+
+/// Saved words page (section 6): view saved words, delete words, and export CSV table.
+/// Flashcard review and Anki export have been removed; existing `wordbook.json` entries remain intact.
 struct WordbookView: View {
     @Environment(\.appTheme) private var theme
+    @Environment(\.dismiss) private var dismiss
     @ObservedObject var dictionary = DictionaryService.shared
-    @State private var deck: ReviewDeck?
+    var store: SettingsStore = .shared
     @State private var exportFile: ExportFile?
     @State private var exportError: String?
+    @State private var selectedRoute: DictionaryRoute?
 
     private struct ExportFile: Identifiable {
         let id = UUID()
@@ -305,359 +1174,162 @@ struct WordbookView: View {
         func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
     }
 
-    private func export(anki: Bool) {
+    private func exportTable() {
         do {
-            exportFile = ExportFile(url: try dictionary.export(anki: anki))
+            exportFile = ExportFile(url: try dictionary.exportCSV())
             exportError = nil
-        } catch { exportError = "导出失败，请检查可用空间后重试。\n" + error.localizedDescription }
-    }
-
-    private struct Day: Identifiable {
-        var id: Date
-        var title: String
-        var words: [WordbookEntry]
-    }
-
-    private var days: [Day] {
-        let calendar = Calendar.current
-        var days: [Day] = []
-        for word in dictionary.wordbook {
-            let day = calendar.startOfDay(for: word.added)
-            if let index = days.firstIndex(where: { $0.id == day }) { days[index].words.append(word) }
-            else { days.append(Day(id: day, title: Self.title(for: day, calendar: calendar), words: [word])) }
+        } catch {
+            exportError = "导出失败，请检查可用空间后重试。\n" + error.localizedDescription
         }
-        return days
-    }
-
-    private static func title(for day: Date, calendar: Calendar) -> String {
-        if calendar.isDateInToday(day) { return "今天" }
-        if calendar.isDateInYesterday(day) { return "昨天" }
-        let sameYear = calendar.isDate(day, equalTo: Date(), toGranularity: .year)
-        return day.formatted(sameYear ? .dateTime.month().day() : .dateTime.year().month().day())
     }
 
     var body: some View {
-        List {
-            if dictionary.wordbook.count >= 2 {
-                Section {
-                    Button { deck = ReviewDeck(words: dictionary.wordbook.shuffled()) } label: {
-                        Label("复习 \(dictionary.wordbook.count) 个词", systemImage: "rectangle.on.rectangle.angled")
-                            .foregroundStyle(theme.accent)
+        SplitCollapsiblePage(
+            title: "收藏",
+            subtitle: dictionary.wordbook.isEmpty ? "还没有收藏的词" : "\(dictionary.wordbook.count) 个词",
+            preset: .standard,
+            backIdentifier: "favoritesBack",
+            onBack: { dismiss() }
+        ) {
+            HStack(spacing: 8) {
+                DictionaryTextSizeButton(onDarkSurface: true)
+                if !dictionary.wordbook.isEmpty {
+                    Button { exportTable() } label: {
+                        Image(systemName: "square.and.arrow.up")
                     }
-                    .glassListRow()
-                    .accessibilityIdentifier("wordbookReview")
-                } footer: {
-                    Text("一张卡一个词，点按翻面看读音和释义。")
+                    .buttonStyle(LineCircleButtonStyle(onDarkSurface: true, diameter: 48, iconSize: 19))
+                    .accessibilityLabel("导出表格")
+                    .accessibilityIdentifier("exportFavoritesCSV")
                 }
             }
-            ForEach(days) { day in
-                Section {
-                    ForEach(day.words) { word in
-                        NavigationLink { DictionaryWordPage(word: word.headword, context: word.sentence, ai: word.id.hasPrefix("ai:") ? .always : .never) } label: {
-                            row(word)
+        } content: { bottomInset, _ in
+            VStack(alignment: .leading, spacing: 16) {
+                if let message = dictionary.storageError {
+                    ErrorBanner(message: message)
+                }
+
+                if dictionary.wordbook.isEmpty {
+                    Text("点词条右边的星，词就收在这里。")
+                        .scaledFont(size: 16, relativeTo: .subheadline, maxSize: 22)
+                        .foregroundStyle(theme.lowerSecondary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 52)
+                        .accessibilityIdentifier("favoritesEmptyState")
+                } else {
+                    ForEach(groupedFavorites, id: \.day) { group in
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(group.title)
+                                .scaledFont(size: 15, weight: .semibold, relativeTo: .footnote, maxSize: 20)
+                                .foregroundStyle(theme.lowerSecondary)
+                                .padding(.leading, 4)
+                                .accessibilityAddTraits(.isHeader)
+
+                            VStack(spacing: 0) {
+                                ForEach(Array(group.words.enumerated()), id: \.element.id) { index, word in
+                                    SwipeToDeleteRow(onDelete: { dictionary.remove([word.id]) }, onOpen: {
+                                        selectedRoute = DictionaryRoute(
+                                            word: word.headword,
+                                            ai: word.id.hasPrefix("ai:") ? .always : .never,
+                                            context: word.sentence
+                                        )
+                                    }) { open in
+                                        Button(action: open) {
+                                            let parsed = HistoryFormatting.splitPartOfSpeech(from: word.meaning, maxSenses: 3)
+                                            DictionarySplitRow(
+                                                language: DictionaryStore.isJapaneseOrKanji(word.headword) ? .japanese : .english,
+                                                headword: word.headword,
+                                                reading: word.reading,
+                                                partOfSpeech: parsed.pos,
+                                                meaning: parsed.body,
+                                                viaAI: word.id.hasPrefix("ai:"),
+                                                isSaved: true,
+                                                timeText: HistoryFormatting.relativeTime(word.added)
+                                            )
+                                        }
+                                        .buttonStyle(LineListRowButtonStyle())
+                                        .accessibilityIdentifier("favoriteWord-" + word.id)
+                                    }
+
+                                    if index < group.words.count - 1 {
+                                        Rectangle().fill(theme.lowerSeparator).frame(height: 0.7)
+                                    }
+                                }
+                            }
+                            .background(theme.lowerCard, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
                         }
-                        .glassListRow()
-                    }.onDelete { offsets in dictionary.remove(offsets.map { day.words[$0].id }) }
-                } header: { Text("\(day.title) · \(day.words.count) 个") }
-            }
-        }
-        .overlay {
-            if dictionary.wordbook.isEmpty {
-                ReaderEmptyState(title: "生词本是空的", symbol: "star", detail: "在词典卡上点星标，就会收进这里。")
-            }
-        }
-        .safeAreaInset(edge: .top) {
-            if let message = dictionary.storageError { ErrorBanner(message: message).padding(.horizontal) }
-        }
-        .motion(.snappy(duration: 0.28), value: dictionary.wordbook)
-        .dictionaryTextSize()
-        .settingsList(backdrop: true).navigationTitle("生词本").navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) { DictionaryTextSizeButton() }
-            if !dictionary.wordbook.isEmpty {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Menu {
-                        Button { export(anki: false) } label: { Label("导出 CSV", systemImage: "tablecells") }
-                        Button { export(anki: true) } label: { Label("导出给 Anki", systemImage: "rectangle.stack") }
-                    } label: { Image(systemName: "square.and.arrow.up") }.accessibilityLabel("导出生词本")
+                    }
                 }
             }
+            .padding(.horizontal, 16)
+            .padding(.top, 16)
+            .padding(.bottom, max(bottomInset, 24) + 24)
+            .dictionaryTextSize()
+        }
+        .navigationDestination(item: $selectedRoute) { route in
+            DictionaryWordPage(word: route.word, context: route.context, ai: route.ai, store: store)
         }
         .sheet(item: $exportFile) { item in ExportSheet(file: item.url).imageHandoffPresentation() }
-        .alert("未能导出生词本", isPresented: Binding(get: { exportError != nil }, set: { if !$0 { exportError = nil } })) {
+        .alert("未能导出收藏", isPresented: Binding(get: { exportError != nil }, set: { if !$0 { exportError = nil } })) {
             Button("好") { exportError = nil }
         } message: { Text(exportError ?? "") }
-        .fullScreenCover(item: $deck) { deck in FlashcardReviewView(words: deck.words).imageHandoffPresentation() }
     }
 
-    private func row(_ word: WordbookEntry) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(word.headword).font(.body.weight(.medium))
-                if let reading = word.reading, !reading.isEmpty, reading != word.headword {
-                    Text(dictionaryReading(reading, english: !DictionaryStore.isJapaneseOrKanji(word.headword)))
-                        .font(.subheadline).foregroundStyle(.secondary)
-                }
-                if word.id.hasPrefix("ai:") {
-                    Image(systemName: "sparkles").font(.caption).foregroundStyle(.secondary).accessibilityLabel("由 AI 查得")
-                }
-            }
-            Text(word.meaning).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
-            if let sentence = word.sentence { Text(sentence).font(.footnote).foregroundStyle(.tertiary).lineLimit(1) }
-        }.padding(.vertical, 4)
-    }
-}
-
-private struct ReviewDeck: Identifiable {
-    var words: [WordbookEntry]
-    var id: String { words.map(\.id).joined(separator: ",") }
-}
-
-/// 复习生词: one card a word, tapped to turn it over. 记住了 moves on;
-/// 还不熟 puts the card at the back of the pile.
-struct FlashcardReviewView: View {
-    @Environment(\.dismiss) private var dismiss
-    @Environment(\.appTheme) private var theme
-    @Environment(\.readerReduceMotion) private var reduceMotion
-    @State private var pile: [WordbookEntry]
-    @State private var flipped = false
-    @State private var leaving = false
-    @State private var remembered = 0
-    @State private var round = 0
-    /// Where the card on top leaves to: 记住了 sends it right, 还不熟 left.
-    @State private var exit: HorizontalEdge = .leading
-    @State private var entries: [String: DictionaryEntry] = [:]
-    private let total: Int
-
-    init(words: [WordbookEntry]) {
-        _pile = State(initialValue: words)
-        total = words.count
+    struct FavoriteDateGroup: Equatable {
+        let day: Date
+        let title: String
+        let words: [WordbookEntry]
     }
 
-    var body: some View {
-        NavigationStack {
-            VStack(spacing: 20) {
-                if let word = pile.first {
-                    VStack(spacing: 6) {
-                        ProgressView(value: Double(remembered), total: Double(max(total, 1))).tint(theme.accent)
-                        Text("记住 \(remembered) / \(total)").font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
-                            .contentTransition(.numericText(value: Double(remembered)))
-                    }
-                    // 2.4: the card flies off to the side it was sorted to, and the next one rises in.
-                    card(word)
-                        .id("\(word.id)-\(round)")
-                        .transition(AsymmetricTransition(insertion: LiftTransition(y: 18, scale: 0.94),
-                                                         removal: FlyAwayTransition(edge: exit)))
-                    HStack(spacing: 12) {
-                        Button { next(remember: false) } label: { Text("还不熟").frame(maxWidth: .infinity) }
-                            .glassButton { $0.buttonStyle(.bordered) }
-                            .controlSize(.large).tint(theme.accent)
-                            .accessibilityIdentifier("reviewAgain")
-                        Button { next(remember: true) } label: {
-                            Text("记住了").fontWeight(.semibold).foregroundStyle(theme.onAccent).frame(maxWidth: .infinity)
-                        }
-                            .glassButton(prominent: true) { $0.buttonStyle(.borderedProminent) }
-                            .controlSize(.large).tint(theme.accent)
-                            .accessibilityIdentifier("reviewRemembered")
-                    }.glassGroup(spacing: 12)
+    static func groupByDate(_ entries: [WordbookEntry], now: Date = Date(), calendar: Calendar = .current) -> [FavoriteDateGroup] {
+        let nowYear = calendar.component(.year, from: now)
+        let todayStart = calendar.startOfDay(for: now)
+        let yesterdayStart = calendar.date(byAdding: .day, value: -1, to: todayStart)
+        let buckets = Dictionary(grouping: entries) { entry in
+            calendar.startOfDay(for: entry.added)
+        }
+        return buckets.keys.sorted(by: >).map { day in
+            let title: String
+            if day == todayStart {
+                title = "今天"
+            } else if let yesterdayStart, day == yesterdayStart {
+                title = "昨天"
+            } else {
+                let comps = calendar.dateComponents([.year, .month, .day], from: day)
+                let m = comps.month ?? 1
+                let d = comps.day ?? 1
+                if let y = comps.year, y != nowYear {
+                    title = "\(y)年\(m)月\(d)日"
                 } else {
-                    Spacer()
-                    ContentUnavailableView {
-                        Label("复习完了", systemImage: "checkmark.seal.fill")
-                    } description: {
-                        Text("这一轮 \(total) 个词都记住了。")
-                    } actions: {
-                        Button { dismiss() } label: { Text("完成").foregroundStyle(theme.onAccent) }
-                            .glassButton(prominent: true) { $0.buttonStyle(.borderedProminent) }.tint(theme.accent)
-                    }
-                    .transition(.lift(y: 12, scale: 0.96))
-                    Spacer()
+                    title = "\(m)月\(d)日"
                 }
             }
-            .padding(20)
-            .dictionaryTextSize()
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .pageBackground()
-            .navigationTitle("复习生词").navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } } }
-            .sensoryFeedback(.selection, trigger: flipped)
-            .task(id: pile.first?.id) {
-                // The card's own senses, laid out as on the entry page; the next card's ahead of time.
-                await load(pile.first)
-                if pile.count > 1 { await load(pile[1]) }
+            let sortedWords = (buckets[day] ?? []).sorted { lhs, rhs in
+                lhs.added > rhs.added
             }
-            .sensoryFeedback(.success, trigger: pile.isEmpty) { _, empty in empty }
+            return FavoriteDateGroup(day: day, title: title, words: sortedWords)
         }
     }
 
-    @ViewBuilder private func card(_ word: WordbookEntry) -> some View {
-        if LiquidGlass.isActive {
-            // One glass card that turns over, the two sides drawn on it: two
-            // cards of glass, one on the other, would show through each other.
-            sides(word, surface: false)
-                .glassCard(RoundedRectangle(cornerRadius: 30, style: .continuous), fallback: Theme.card)
-                .rotation3DEffect(.degrees(turn), axis: (x: 0, y: 1, z: 0), perspective: 0.4)
-                .motion(.spring(duration: 0.45, bounce: 0.15), value: flipped)
-                .modifier(CardTapping(flipped: $flipped))
-        } else {
-            sides(word, surface: true)
-                .rotation3DEffect(.degrees(flipped && !reduceMotion ? 180 : 0), axis: (x: 0, y: 1, z: 0), perspective: 0.4)
-                .animation(reduceMotion ? .easeInOut(duration: 0.2) : .spring(duration: 0.45, bounce: 0.15), value: flipped)
-                .modifier(CardTapping(flipped: $flipped))
-        }
+    private var groupedFavorites: [FavoriteDateGroup] {
+        Self.groupByDate(dictionary.wordbook)
     }
 
-    /// How far the glass card has turned. DEBUG builds read
-    /// `--fixture-flip-angle=<degrees>` to hold it part way, for a screenshot.
-    private var turn: Double {
-        #if DEBUG
-        let prefix = "--fixture-flip-angle="
-        if let argument = ProcessInfo.processInfo.arguments.first(where: { $0.hasPrefix(prefix) }),
-           let angle = Double(argument.dropFirst(prefix.count)) { return angle }
-        #endif
-        return flipped && !reduceMotion ? 180 : 0
-    }
-
-    private func sides(_ word: WordbookEntry, surface: Bool) -> some View {
-        ZStack {
-            face(surface: surface) {
-                VStack(spacing: 14) {
-                    Text(word.headword).font(.largeTitle.bold()).multilineTextAlignment(.center)
-                        .minimumScaleFactor(0.5)
-                    Text("点按翻面").font(.footnote).foregroundStyle(.tertiary)
-                }
-            }
-            .opacity(flipped ? 0 : 1).accessibilityHidden(flipped).allowsHitTesting(!flipped)
-            face(surface: surface) {
-                ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    HStack(alignment: .firstTextBaseline, spacing: 10) {
-                        Text(word.headword).font(.title.bold())
-                        if let reading = word.reading, !reading.isEmpty, reading != word.headword {
-                            Text(dictionaryReading(reading, english: !DictionaryStore.isJapaneseOrKanji(word.headword)))
-                                .font(.title3).foregroundStyle(.secondary)
-                        }
-                    }
-                    meaning(word)
-                    if let sentence = word.sentence {
-                        Text(sentence).font(.subheadline).foregroundStyle(.secondary).italic()
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                }
-            }
-            .opacity(flipped ? 1 : 0).accessibilityHidden(!flipped).allowsHitTesting(flipped)
-            .rotation3DEffect(.degrees(reduceMotion ? 0 : 180), axis: (x: 0, y: 1, z: 0))
-        }
-    }
-
-    private struct CardTapping: ViewModifier {
-        @Binding var flipped: Bool
-        func body(content: Content) -> some View {
-            content
-                .contentShape(Rectangle())
-                .onTapGesture { flipped.toggle() }
-                .accessibilityElement(children: .combine)
-                .accessibilityAddTraits(.isButton)
-                .accessibilityHint(flipped ? "" : "点按显示读音和释义")
-                .accessibilityIdentifier("reviewCard")
-        }
-    }
-
-    /// The senses by part of speech, as on the entry page; the word book's
-    /// one-line meaning while the entry is looked up, or when it is gone.
-    @ViewBuilder private func meaning(_ word: WordbookEntry) -> some View {
-        if let entry = entries[word.id], !entry.senses.isEmpty {
-            let groups = DictionarySenseGroup.groups(Array(entry.senses.prefix(5)))
-            VStack(alignment: .leading, spacing: 12) {
-                ForEach(Array(groups.enumerated()), id: \.offset) { _, group in
-                    VStack(alignment: .leading, spacing: 5) {
-                        if !group.pos.isEmpty {
-                            Text(group.pos).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
-                        }
-                        ForEach(Array(group.senses.enumerated()), id: \.offset) { index, sense in
-                            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                                if group.senses.count > 1 {
-                                    Text("\(index + 1)").font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
-                                        .frame(width: 18, alignment: .leading)
-                                }
-                                Text(sense.text.isEmpty ? sense.english.prefix(3).joined(separator: "; ") : sense.text)
-                                    .font(.body).fixedSize(horizontal: false, vertical: true)
-                            }
-                        }
-                    }
-                }
-            }
-        } else {
-            Text(word.meaning).font(.body).fixedSize(horizontal: false, vertical: true)
-        }
-    }
-
-    private func load(_ word: WordbookEntry?) async {
-        guard let word, entries[word.id] == nil else { return }
-        let dictionary = DictionaryService.shared
-        if word.id.hasPrefix("ai:") {
-            if let entry = dictionary.aiEntry(for: word.headword) { entries[word.id] = entry }
-        } else if let entry = await dictionary.lookup(word.headword).first(where: { $0.id == word.id }) {
-            entries[word.id] = entry
-        }
-    }
-
-    private func face<Content: View>(surface: Bool, @ViewBuilder _ content: () -> Content) -> some View {
-        content()
-            .padding(24)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            // The shadow on the card's shape only: on the whole face it haloed every line of text.
-            .background {
-                if surface {
-                    RoundedRectangle(cornerRadius: 24, style: .continuous).fill(Theme.card)
-                        .shadow(color: .black.opacity(0.06), radius: 12, y: 4)
-                }
-            }
-    }
-
-    private func next(remember: Bool) {
-        // A second tap before the card has gone (both buttons at once) is
-        // ignored: it would move the same card twice.
-        guard !pile.isEmpty, !leaving else { return }
-        leaving = true
-        // The side the card leaves to is set first: a card that goes takes
-        // its way out from how it was last drawn.
-        exit = remember ? .trailing : .leading
-        DispatchQueue.main.async {
-            leaving = false
-            guard let first = pile.first else { return }
-            withAnimation(reduceMotion ? Motion.fade : .snappy(duration: 0.38)) {
-                flipped = false
-                pile.removeFirst()
-                if remember { remembered += 1 } else { pile.append(first) }
-                round += 1
-            }
-        }
-    }
-}
-
-/// A review card leaving: off to one side, turning a little as it goes.
-/// With 减弱动态效果 it only fades.
-private struct FlyAwayTransition: Transition {
-    var edge: HorizontalEdge
-
-    func body(content: Content, phase: TransitionPhase) -> some View {
-        content.modifier(FlyAway(active: !phase.isIdentity, sign: edge == .trailing ? 1 : -1))
-    }
-
-    private struct FlyAway: ViewModifier {
-        @Environment(\.readerReduceMotion) private var reduceMotion
-        var active: Bool
-        var sign: Double
-
-        func body(content: Content) -> some View {
-            let moves = active && !reduceMotion
-            content
-                .rotationEffect(.degrees(moves ? 9 * sign : 0), anchor: .bottom)
-                .offset(x: moves ? 460 * sign : 0, y: moves ? -20 : 0)
-                .opacity(active ? 0 : 1)
-        }
+    private func shortMeaning(_ raw: String) -> String {
+        var stripped = raw.replacingOccurrences(
+            of: #"^(?:[a-z]{1,6}\.(?:\s*&\s*[a-z]{1,6}\.)?|\[[^\]]{1,6}\])\s*"#,
+            with: "",
+            options: .regularExpression
+        )
+        // Strip Japanese Chinese-language POS chains such as 「名词 · する动词 · 自动词 停业」
+        stripped = stripped.replacingOccurrences(
+            of: #"^(?:(?:名词|动词|形容词|副词|连词|助词|叹词|代词|数词|量词|接头词?|接尾词?|惯用语?|自动词|他动词|一段动词|五段动词|する动词|な形容词|い形容词|サ变动词|カ变动词|表达|短语|专有名词|代名词|接续词|感动词)(?:\s*·\s*)?)+\s+"#,
+            with: "",
+            options: .regularExpression
+        )
+        let first = stripped.components(separatedBy: CharacterSet(charactersIn: ";；,，、"))
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .first { !$0.isEmpty }
+        return first ?? raw
     }
 }

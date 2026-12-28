@@ -15,15 +15,67 @@ extension UIColor {
 
 struct AppTheme {
     var settings = AppSettings()
+    var rawColor: ThemeRGB {
+        settings.accentTheme == .custom ? settings.customAccent : settings.accentTheme.color
+    }
     private func color(dark: Bool) -> ThemeRGB {
-        let source = settings.accentTheme == .custom ? settings.customAccent : settings.accentTheme.color
-        return source.accessible(on: .hex(dark ? 0x2C2C2E : 0xF2F2F7))
+        rawColor.accessible(on: .hex(dark ? 0x2C2C2E : 0xF2F2F7))
     }
     var accent: Color { Color(uiColor: UIColor { UIColor(rgb: color(dark: $0.userInterfaceStyle == .dark)) }) }
     var onAccent: Color { Color(uiColor: UIColor { UIColor(rgb: color(dark: $0.userInterfaceStyle == .dark).foreground) }) }
     var colorScheme: ColorScheme? {
         switch settings.appearance { case .system: return nil; case .light: return .light; case .dark: return .dark }
     }
+
+    // MARK: - 3.0.0 (55) Split-line palette
+
+    /// Deepened theme colour for the upper half; stays the same in light and dark mode.
+    var upperBackgroundRGB: ThemeRGB { rawColor.upperSurface }
+    var upperBackground: Color { Color(uiColor: UIColor(rgb: upperBackgroundRGB)) }
+    var upperText: Color { Color(uiColor: UIColor(rgb: .hex(0xF6F2EA))) }
+    var upperSecondary: Color { Color(uiColor: UIColor(rgb: .hex(0xF6F2EA))).opacity(0.70) }
+    var upperControlFill: Color { Color(uiColor: UIColor(rgb: .hex(0xF6F2EA))).opacity(0.13) }
+
+    /// The dividing orange line and word highlight.
+    var scanLine: Color { Color(uiColor: UIColor(rgb: .hex(0xEDA03A))) }
+    var highlightText: Color { Color(uiColor: UIColor(rgb: .hex(0x16222B))) }
+    var sentenceHighlight: Color { scanLine.opacity(0.30) }
+
+    /// Lower half surfaces and typography.
+    var lowerBackground: Color {
+        Color(uiColor: UIColor { UIColor(rgb: .hex($0.userInterfaceStyle == .dark ? 0x0E1418 : 0xF1F4F5)) })
+    }
+    var lowerCard: Color {
+        Color(uiColor: UIColor { UIColor(rgb: .hex($0.userInterfaceStyle == .dark ? 0x1A242A : 0xFFFFFF)) })
+    }
+    var lowerText: Color {
+        Color(uiColor: UIColor { UIColor(rgb: .hex($0.userInterfaceStyle == .dark ? 0xE9EFF2 : 0x16222B)) })
+    }
+    var lowerSecondary: Color {
+        Color(uiColor: UIColor { UIColor(rgb: .hex($0.userInterfaceStyle == .dark ? 0x96A4AD : 0x5B6972)) })
+    }
+    var lowerSeparator: Color {
+        Color(uiColor: UIColor {
+            let dark = $0.userInterfaceStyle == .dark
+            return UIColor(rgb: .hex(dark ? 0xE9EFF2 : 0x16222B)).withAlphaComponent(dark ? 0.12 : 0.10)
+        })
+    }
+    var lowerAccent: Color {
+        Color(uiColor: UIColor {
+            let dark = $0.userInterfaceStyle == .dark
+            return UIColor(rgb: rawColor.accessible(on: .hex(dark ? 0x1A242A : 0xF1F4F5)))
+        })
+    }
+    var lowerCardUIColor: UIColor {
+        UIColor { UIColor(rgb: .hex($0.userInterfaceStyle == .dark ? 0x1A242A : 0xFFFFFF)) }
+    }
+    var lowerTextUIColor: UIColor {
+        UIColor { UIColor(rgb: .hex($0.userInterfaceStyle == .dark ? 0xE9EFF2 : 0x16222B)) }
+    }
+    var upperTextUIColor: UIColor { UIColor(rgb: .hex(0xF6F2EA)) }
+    var upperSecondaryUIColor: UIColor { UIColor(rgb: .hex(0xF6F2EA)).withAlphaComponent(0.70) }
+    var scanLineUIColor: UIColor { UIColor(rgb: .hex(0xEDA03A)) }
+    var highlightTextUIColor: UIColor { UIColor(rgb: .hex(0x16222B)) }
 }
 
 struct AdaptivePickerStyle: ViewModifier {
@@ -141,27 +193,19 @@ struct Surface<Content: View>: View {
 
 struct ErrorBanner: View {
     var message: String
+    var providerName: String? = nil
+    var actions: [LineErrorAction] = []
+
     var body: some View {
-        // Red marks the state; the message itself stays in the primary colour so
-        // a long provider message remains easy to read.
-        Label {
-            Text(message).font(ReaderDesign.message).foregroundStyle(.primary)
-                .fixedSize(horizontal: false, vertical: true)
-        } icon: {
-            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.red)
-        }
-        .padding(.horizontal, ReaderDesign.contentSpacing).padding(.vertical, ReaderDesign.controlSpacing)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: 14))
-        .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(Color.red.opacity(0.45)) }
-        .accessibilityElement(children: .combine)
-        .accessibilityIdentifier("errorBanner")
+        LineErrorView(message: message, providerName: providerName, actions: actions)
+            .padding(.vertical, 6)
     }
 }
 
 struct ResultContent: View {
     @Environment(\.readerReduceMotion) private var reducedMotion
     @Environment(\.appTheme) private var theme
+    @Environment(\.dynamicTypeSize) private var typeSize
     @ScaledMetric(relativeTo: .body) private var textScale = 1.0
     @State private var showInformation = false
     @State private var copied = false
@@ -185,6 +229,7 @@ struct ResultContent: View {
     var allowsImageOverlay = false
     var direction: OCRTextDirection = .automatic
     var onLanguageChange: ((TranslationResult, TranslationResult) throws -> Void)? = nil
+    var externalLanguageDraft: Binding<ReaderLanguagePair?>? = nil
     var readerSession: ReaderSession? = nil
     @State private var languageRefresh = 0
     @State private var languageBusy = false
@@ -196,35 +241,58 @@ struct ResultContent: View {
         let overlayAvailable = hasImageTranslation
         let viewingOverlay = overlayAvailable && showsImageTranslation
         VStack(alignment: .leading, spacing: 14) {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 2) {
-                    heading.fixedSize(horizontal: true, vertical: false)
-                    Spacer(minLength: 4)
-                    HStack(spacing: 2) { actions(viewingOverlay) }.fixedSize()
+            if compactHeading {
+                Group {
+                    if typeSize.isAccessibilitySize || typeSize >= .xxxLarge {
+                        LazyVGrid(
+                            columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)],
+                            spacing: 8
+                        ) {
+                            compactTextActions(viewingOverlay)
+                        }
+                    } else {
+                        HStack(spacing: 8) {
+                            compactTextActions(viewingOverlay)
+                        }
+                    }
                 }
-                VStack(alignment: .leading, spacing: 4) {
-                    heading
-                    FlowLayout(spacing: 2, lineSpacing: 2) { actions(viewingOverlay) }
-                }
-            }.buttonStyle(.plain).tint(.secondary)
-                .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                .dynamicTypeSize(...DynamicTypeSize.accessibility3)
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("translationResultHeader")
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 2) {
+                        heading.fixedSize(horizontal: true, vertical: false)
+                        Spacer(minLength: 4)
+                        HStack(spacing: 2) { actions(viewingOverlay) }.fixedSize()
+                    }
+                    VStack(alignment: .leading, spacing: 4) {
+                        heading
+                        FlowLayout(spacing: 2, lineSpacing: 2) { actions(viewingOverlay) }
+                    }
+                }.buttonStyle(.plain).tint(.secondary)
+                    .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("translationResultHeader")
+            }
             if let store, let onLanguageChange {
                 ReaderLanguageBar(result: result, store: store, image: sourceImageData, direction: direction,
-                    refresh: languageRefresh, session: readerSession, selectionID: readerSession?.pending?.id, working: $languageBusy, commit: onLanguageChange) {
+                    refresh: languageRefresh, session: readerSession, selectionID: readerSession?.pending?.id,
+                    externalDraft: externalLanguageDraft, hidePickers: externalLanguageDraft != nil,
+                    working: $languageBusy, commit: onLanguageChange) {
                         showsImageTranslation = false
                         showsOriginal = true
                     }.disabled(isWorking)
             }
-            if let note = result.targetNote {
+            // 3.0.0 (52): routine remarks wait in 翻译信息.
+            if let note = result.cardNotices.note {
                 // Information, not a problem: the same grey as other secondary text.
                 Label(note, systemImage: "arrow.triangle.branch")
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("targetNote")
             }
-            if let warning = result.warning {
+            if let warning = result.cardNotices.inline {
                 Label(warning, systemImage: "exclamationmark.triangle")
                     .font(.caption).foregroundStyle(.orange)
                     .fixedSize(horizontal: false, vertical: true)
@@ -271,14 +339,14 @@ struct ResultContent: View {
                             HStack(alignment: .firstTextBaseline, spacing: 16) {
                                 translatedText(field.label, block: block)
                                 Spacer(minLength: 0)
-                                translatedText(field.value, block: block, alignment: .right)
+                                translatedText(field.value, block: block, alignment: .right, checks: block.checkAmount == true)
                             }.accessibilityElement(children: .combine)
                                 .accessibilityLabel(block.text)
                                 .accessibilityIdentifier(index == 0 ? "translationResult" : "translationParagraph-\(index)")
                         } else {
                             HStack(alignment: .firstTextBaseline, spacing: 9) {
                                 if block.kind == .listItem && !block.hasVisibleListMarker { Text("•").foregroundStyle(.secondary) }
-                                translatedText(block.kind == .listItem ? block.listText : block.text, block: block)
+                                translatedText(block.kind == .listItem ? block.listText : block.text, block: block, checks: block.checkAmount == true)
                                     .accessibilityAddTraits(block.kind == .heading ? .isHeader : [])
                                     .accessibilityIdentifier(index == 0 ? "translationResult" : "translationParagraph-\(index)")
                             }
@@ -343,9 +411,9 @@ struct ResultContent: View {
         }
     }
 
-    private func translatedText(_ text: String, block: ReadingBlock, alignment: NSTextAlignment = .natural) -> some View {
+    private func translatedText(_ text: String, block: ReadingBlock, alignment: NSTextAlignment = .natural, checks: Bool = false) -> some View {
         JapaneseTranslationText(text: text, target: result.target, reader: theme.settings.reader,
-            textScale: textScale, heading: block.kind == .heading, medium: alignment == .right, alignment: alignment)
+            textScale: textScale, heading: block.kind == .heading, medium: alignment == .right, alignment: alignment, checksAmount: checks)
     }
     private var hasReviews: Bool { result.blocks?.contains { $0.reviewEngine != nil } == true }
     private var isVisual: Bool { result.mode == .visual || result.imageMode == .visual }
@@ -356,6 +424,120 @@ struct ResultContent: View {
             Text(compactHeading ? result.target : "译文").font(.subheadline.weight(.semibold))
             if !compactHeading { Text(result.target).font(.caption).foregroundStyle(.secondary) }
         }
+    }
+
+    private func compactPillContent(title: String, systemImage: String) -> some View {
+        HStack(spacing: 5) {
+            Image(systemName: systemImage)
+                .font(.system(size: 18, weight: .medium))
+            Text(title)
+                .font(.system(size: 17, weight: .semibold))
+                .lineLimit(1)
+                .minimumScaleFactor(0.72)
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    @ViewBuilder private func compactTextActions(_ viewingOverlay: Bool) -> some View {
+        if hasOriginal, !viewingOverlay, store != nil {
+            Button {
+                showsOriginal = !pairsOn
+            } label: {
+                compactPillContent(title: "原文", systemImage: "doc.text")
+            }
+            .buttonStyle(LinePillButtonStyle(onDarkSurface: false, isSelected: pairsOn, height: 46, horizontalPadding: 8, fullWidth: true))
+            .accessibilityLabel("对照原文")
+            .accessibilityValue(pairsOn ? "开启" : "关闭")
+            .accessibilityIdentifier("originalPairsToggle")
+        }
+        if JapaneseFurigana.isJapanese(target: result.target), let store {
+            let furiganaOn = store.settings.reader.showJapaneseFurigana
+            Button {
+                try? store.change { $0.reader.showJapaneseFurigana.toggle() }
+            } label: {
+                compactPillContent(title: "注音", systemImage: "character.ja")
+            }
+            .buttonStyle(LinePillButtonStyle(onDarkSurface: false, isSelected: furiganaOn, height: 46, horizontalPadding: 8, fullWidth: true))
+            .accessibilityLabel("日语注音")
+            .accessibilityValue(furiganaOn ? "开启" : "关闭")
+            .accessibilityIdentifier("translationFuriganaToggle")
+        }
+        if !result.original.isEmpty, !DictionaryService.shared.store.languages.isEmpty {
+            Button { lookingUp = true } label: {
+                compactPillContent(title: "查词", systemImage: "character.book.closed")
+            }
+            .buttonStyle(LinePillButtonStyle(onDarkSurface: false, isSelected: false, height: 46, horizontalPadding: 8, fullWidth: true))
+            .accessibilityLabel("在原文里查词")
+            .accessibilityIdentifier("lookUpWords")
+            .disabled(isWorking || languageBusy)
+        }
+        Button {
+            copyResultText()
+        } label: {
+            if copied {
+                // Japanese adds a fifth action. Keep the confirmation legible
+                // without changing the widths of the neighbouring buttons.
+                ViewThatFits(in: .horizontal) {
+                    compactPillContent(title: "已复制", systemImage: "checkmark")
+                        .fixedSize(horizontal: true, vertical: false)
+                    Text("已复制")
+                        .font(.system(size: 17, weight: .semibold))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.72)
+                }
+                .frame(maxWidth: .infinity)
+            } else {
+                compactPillContent(title: "复制", systemImage: "doc.on.doc")
+            }
+        }
+        .buttonStyle(LinePillButtonStyle(onDarkSurface: false, isSelected: copied, height: 46, horizontalPadding: 8, fullWidth: true))
+        .disabled(languageBusy)
+        .accessibilityLabel("复制译文")
+        .accessibilityValue(copied ? "已复制" : "")
+        .accessibilityIdentifier("copyTranslation")
+        .sensoryFeedback(.success, trigger: copyCount)
+
+        Menu {
+            ShareLink(item: result.translated) { Label("分享译文", systemImage: "square.and.arrow.up") }
+            Button { showInformation = true } label: { Label("翻译信息", systemImage: "info.circle") }
+                .accessibilityIdentifier("showTranslationInformation")
+            if let onRetranslate {
+                Button {
+                    if result.manuallyTranslated == true && onLanguageChange != nil { languageRefresh += 1 }
+                    else { onRetranslate() }
+                } label: { Label("重新翻译", systemImage: "arrow.clockwise") }
+                    .disabled(isWorking || languageBusy)
+                    .accessibilityIdentifier("retranslateResult")
+            }
+        } label: {
+            compactPillContent(title: "更多", systemImage: "ellipsis")
+                .scaledFont(size: 17, weight: .semibold, relativeTo: .body, maxSize: 22)
+                .foregroundStyle(theme.lowerText)
+                .padding(.horizontal, 8)
+                .frame(maxWidth: .infinity, minHeight: 46)
+                .background {
+                    Color.clear.splitGlass(
+                        Capsule(),
+                        fallback: theme.lowerCard.opacity(0.92),
+                        interactive: true
+                    )
+                }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("更多译文操作")
+        .accessibilityIdentifier("translationActions")
+    }
+
+    private func copyResultText() {
+        UIPasteboard.general.string = result.translated
+        copied = true
+        #if DEBUG
+        if DebugFixtures.enabled {
+            copied = UIPasteboard.general.string == result.translated
+        }
+        #endif
+        copyCount += 1
+        LineToastCenter.shared.show("已复制译文", systemImage: "checkmark")
     }
 
     @ViewBuilder private func actions(_ viewingOverlay: Bool) -> some View {
@@ -371,16 +553,7 @@ struct ResultContent: View {
             }.foregroundStyle(.secondary).accessibilityLabel("在原文里查词").accessibilityIdentifier("lookUpWords").disabled(isWorking || languageBusy)
         }
         Button {
-            UIPasteboard.general.string = result.translated
-            copied = true
-            #if DEBUG
-            if DebugFixtures.enabled {
-                // The app can check its own write without prompting for
-                // cross-app paste permission in the XCTest process.
-                copied = UIPasteboard.general.string == result.translated
-            }
-            #endif
-            copyCount += 1
+            copyResultText()
         } label: {
             Image(systemName: copied ? "checkmark" : "doc.on.doc").font(.system(size: 17)).frame(width: 44, height: 44)
                 .contentTransition(reducedMotion ? .identity : .symbolEffect(.replace))
@@ -442,37 +615,85 @@ struct ResultContent: View {
 }
 
 private struct TranslationInformationView: View {
+    @Environment(\.appTheme) private var theme
     @Environment(\.dismiss) private var dismiss
     let result: TranslationResult
     private var hasReviews: Bool { result.blocks?.contains { $0.reviewEngine != nil } == true }
     var body: some View {
-        NavigationStack {
-            Form {
-                Section {
-                    LabeledContent("目标语言", value: result.target)
-                    if let note = result.targetNote {
-                        Text(note).font(.subheadline).foregroundStyle(.secondary)
-                            .accessibilityIdentifier("targetNoteInformation")
+        SplitCollapsiblePage(
+            title: "翻译信息",
+            subtitle: "\(result.displayMode) · \(duration(result.elapsed))",
+            preset: .standard,
+            backIcon: "xmark",
+            backAccessibilityLabel: "完成",
+            backIdentifier: "closeTranslationInfo",
+            enableSwipeBack: false,
+            onBack: { dismiss() }
+        ) { bottomInset, _ in
+            VStack(alignment: .leading, spacing: 18) {
+                VStack(alignment: .leading, spacing: 8) {
+                    LineSectionHeader(title: "翻译")
+                    LineCard {
+                        LineRowLabel(title: "目标语言", value: result.target)
+                        if let note = result.targetNote {
+                            LineDivider()
+                            Text(note)
+                                .scaledFont(size: 15, relativeTo: .subheadline, maxSize: 19)
+                                .foregroundStyle(theme.lowerSecondary)
+                                .padding(.horizontal, 18)
+                                .padding(.vertical, 12)
+                                .accessibilityIdentifier("targetNoteInformation")
+                        }
+                        LineDivider()
+                        LineRowLabel(title: "模式", value: result.displayMode)
+                        LineDivider()
+                        LineRowLabel(title: hasReviews ? "初次翻译引擎" : "引擎", value: result.readerEngine)
+                        if result.usedCache == true {
+                            LineDivider()
+                            LineRowLabel(title: "复用译文", systemImage: "checkmark.circle")
+                        }
                     }
-                    LabeledContent("模式", value: result.displayMode)
-                    LabeledContent(hasReviews ? "初次翻译引擎" : "引擎", value: result.readerEngine)
-                    if result.usedCache == true { Label("复用译文", systemImage: "checkmark.circle") }
-                } header: { Text("翻译").sectionTitle() }
-                Section {
-                    if let seconds = result.preparationSeconds { LabeledContent("图片／语言准备", value: duration(seconds)) }
-                    if let seconds = result.recognitionSeconds {
-                        LabeledContent("本机识字", value: duration(max(0, seconds - (result.refinementSeconds ?? 0))))
-                    }
-                    if let seconds = result.refinementSeconds { LabeledContent("局部复核", value: duration(seconds)) }
-                    if let seconds = result.requestSeconds { LabeledContent(result.usedCache == true ? "读取缓存" : "翻译", value: duration(seconds)) }
-                    LabeledContent("本次总计", value: duration(result.elapsed))
-                } header: { Text(hasReviews ? "初次翻译耗时" : "耗时").sectionTitle() }
-                .accessibilityIdentifier("translationTimings")
-                if let warning = result.warning {
-                    Section { Text(warning).font(.subheadline) } header: { Text("提示").sectionTitle() }
                 }
-            }.settingsList().navigationTitle("翻译信息").navigationBarTitleDisplayMode(.inline)
-                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
+
+                VStack(alignment: .leading, spacing: 8) {
+                    LineSectionHeader(title: hasReviews ? "初次翻译耗时" : "耗时")
+                    LineCard {
+                        if let seconds = result.preparationSeconds {
+                            LineRowLabel(title: "图片／语言准备", value: duration(seconds))
+                            LineDivider()
+                        }
+                        if let seconds = result.recognitionSeconds {
+                            LineRowLabel(title: "本机识字", value: duration(max(0, seconds - (result.refinementSeconds ?? 0))))
+                            LineDivider()
+                        }
+                        if let seconds = result.refinementSeconds {
+                            LineRowLabel(title: "局部复核", value: duration(seconds))
+                            LineDivider()
+                        }
+                        if let seconds = result.requestSeconds {
+                            LineRowLabel(title: result.usedCache == true ? "读取缓存" : "翻译", value: duration(seconds))
+                            LineDivider()
+                        }
+                        LineRowLabel(title: "本次总计", value: duration(result.elapsed))
+                    }
+                    .accessibilityIdentifier("translationTimings")
+                }
+
+                if let warning = result.warning {
+                    VStack(alignment: .leading, spacing: 8) {
+                        LineSectionHeader(title: "提示")
+                        LineCard {
+                            Text(warning)
+                                .scaledFont(size: 16, relativeTo: .subheadline, maxSize: 20)
+                                .foregroundStyle(theme.lowerText)
+                                .padding(18)
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 16)
+            .padding(.bottom, max(bottomInset, 24) + 24)
         }
     }
     private func duration(_ seconds: TimeInterval) -> String { String(format: "%.2f 秒", seconds) }
@@ -485,113 +706,243 @@ struct TranslationReviewButton: View {
     let block: ReadingBlock
     let action: () -> Void
     private var reviewed: Bool { block.reviewEngine != nil }
+    private var needsNumberCheck: Bool { block.checkNumbers == true && !reviewed }
     var body: some View {
         Button(action: action) {
             Text(Image(systemName: reviewed ? "checkmark.circle.fill" : "text.magnifyingglass"))
                 .font(.callout)
-                .foregroundStyle(reviewed ? AnyShapeStyle(theme.accent) : AnyShapeStyle(.tertiary))
+                .foregroundStyle(
+                    reviewed
+                        ? AnyShapeStyle(theme.accent)
+                        : (needsNumberCheck ? AnyShapeStyle(theme.scanLine) : AnyShapeStyle(.tertiary))
+                )
                 .frame(width: 44, height: 44).contentShape(Rectangle())
         }.buttonStyle(.plain)
-            .accessibilityValue(reviewed ? "已核对" : "")
+            .accessibilityValue(reviewed ? "已核对" : (needsNumberCheck ? "数字需核对" : ""))
             .accessibilityLabel("核对第\(block.id)\(block.tableCells == nil ? "段" : "行")译文")
             .accessibilityIdentifier("reviewTranslationBlock-\(block.id)")
     }
 }
 
 struct RecentResultView: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
+    private var needsUndoSpace: Bool { typeSize.isAccessibilitySize && store.clearingHistory }
+    @Environment(\.appTheme) private var theme
     @ObservedObject var store: SettingsStore
     @Environment(\.dismiss) private var dismiss
+    var onRetranslate: ((TranslationResult) -> Void)? = nil
     @State private var error: String?
     @State private var query = ""
-    @State private var confirmClear = false
+    @State private var filter: HistoryFilterKind = .all
+    @Environment(\.readerReduceMotion) private var reduceMotion
+    @State private var selectedResultID: UUID? = nil
+    @FocusState private var searchFocused: Bool
+    @Namespace private var zoomNamespace
+
     private var filtered: [TranslationResult] {
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        return store.history.filter { term.isEmpty || $0.translated.localizedCaseInsensitiveContains(term) || $0.original.localizedCaseInsensitiveContains(term) }
+        return store.history.filter { item in
+            guard HistoryFormatting.matches(item, filter: filter) else { return false }
+            if term.isEmpty { return true }
+            return item.translated.localizedCaseInsensitiveContains(term)
+                || item.original.localizedCaseInsensitiveContains(term)
+        }
     }
     private var days: [Date] {
         Array(Set(filtered.map { Calendar.current.startOfDay(for: $0.date) })).sorted(by: >)
     }
+
+    private func dayTitle(_ day: Date) -> String {
+        let cal = Calendar.current
+        if cal.isDateInToday(day) { return "今天" }
+        if cal.isDateInYesterday(day) { return "昨天" }
+        let comps = cal.dateComponents([.year, .month, .day], from: day)
+        let nowYear = cal.component(.year, from: Date())
+        let m = comps.month ?? 1, d = comps.day ?? 1
+        if let y = comps.year, y != nowYear { return "\(y)年\(m)月\(d)日" }
+        return "\(m)月\(d)日"
+    }
+
     var body: some View {
         NavigationStack {
-            List {
-                if let error { ErrorBanner(message: error) }
-                ForEach(days, id: \.self) { day in
-                    Section {
-                        ForEach(filtered.filter { Calendar.current.isDate($0.date, inSameDayAs: day) }) { result in
-                            NavigationLink {
-                                RecentResultDetailView(store: store, resultID: result.id)
-                            } label: {
-                                VStack(alignment: .leading, spacing: 8) {
-                                    Text(result.translated).font(.body).lineLimit(2)
-                                    HStack(spacing: 6) {
-                                        Text("\(result.displayMode) · \(result.target)")
-                                        Spacer()
-                                        Text(result.date, style: .time)
-                                    }.font(.caption).foregroundStyle(.secondary)
-                                }.padding(.vertical, 7)
-                            }.accessibilityIdentifier("historyRow-\(result.id.uuidString)")
-                                .swipeActions {
-                                    Button("删除", role: .destructive) {
-                                        do { try store.deleteResult(result.id) } catch { self.error = error.localizedDescription }
+            SplitCollapsiblePage(
+                title: "翻译记录",
+                subtitle: store.history.isEmpty ? "暂无记录" : "\(store.history.count) 条",
+                preset: .standard,
+                backIdentifier: "historyBackButton",
+                scrollPause: store.clearingHistory ? true : (store.history.isEmpty ? nil : false),
+                onBack: { dismiss() },
+                // This sheet has no tab bar. Let the undo pill use its safe
+                // bottom margin while the empty state needs the extra space.
+                toastBottomOffset: needsUndoSpace ? 20 : 112
+            ) {
+                if !store.history.isEmpty {
+                    Button("清空") {
+                        searchFocused = false
+                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) {
+                            LineToastCenter.shared.clearHistory(in: store)
+                        }
+                    }
+                        .buttonStyle(LinePillButtonStyle(onDarkSurface: true, height: 46))
+                        .accessibilityLabel("清空翻译记录")
+                        .accessibilityIdentifier("clearAllHistoryButton")
+                }
+            } content: { bottomInset, _ in
+                VStack(alignment: .leading, spacing: 14) {
+                    if let error { ErrorBanner(message: error) }
+                    if let issue = store.storageWarning { ErrorBanner(message: issue) }
+
+                    // Search bar (58pt height, 19pt radius, 20pt text, orange bottom line on focus)
+                    HStack(spacing: 10) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.system(size: 18, weight: .medium))
+                            .foregroundStyle(theme.lowerSecondary)
+                        TextField("搜索原文或译文", text: $query)
+                            .scaledFont(size: 20, relativeTo: .body, maxSize: 25)
+                            .foregroundStyle(theme.lowerText)
+                            .focused($searchFocused)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .accessibilityIdentifier("historySearchField")
+                        if !query.isEmpty {
+                            Button { query = "" } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .font(.system(size: 18))
+                                    .foregroundStyle(theme.lowerSecondary)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("清除搜索")
+                        }
+                    }
+                    .lineInputField(isFocused: searchFocused, onDarkSurface: false, height: 58, cornerRadius: 19)
+                    .contentShape(Rectangle())
+                    .onTapGesture { searchFocused = true }
+
+                    // Filter row: 全部、快速、AI、识图 (3.3)
+                    LinePillPicker(
+                        options: HistoryFilterKind.allCases,
+                        selection: $filter,
+                        onDarkSurface: false,
+                        title: \.title,
+                        identifier: { "historyFilter-\($0.rawValue)" }
+                    )
+
+                    if !store.settings.saveRecentResult {
+                        ReaderEmptyState(title: "翻译记录已关闭", symbol: "clock", detail: "可在设置的“缓存与记录”中开启。")
+                            .padding(.top, needsUndoSpace ? 0 : 36)
+                    } else if filtered.isEmpty {
+                        ReaderEmptyState(
+                            title: (query.isEmpty && filter == .all) ? "还没有翻译记录" : "没有匹配的记录",
+                            symbol: (query.isEmpty && filter == .all) ? "clock" : "magnifyingglass",
+                            detail: (query.isEmpty && filter == .all)
+                                ? "完成翻译后自动保存，最多保留 \(store.settings.historyLimit) 条。"
+                                : "试试其他筛选或关键词。"
+                        )
+                        .padding(.top, needsUndoSpace ? 0 : 36)
+                    } else {
+                        ForEach(days, id: \.self) { day in
+                            let dayItems = filtered.filter { Calendar.current.isDate($0.date, inSameDayAs: day) }
+                            VStack(alignment: .leading, spacing: 10) {
+                                LineSectionHeader(title: dayTitle(day))
+                                LazyVStack(spacing: 12) {
+                                    ForEach(dayItems) { result in
+                                        SwipeToDeleteRow(cornerRadius: 20, includeDeleteContextMenu: false, onDelete: {
+                                            do { try store.deleteResult(result.id) } catch { self.error = error.localizedDescription }
+                                        }, onOpen: {
+                                            selectedResultID = result.id
+                                        }) { open in
+                                            Button(action: open) {
+                                                HistoryMiniSplitCard(result: result, searchQuery: query)
+                                            }
+                                            .buttonStyle(.plain)
+                                            .matchedTransitionSource(id: result.id, in: zoomNamespace)
+                                            .accessibilityIdentifier("historyRow-\(result.id.uuidString)")
+                                            .historyCardContextMenu(
+                                                result: result,
+                                                onRetranslate: onRetranslate.map { handler in
+                                                    { chosen in
+                                                        dismiss()
+                                                        handler(chosen)
+                                                    }
+                                                },
+                                                onDelete: {
+                                                    do { try store.deleteResult(result.id) } catch { self.error = error.localizedDescription }
+                                                }
+                                            )
+                                        }
                                     }
                                 }
+                            }
                         }
-                    } header: { Text(day.formatted(.dateTime.month().day())).sectionTitle() }
+                    }
                 }
+                .padding(.horizontal, 16)
+                .padding(.top, 16)
+                .padding(.bottom, max(bottomInset, 24) + 24)
             }
-            .groupedListSpacing()
-            .overlay {
-                if let issue = store.storageWarning {
-                    ErrorBanner(message: issue).padding()
-                } else if !store.settings.saveRecentResult {
-                    ReaderEmptyState(title: "翻译记录已关闭", symbol: "clock", detail: "可在设置的“缓存与记录”中开启。")
-                } else if filtered.isEmpty {
-                    ContentUnavailableView(query.isEmpty ? "还没有翻译记录" : "没有匹配的记录", systemImage: query.isEmpty ? "clock" : "magnifyingglass",
-                        description: Text(query.isEmpty ? "完成翻译后自动保存，最多保留 \(store.settings.historyLimit) 条。" : "试试其他原文或译文关键词。"))
-                }
+            .navigationDestination(item: $selectedResultID) { id in
+                RecentResultDetailView(store: store, resultID: id)
+                    .navigationTransition(.zoom(sourceID: id, in: zoomNamespace))
             }
-            .searchable(text: $query, prompt: "搜索原文或译文")
-            .scrollContentBackground(.hidden).background(Theme.background).navigationTitle("翻译记录").navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } }
-                ToolbarItem(placement: .topBarLeading) {
-                    Button("清空", role: .destructive) { confirmClear = true }.disabled(store.history.isEmpty)
-                        .tint(.red)
-                }
-            }
-            .confirmationDialog("清空全部翻译记录？", isPresented: $confirmClear, titleVisibility: .visible) {
-                Button("清空记录", role: .destructive) {
-                    do { try store.clearRecent() } catch { self.error = error.localizedDescription }
-                }
-            } message: { Text("清空后无法恢复。") }
         }
     }
 }
 
 struct RecentResultDetailView: View {
+    @Environment(\.appTheme) private var theme
+    @Environment(\.dismiss) private var dismiss
     @ObservedObject var store: SettingsStore
     let resultID: UUID
     @State private var review: TranslationReviewSelection?
+    @State private var languageDraft: ReaderLanguagePair? = nil
     private var result: TranslationResult? { store.history.first { $0.id == resultID } }
+
     var body: some View {
-        ScrollView {
+        SplitCollapsiblePage(
+            title: "译文",
+            inlineMeta: readerHeaderMeta(for: result),
+            preset: .reader,
+            backIdentifier: "recentDetailBackButton",
+            scrollIdentifier: "recentResultScroll",
+            onBack: { dismiss() }
+        ) {
+            EmptyView()
+        } headerSubtitle: {
             if let result {
-                ResultContent(result: result, store: store, compactHeading: true,
-                    onReview: { review = $0 }, onLanguageChange: { expected, updated in
-                        _ = try store.commitRevision(updated, replacing: expected)
-                    })
-                    .padding(.horizontal, 20).padding(.vertical, 16)
-            } else {
-                ContentUnavailableView("这条记录已删除", systemImage: "clock")
+                ReaderHeaderLanguagePills(
+                    result: result,
+                    store: store,
+                    draft: $languageDraft
+                )
             }
-        }.accessibilityIdentifier("recentResultScroll")
-            .background(Theme.canvas).navigationTitle("译文").navigationBarTitleDisplayMode(.inline)
-            .environment(\.appTheme, AppTheme(settings: store.settings))
-            .sheet(item: $review) { selection in
-                TranslationBlockReviewView(selection: selection, imageData: nil, store: store) { expected, updated in
-                    _ = try store.commitRevision(updated, replacing: expected)
-                }.readerSheet().imageHandoffPresentation(editor: true)
+        } content: { bottomInset, _ in
+            Group {
+                if let result {
+                    ResultContent(
+                        result: result,
+                        store: store,
+                        compactHeading: true,
+                        onReview: { review = $0 },
+                        onLanguageChange: { expected, updated in
+                            _ = try store.commitRevision(updated, replacing: expected)
+                        },
+                        externalLanguageDraft: $languageDraft
+                    )
+                    .padding(.horizontal, 20)
+                    .padding(.top, 14)
+                    .padding(.bottom, max(bottomInset, 24) + 24)
+                } else {
+                    ContentUnavailableView("这条记录已删除", systemImage: "clock")
+                        .padding(.top, 40)
+                }
             }
+        }
+        .environment(\.appTheme, AppTheme(settings: store.settings))
+        .sheet(item: $review) { selection in
+            TranslationBlockReviewView(selection: selection, imageData: nil, store: store) { expected, updated in
+                _ = try store.commitRevision(updated, replacing: expected)
+            }.readerSheet().imageHandoffPresentation(editor: true)
+        }
     }
 }
 

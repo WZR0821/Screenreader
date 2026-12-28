@@ -5,7 +5,8 @@ final class Release110UITests: XCTestCase {
         continueAfterFailure = false
         let app = XCUIApplication(); app.launchArguments = ["--ui-test"]; app.launch()
         XCTAssertTrue(app.buttons["takePhoto"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["pasteInput"].exists)
+        XCTAssertTrue(app.buttons["choosePhoto"].exists)
+        XCTAssertTrue(app.buttons["recentTranslationsButton"].exists)
         XCTAssertFalse(app.buttons["chooseFile"].exists)
         let home = XCTAttachment(screenshot: app.screenshot()); home.name = "1.2.0-home"; home.lifetime = .keepAlways; add(home)
         app.buttons["takePhoto"].tap()
@@ -22,7 +23,7 @@ final class Release110UITests: XCTestCase {
         app.swipeUp()
         XCTAssertFalse(app.buttons["promptPreview"].exists)
         XCTAssertFalse(app.staticTexts["预览模型指令（英文）"].exists)
-        app.navigationBars.buttons.firstMatch.tap()
+        app.goBack()
         app.revealForNavigation(app.buttons["basicSettingsLink"]); app.buttons["basicSettingsLink"].tap()
         // 2.3 moved the 操作按钮 switches up this page: 本机语言包 may be below the fold.
         app.revealForNavigation(app.buttons["languagePacksLink"]); app.buttons["languagePacksLink"].tap()
@@ -32,32 +33,35 @@ final class Release110UITests: XCTestCase {
         let attachment = XCTAttachment(screenshot: app.screenshot())
         attachment.name = "1.1.0-language-packs"; attachment.lifetime = .keepAlways; add(attachment)
     }
-    @MainActor func testCopyClearAndPasteUsesClipboardText() {
+
+    @MainActor func testCopyClearAndRetranslateFlow() {
         continueAfterFailure = false
         let app = XCUIApplication(); app.launchArguments = ["--ui-test"]; app.launch()
         let editor = app.textViews["sourceEditor"]
-        editor.tap(); editor.typeText("Hello"); app.buttons["完成"].tap()
+        editor.tap(); editor.typeText("Hello"); app.dismissKeyboard()
         let input = XCTAttachment(screenshot: app.screenshot()); input.name = "1.2.1-输入与操作"
         input.lifetime = .keepAlways; add(input)
         app.buttons["translateButton"].tap()
+        app.openExpandedTranslationReader(timeout: 15)
         XCTAssertTrue(app.buttons["copyTranslation"].waitForExistence(timeout: 10))
-        let copiedText = app.staticTexts["translationResult"].label
         app.buttons["copyTranslation"].tap()
         XCTAssertEqual(app.buttons["copyTranslation"].value as? String, "已复制")
         app.buttons["editTranslationSource"].tap()
-        for _ in 0..<5 where !app.buttons["clearInputButton"].isHittable { app.swipeDown() }
-        app.buttons["clearInputButton"].tap()
-        app.buttons["pasteInput"].tap()
-        let pasted = NSPredicate(format: "value == %@", copiedText)
-        expectation(for: pasted, evaluatedWith: editor)
-        waitForExpectations(timeout: 5)
-        XCTAssertFalse((editor.value as? String ?? "").isEmpty)
+        let clear = app.buttons["clearInput"].firstMatch
+        XCTAssertTrue(clear.waitForExistence(timeout: 5))
+        clear.tap()
+        XCTAssertFalse(clear.waitForExistence(timeout: 1.5))
     }
 
     @MainActor func testVerticalReviewShowsOriginalCropAndAppliesConfirmedText() {
         continueAfterFailure = false
         let app = XCUIApplication(); app.launchArguments = ["--ui-test", "--fixture-image", "--fixture-vertical"]; app.launch()
-        app.buttons["recognizeOnly"].tap()
+        let menu = app.buttons["attachedImageMenu"].firstMatch
+        XCTAssertTrue(menu.waitForExistence(timeout: 5))
+        menu.tap()
+        let reviewAction = app.buttons["核对文字"].firstMatch
+        XCTAssertTrue(reviewAction.waitForExistence(timeout: 5))
+        reviewAction.tap()
         XCTAssertTrue(app.navigationBars["复核不确定文字"].waitForExistence(timeout: 20))
         let first = app.textFields.matching(NSPredicate(format: "identifier BEGINSWITH 'reviewText-'")).firstMatch
         // Multiline TextField is represented as a TextView on some iOS releases.
@@ -71,5 +75,4 @@ final class Release110UITests: XCTestCase {
         XCTAssertTrue(app.textViews["sourceEditor"].waitForExistence(timeout: 5))
         XCTAssertTrue((app.textViews["sourceEditor"].value as? String ?? "").contains("日本語"))
     }
-
 }

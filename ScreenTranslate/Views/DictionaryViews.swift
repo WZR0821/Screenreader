@@ -206,7 +206,7 @@ struct DictionaryEntryCard: View {
                     .contentTransition(reducedMotion ? .identity : .symbolEffect(.replace))
                     .symbolEffect(.bounce, value: !reducedMotion && saved)
                     .frame(width: 44, height: 44).contentShape(Rectangle())
-            }.foregroundStyle(theme.accent).accessibilityLabel(saved ? "移出生词本" : "加入生词本")
+            }.foregroundStyle(saved ? theme.scanLine : theme.accent).accessibilityLabel(saved ? "移出收藏" : "加入收藏")
                 .accessibilityIdentifier("dictionarySaveWord")
                 .sensoryFeedback(.impact(weight: .light), trigger: saved)
                 .padding(.trailing, -10)
@@ -290,7 +290,9 @@ private struct MissState: Equatable {
 /// tile, as one glass shape moving between them. Before, a filled tile with
 /// the highlight sliding across.
 private struct TileSurface: ViewModifier {
-    static var radius: CGFloat { LiquidGlass.isActive ? 16 : 12 }
+    @Environment(\.appTheme) private var theme
+    @Environment(\.readerReduceMotion) private var reduceMotion
+    static let radius: CGFloat = 18
     var selected: Bool
     var id: String
     var accent: Color
@@ -298,23 +300,25 @@ private struct TileSurface: ViewModifier {
 
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: Self.radius, style: .continuous)
-        if LiquidGlass.isActive {
-            content
-                .glassCard(shape, tint: selected ? accent : nil, interactive: true, readable: false) {
-                    $0.background(selected ? accent : Color(uiColor: .tertiarySystemFill), in: shape)
-                }
-                .glassIdentity(selected ? "selectedTile" : id, in: selection)
-        } else {
-            content.background {
-                ZStack {
-                    shape.fill(Color(uiColor: .tertiarySystemFill))
-                    if selected {
-                        // The highlight slides from the last tile to this one.
-                        shape.fill(accent).matchedGeometryEffect(id: "selectedTile", in: selection)
-                    }
+        content
+            .background(selected ? theme.upperBackground : theme.lowerCard, in: shape)
+            .overlay {
+                if !selected {
+                    shape.strokeBorder(theme.lowerSeparator, lineWidth: 0.7)
                 }
             }
-        }
+            .overlay(alignment: .bottom) {
+                Capsule()
+                    .fill(theme.scanLine)
+                    .frame(height: 2.5)
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 5)
+                    .scaleEffect(x: selected ? 1 : 0.001, y: 1, anchor: .center)
+                    .opacity(selected ? 1 : 0)
+                    .shadow(color: selected && !reduceMotion ? theme.scanLine.opacity(0.45) : .clear, radius: 5)
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.24), value: selected)
+                    .allowsHitTesting(false)
+            }
     }
 }
 
@@ -322,63 +326,44 @@ private struct TileSurface: ViewModifier {
 /// sentence). 变形 is made on the phone when the word's forms are known;
 /// the rest are asked only when pressed, streamed, checked and kept, with a
 /// retry when an answer fails and 重新生成 for one kept before.
-/// The AI tiles: side by side in equal shares, or one under another when a
-/// title would not fit its share even at the 0.7 its text may shrink to (five
-/// tiles with 在这句话里 at 很大 on a 375-point phone).
+/// Report the minimum width for equal columns to ViewThatFits. Padding
+/// stays fixed when a label shrinks. The other candidate is a real VStack.
 private struct TileRow: Layout {
-    var stacked: Bool
+    static let minimumScale: CGFloat = 0.72
+    static let inset: CGFloat = 6
     var spacing: CGFloat = 8
-    /// The tile's padding, which does not shrink with its title.
-    private let inset: CGFloat = 12
-
-    private func isStacked(_ width: CGFloat?, _ subviews: Subviews) -> Bool {
-        guard !stacked else { return true }
-        guard let width, width.isFinite, !subviews.isEmpty else { return false }
-        let share = (width - spacing * CGFloat(subviews.count - 1)) / CGFloat(subviews.count)
-        return subviews.contains { ($0.sizeThatFits(.unspecified).width - inset) * 0.7 + inset > share + 0.5 }
-    }
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let width = proposal.width ?? subviews.map { $0.sizeThatFits(.unspecified).width }.reduce(0, +)
-        let gaps = spacing * CGFloat(max(subviews.count - 1, 0))
-        if isStacked(proposal.width, subviews) {
-            let heights = subviews.map { $0.sizeThatFits(ProposedViewSize(width: width, height: nil)).height }
-            return CGSize(width: width, height: heights.reduce(0, +) + gaps)
-        }
-        let share = (width - gaps) / CGFloat(max(subviews.count, 1))
+        guard !subviews.isEmpty else { return .zero }
+        let count = CGFloat(subviews.count)
+        let gaps = spacing * (count - 1)
+        let widest = subviews.map { $0.sizeThatFits(.unspecified).width }.max() ?? 0
+        let minimum = (widest - 2 * Self.inset) * Self.minimumScale + 2 * Self.inset
+        let width = proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? (minimum * count + gaps)
+        let share = max(0, width - gaps) / count
         let height = subviews.map { $0.sizeThatFits(ProposedViewSize(width: share, height: nil)).height }.max() ?? 0
         return CGSize(width: width, height: height)
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        if isStacked(bounds.width, subviews) {
-            var y = bounds.minY
-            for child in subviews {
-                let height = child.sizeThatFits(ProposedViewSize(width: bounds.width, height: nil)).height
-                child.place(at: CGPoint(x: bounds.minX, y: y), proposal: ProposedViewSize(width: bounds.width, height: height))
-                y += height + spacing
-            }
-        } else {
-            let share = (bounds.width - spacing * CGFloat(max(subviews.count - 1, 0))) / CGFloat(max(subviews.count, 1))
-            var x = bounds.minX
-            for child in subviews {
-                child.place(at: CGPoint(x: x, y: bounds.minY), proposal: ProposedViewSize(width: share, height: bounds.height))
-                x += share + spacing
-            }
+        guard !subviews.isEmpty else { return }
+        let share = max(0, bounds.width - spacing * CGFloat(subviews.count - 1)) / CGFloat(subviews.count)
+        for (index, child) in subviews.enumerated() {
+            child.place(at: CGPoint(x: bounds.minX + CGFloat(index) * (share + spacing), y: bounds.minY),
+                        anchor: .topLeading, proposal: ProposedViewSize(width: share, height: bounds.height))
         }
     }
 }
 
-private struct DictionaryAISection: View {
+struct DictionaryAISection: View {
     @Environment(\.appTheme) private var theme
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.readerReduceMotion) private var reducedMotion
     @ObservedObject var dictionary = DictionaryService.shared
     let entry: DictionaryEntry
     let context: String?
     @ObservedObject var store: SettingsStore
     @Namespace private var selection
-    @ScaledMetric(relativeTo: .body) private var symbolHeight: CGFloat = 22
-    @ScaledMetric(relativeTo: .caption) private var tileHeight: CGFloat = 56
     @State private var open: DictionaryAIKind?
     @State private var text = ""
     @State private var attempt = 0
@@ -406,15 +391,19 @@ private struct DictionaryAISection: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            // One row while every title fits its share (it may shrink to 0.7);
-            // otherwise, and from the second accessibility size, one under another.
-            TileRow(stacked: typeSize >= .accessibility2) { ForEach(kinds) { tile($0) } }.glassGroup(spacing: 8)
+            ViewThatFits(in: .horizontal) {
+                if typeSize < .accessibility2 {
+                    TileRow { ForEach(kinds) { tile($0, stacked: false) } }
+                }
+                VStack(spacing: 8) { ForEach(kinds) { tile($0, stacked: true) } }
+            }
+            .glassGroup(spacing: 8)
             if let open {
                 panel(open)
                     .transition(.lift(y: -6, scale: 0.98, anchor: .top))
             }
         }
-        .motion(.snappy(duration: 0.32), value: open)
+        .motion(.timingCurve(0.3, 0.8, 0.2, 1.0, duration: 0.26), value: open)
         .sensoryFeedback(.selection, trigger: open)
         .onDisappear { stop() }
         .task(id: entry.id) {
@@ -425,18 +414,31 @@ private struct DictionaryAISection: View {
         }
     }
 
-    private func tile(_ kind: DictionaryAIKind) -> some View {
+    private func tile(_ kind: DictionaryAIKind, stacked: Bool) -> some View {
         let selected = open == kind
-        return Button { show(kind) } label: {
-            VStack(spacing: 4) {
-                // One height for every symbol, so the titles line up.
-                Image(systemName: kind.systemImage).font(.body.weight(.medium)).frame(height: symbolHeight)
-                Text(kind.title).font(.caption.weight(.medium)).lineLimit(1).minimumScaleFactor(0.7)
+        let layout = stacked
+            ? AnyLayout(HStackLayout(spacing: 10))
+            : AnyLayout(VStackLayout(spacing: 6))
+        return Button {
+            dictionary.noteLookup(entry)
+            show(kind)
+        } label: {
+            layout {
+                Image(systemName: kind.systemImage)
+                    .scaledFont(size: 24, weight: .medium, relativeTo: .title3, maxSize: 28)
+                    .frame(height: stacked ? nil : 28, alignment: .center)
+                    .foregroundStyle(selected ? theme.upperText : theme.lowerAccent)
+                Text(kind.title)
+                    .scaledFont(size: 16, weight: .semibold, relativeTo: .callout, maxSize: 24)
+                    .lineLimit(1)
+                    .minimumScaleFactor(TileRow.minimumScale)
+                if stacked { Spacer(minLength: 0) }
             }
-            .padding(.horizontal, 6)
-            .frame(maxWidth: .infinity, minHeight: tileHeight)
-            .foregroundStyle(selected ? theme.onAccent : theme.accent)
-            .modifier(TileSurface(selected: selected, id: kind.rawValue, accent: theme.accent, selection: selection))
+            .padding(.horizontal, stacked ? 14 : TileRow.inset)
+            .padding(.vertical, stacked ? 6 : 10)
+            .frame(maxWidth: .infinity, minHeight: stacked ? 50 : 78)
+            .foregroundStyle(selected ? theme.upperText : theme.lowerText)
+            .modifier(TileSurface(selected: selected, id: kind.rawValue, accent: theme.upperBackground, selection: selection))
             .contentShape(RoundedRectangle(cornerRadius: TileSurface.radius, style: .continuous))
         }
         .buttonStyle(PressableStyle(scale: 0.96, glass: true))
@@ -466,7 +468,21 @@ private struct DictionaryAISection: View {
                     .font(.caption).foregroundStyle(.secondary)
             } else {
                 if working { Button("停止") { stop() }.accessibilityIdentifier("stopDictionaryDetail") }
-                if working && text.isEmpty { LoadingLines() }
+                if working && text.isEmpty {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text(kind.loadingTitle)
+                            .scaledFont(size: 20, weight: .semibold, relativeTo: .headline, maxSize: 24)
+                            .foregroundStyle(theme.lowerText)
+                            .accessibilityIdentifier("dictionaryAILoadingTitle")
+                        OrangeShimmerSkeleton(
+                            widths: [0.55, 1.0, 0.78],
+                            baseColor: theme.lowerSeparator,
+                            sweepColor: theme.scanLine,
+                            reduceMotionOverride: reducedMotion
+                        )
+                    }
+                    .padding(.vertical, 6)
+                }
                 if !text.isEmpty {
                     StreamingLinesText(text: text)
                         .accessibilityIdentifier("dictionaryAIText")
@@ -502,11 +518,9 @@ private struct DictionaryAISection: View {
                 }
             }
         }
-        .padding(16).frame(maxWidth: .infinity, alignment: .leading)
-        .glassCard(RoundedRectangle(cornerRadius: AIBox.radius, style: .continuous), fallback: Color(uiColor: .tertiarySystemFill))
-        .aiWorkingGlow(working, cornerRadius: AIBox.radius)
+        .padding(.horizontal, 6).padding(.vertical, 12).frame(maxWidth: .infinity, alignment: .leading)
         .motion(.easeInOut(duration: 0.25), value: failure)
-        .motion(Motion.standard, value: text.isEmpty)
+        .motion(.timingCurve(0.3, 0.8, 0.2, 1.0, duration: 0.26), value: text.isEmpty)
     }
 
     private func show(_ kind: DictionaryAIKind) {
@@ -595,17 +609,21 @@ private struct DictionaryAISection: View {
 /// form with kanji, and the irregular ones marked.
 private struct DictionaryFormsTable: View {
     @Environment(\.dynamicTypeSize) private var size
+    @Environment(\.readerReduceMotion) private var reduceMotion
     let rows: [DictionaryFormRow]
+    @State private var appeared = false
 
     var body: some View {
         Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 16, verticalSpacing: 9) {
             ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
-                if index > 0 { Divider() }
                 if size.isAccessibilitySize {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(row.name).font(.subheadline).foregroundStyle(.secondary)
                         form(row); reading(row); tag(row)
                     }.gridCellColumns(2).accessibilityElement(children: .combine)
+                        .opacity(appeared || reduceMotion ? 1 : 0)
+                        .offset(y: appeared || reduceMotion ? 0 : 8)
+                        .animation(reduceMotion ? nil : .easeOut(duration: 0.24).delay(Double(min(index, 12)) * 0.045), value: appeared)
                 } else {
                 GridRow {
                     Text(row.name).font(.subheadline).foregroundStyle(.secondary)
@@ -622,9 +640,13 @@ private struct DictionaryFormsTable: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .accessibilityElement(children: .combine)
+                .opacity(appeared || reduceMotion ? 1 : 0)
+                .offset(y: appeared || reduceMotion ? 0 : 8)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.24).delay(Double(min(index, 12)) * 0.045), value: appeared)
                 }
             }
         }
+        .onAppear { appeared = true }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("dictionaryFormsTable")
     }
@@ -661,6 +683,10 @@ private struct DictionaryMissView: View {
     var startAI = false
     /// The bundled dictionaries have the word, but the user asked AI anyway.
     var inDictionary = false
+    /// When embedded inside `DictionaryWordPage`'s split stage, the page owns the dark headword
+    /// block above the orange line and switches directly to `DictionarySplitEntryBody` once resolved (E4).
+    var embedInSplitPage = false
+    var onResolvedEntry: ((DictionaryEntry) -> Void)? = nil
     @ObservedObject var store: SettingsStore
     @State private var aiEntry: DictionaryEntry?
     @State private var refusal: String?
@@ -682,12 +708,19 @@ private struct DictionaryMissView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             if let aiEntry {
-                DictionaryEntryCard(entry: aiEntry, context: context, store: store)
-                    .transition(.lift)
+                if embedInSplitPage {
+                    DictionarySplitEntryBody(entry: aiEntry, context: context, store: store)
+                        .transition(.lift)
+                } else {
+                    DictionaryEntryCard(entry: aiEntry, context: context, store: store)
+                        .transition(.lift)
+                }
             } else {
-                Text(word).font(.title.bold()).textSelection(.enabled)
+                if !embedInSplitPage {
+                    Text(word).font(.title.bold()).textSelection(.enabled)
+                }
                 Text(inDictionary ? "让 AI 再查一遍这个词。" : "本机词库里没有这个词。").font(.subheadline).foregroundStyle(.secondary)
-                    .padding(.top, 4)
+                    .padding(.top, embedInSplitPage ? 0 : 4)
                 if let refusal {
                     Text(refusal).font(.body).fixedSize(horizontal: false, vertical: true)
                         .padding(14).frame(maxWidth: .infinity, alignment: .leading)
@@ -719,26 +752,36 @@ private struct DictionaryMissView: View {
                     .accessibilityIdentifier("dictionaryAIUnformatted")
                 }
                 if working {
-                    // The entry being written: a card in its place, instead of a greyed-out button.
-                    VStack(alignment: .leading, spacing: 14) {
-                        Label("AI 正在查“\(word)”", systemImage: "sparkles")
-                            .font(.subheadline.weight(.medium)).foregroundStyle(theme.accent)
-                            .symbolEffect(.pulse, options: .repeating, isActive: !reducedMotion)
-                        LoadingLines(widths: [0.45, 1, 0.8])
+                    // 3.2: Below the dark headword, 34pt StageWords 「正在查」 + 3 varying-width orange-shimmer skeleton bars.
+                    VStack(alignment: .leading, spacing: 16) {
+                        StageWords(
+                            upperText: "正在查",
+                            lowerText: "正在查",
+                            preferredSize: 34,
+                            minSize: 26,
+                            upperColor: theme.scanLine,
+                            lowerColor: theme.lowerText,
+                            lineColor: theme.scanLine,
+                            reduceMotionOverride: reducedMotion,
+                            accessibilityAnnouncement: "正在查\(word)"
+                        )
+                        OrangeShimmerSkeleton(
+                            widths: [0.45, 1.0, 0.78],
+                            baseColor: theme.lowerSeparator,
+                            sweepColor: theme.scanLine,
+                            reduceMotionOverride: reducedMotion
+                        )
                     }
-                    .padding(16).frame(maxWidth: .infinity, alignment: .leading)
-                    .glassCard(RoundedRectangle(cornerRadius: AIBox.radius, style: .continuous), fallback: Color(uiColor: .tertiarySystemFill))
-                    .aiWorkingGlow(true, cornerRadius: AIBox.radius)
-                    .padding(.top, 20)
+                    .padding(18).frame(maxWidth: .infinity, alignment: .leading)
+                    .background(theme.lowerCard, in: RoundedRectangle(cornerRadius: AIBox.radius, style: .continuous))
+                    .padding(.top, 16)
                     .transition(.lift(y: 6, scale: 0.98))
                     .accessibilityIdentifier("dictionaryAILookupWorking")
                 } else {
                     Button { lookUp() } label: {
                         Label(refusal == nil && unformatted == nil && failure == nil ? "AI 查词" : "再查一次", systemImage: "sparkles")
-                            .font(.headline).foregroundStyle(theme.onAccent).frame(maxWidth: .infinity)
                     }
-                    .glassButton(prominent: true) { $0.buttonStyle(.borderedProminent).buttonBorderShape(.roundedRectangle(radius: 14)) }
-                    .controlSize(.large).tint(theme.accent)
+                    .buttonStyle(LinePrimaryButtonStyle(height: 58, cornerRadius: 20, fontSize: 19, variant: .primary, fullWidth: true))
                     .padding(.top, 20).accessibilityIdentifier("dictionaryAILookup")
                     .transition(.lift(y: 6, scale: 0.98))
                 }
@@ -771,7 +814,11 @@ private struct DictionaryMissView: View {
             requestID = UUID(); task?.cancel(); working = false; configuration = nil
             refusal = nil; suggestion = nil; unformatted = nil; failure = nil; translation = nil
             aiEntry = dictionary.aiEntry(for: word)
-            if let aiEntry { dictionary.noteLookup(aiEntry); return }
+            if let aiEntry {
+                dictionary.noteLookup(aiEntry)
+                onResolvedEntry?(aiEntry)
+                return
+            }
             if startAI { lookUp() }
             #if !targetEnvironment(simulator)
             configuration = .init(source: nil, target: Locale.Language(identifier: store.settings.target == .english ? "zh-Hans" : store.settings.target.languageCode))
@@ -816,6 +863,7 @@ private struct DictionaryMissView: View {
                     dictionary.noteLookup(entry)
                     refusal = nil
                     withAnimation(Motion.animation()) { aiEntry = entry }
+                    onResolvedEntry?(entry)
                 case .notAWord(let reason)?:
                     let store = dictionary.store
                     let match = await Task.detached(priority: .userInitiated) {
@@ -970,54 +1018,448 @@ struct DictionaryLookupSheet: View {
     }
 }
 
-/// A word looked up by its text.
+// MARK: - Split-Line Dictionary Headword & Body Components (3.0.0 (55))
+
+/// Large headword, reading, pronunciation button, animated star bookmark, and optional
+/// underlined context sentence rendered on the dark upper surface (09 & 11).
+struct DictionaryDarkHeadwordBlock: View {
+    @Environment(\.appTheme) private var theme
+    @Environment(\.readerReduceMotion) private var reduceMotion
+    @ObservedObject var dictionary = DictionaryService.shared
+    @ObservedObject private var voice = Pronunciation.shared
+
+    let entry: DictionaryEntry
+    var context: String? = nil
+    var highlightWord: String? = nil
+    var searchTerm: String = ""
+
+    @State private var starScale: CGFloat = 1.0
+
+    private var saved: Bool { dictionary.isSaved(entry) }
+
+    var body: some View {
+        let size = SplitLineMetrics.dictionaryHeadwordSize(for: entry.headword)
+        let hit = DictionaryHit.find(searchTerm, headword: entry.headword, reading: entry.reading, language: entry.language)
+        let partial = !hit.headword.isEmpty && hit.headword.first != (entry.headword.startIndex..<entry.headword.endIndex)
+        VStack(alignment: .leading, spacing: 6) {
+            Text(DictionaryHit.styled(entry.headword, ranges: partial ? hit.headword : [],
+                                      base: partial ? theme.upperSecondary : theme.upperText, emphasis: theme.upperText))
+                .scaledFont(size: size, weight: partial ? .regular : .semibold, relativeTo: .title, maxSize: 58)
+                .transaction { $0.animation = nil }
+                .foregroundStyle(theme.upperText)
+                .lineLimit(2)
+                .minimumScaleFactor(0.75)
+                .textSelection(.enabled)
+                .accessibilityIdentifier("dictionaryHeadword")
+                .reportLayoutFrame("dictionaryHeadword")
+
+            HStack(spacing: 10) {
+                if let reading = entry.reading, !reading.isEmpty, reading != entry.headword {
+                    Text(DictionaryHit.styled(dictionaryReading(reading, english: entry.language == .english),
+                                              ranges: hit.reading, base: theme.upperSecondary, emphasis: theme.upperText))
+                        .scaledFont(size: 16, relativeTo: .body, maxSize: 28)
+                        .transaction { $0.animation = nil }
+                        .foregroundStyle(theme.upperSecondary)
+                        .textSelection(.enabled)
+                }
+                Button {
+                    dictionary.noteLookup(entry)
+                    Pronunciation.speak(entry)
+                } label: {
+                    Image(systemName: "speaker.wave.2")
+                        .font(.system(size: 17, weight: .medium))
+                        .symbolEffect(.variableColor.iterative, isActive: !reduceMotion && voice.speaking == entry.id)
+                        .foregroundStyle(theme.upperText)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("朗读")
+                .accessibilityIdentifier("dictionarySpeak")
+                .reportLayoutFrame("dictionarySpeak")
+
+                Spacer(minLength: 8)
+
+                Button {
+                    dictionary.noteLookup(entry)
+                    let willSave = !saved
+                    dictionary.toggleSaved(entry, sentence: context)
+                    animateStar()
+                    LineToastCenter.shared.show(willSave ? "已收藏" : "已移出收藏", systemImage: willSave ? "star.fill" : "star")
+                } label: {
+                    Image(systemName: saved ? "star.fill" : "star")
+                        .font(.system(size: 19, weight: .medium))
+                        .foregroundStyle(saved ? theme.scanLine : theme.upperText)
+                        .scaleEffect(starScale)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(saved ? "移出收藏" : "加入收藏")
+                .accessibilityIdentifier("dictionarySaveWord")
+                .reportLayoutFrame("dictionarySaveWord")
+                .sensoryFeedback(.impact(weight: .light), trigger: saved)
+            }
+            .frame(minHeight: 44)
+
+            if let context, !context.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                highlightedContextText(context)
+                    .scaledFont(size: 16.5, relativeTo: .body, maxSize: 28)
+                    .lineSpacing(6)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, 6)
+                    .accessibilityIdentifier("dictionaryContextSentence")
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func animateStar() {
+        guard !reduceMotion else { return }
+        withAnimation(.easeOut(duration: 0.13)) { starScale = 1.28 }
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(130))
+            withAnimation(.easeIn(duration: 0.13)) { starScale = 1.0 }
+        }
+    }
+
+    private func highlightedContextText(_ sentence: String) -> Text {
+        let targets = [highlightWord, entry.headword].compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        var attributed = AttributedString(sentence)
+        attributed.foregroundColor = theme.upperSecondary
+        for target in targets {
+            if let range = attributed.range(of: target, options: [.caseInsensitive]) {
+                attributed[range].foregroundColor = theme.upperText
+                attributed[range].underlineStyle = .single
+                attributed[range].underlineColor = theme.scanLineUIColor
+                break
+            }
+        }
+        return Text(attributed)
+    }
+}
+
+/// Lower half content of a dictionary entry: senses grouped by part of speech,
+/// four/five action tiles (变形/详解/例句/近义词/+在这句话里), and source footnote.
+struct DictionarySplitEntryBody: View {
+    @Environment(\.appTheme) private var theme
+    @ObservedObject var dictionary = DictionaryService.shared
+    let entry: DictionaryEntry
+    var context: String? = nil
+    var store: SettingsStore = .shared
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if let message = dictionary.storageError {
+                ErrorBanner(message: message).padding(.bottom, 12)
+            }
+            if let note = entry.note {
+                Label(note, systemImage: "arrow.uturn.backward")
+                    .font(.subheadline)
+                    .foregroundStyle(theme.lowerSecondary)
+                    .padding(.bottom, 8)
+                    .accessibilityIdentifier("dictionaryFormNote")
+            }
+            if !entry.otherForms.isEmpty {
+                Text("也写作 " + entry.otherForms.prefix(4).joined(separator: "、"))
+                    .font(.subheadline)
+                    .foregroundStyle(theme.lowerSecondary)
+                    .padding(.bottom, 8)
+            }
+
+            let groups = DictionarySenseGroup.groups(entry.senses)
+            VStack(alignment: .leading, spacing: 14) {
+                ForEach(Array(groups.enumerated()), id: \.offset) { _, group in
+                    VStack(alignment: .leading, spacing: 4) {
+                        if !group.pos.isEmpty {
+                            let english = entry.language == .english && group.pos.unicodeScalars.allSatisfy(\.isASCII)
+                            Text(group.pos)
+                                .scaledFont(size: 14, weight: .semibold, relativeTo: .subheadline, maxSize: 24)
+                                .italic(english)
+                                .foregroundStyle(theme.lowerAccent)
+                        }
+                        ForEach(Array(group.senses.enumerated()), id: \.offset) { index, sense in
+                            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                                if group.senses.count > 1 {
+                                    Text("\(index + 1)")
+                                        .scaledFont(size: 15, relativeTo: .subheadline, maxSize: 24)
+                                        .monospacedDigit()
+                                        .foregroundStyle(theme.lowerSecondary)
+                                        .frame(minWidth: 20, alignment: .leading)
+                                }
+                                Text(sense.text.isEmpty ? sense.english.joined(separator: "; ") : sense.text)
+                                    .scaledFont(size: 20, relativeTo: .title3, maxSize: 34)
+                                    .foregroundStyle(theme.lowerText)
+                                    .lineSpacing(4)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .textSelection(.enabled)
+                            }
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, 6)
+            .padding(.bottom, 16)
+            .accessibilityIdentifier("dictionarySenses")
+
+            DictionaryAISection(entry: entry, context: context, store: store)
+
+            if !entry.tags.isEmpty {
+                FlowLayout(spacing: 6, lineSpacing: 6) {
+                    ForEach(entry.tags, id: \.self) { tag in
+                        Text(tag).font(.caption).foregroundStyle(theme.lowerSecondary)
+                            .padding(.horizontal, 8).padding(.vertical, 3)
+                            .background(theme.lowerSeparator, in: Capsule())
+                    }
+                }
+                .padding(.horizontal, 6)
+                .padding(.top, 12)
+            }
+
+            sourceLine
+                .padding(.horizontal, 6)
+                .padding(.top, 14)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder private var sourceLine: some View {
+        if entry.isAIEntry {
+            Text("由 AI 查得，仅供参考")
+                .scaledFont(size: 12.5, relativeTo: .caption, maxSize: 20)
+                .foregroundStyle(theme.lowerSecondary)
+                .accessibilityIdentifier("dictionaryAIEntryNote")
+                .reportLayoutFrame("dictionaryAIEntryNote")
+        } else if entry.generatedGlosses {
+            Text("JMdict · 中文释义由 AI 依据英文释义生成，仅供参考")
+                .scaledFont(size: 12.5, relativeTo: .caption, maxSize: 20)
+                .foregroundStyle(theme.lowerSecondary)
+        } else {
+            Text("ECDICT 英汉词库")
+                .scaledFont(size: 12.5, relativeTo: .caption, maxSize: 20)
+                .foregroundStyle(theme.lowerSecondary)
+        }
+    }
+}
+
+/// A word looked up by its text (11词条-从译文进来.png).
 struct DictionaryWordPage: View {
+    @Environment(\.appTheme) private var theme
+    @Environment(\.dismiss) private var dismiss
     @ObservedObject var dictionary = DictionaryService.shared
     let word: String
     var context: String? = nil
     var ai: DictionaryAIStart = .never
     var store: SettingsStore = .shared
     @State private var entries: [DictionaryEntry]?
+    @State private var resolvedAIEntry: DictionaryEntry?
+    @State private var measuredHeadHeight: CGFloat = 0
+
+    private var primaryEntry: DictionaryEntry? {
+        if let resolvedAIEntry { return resolvedAIEntry }
+        guard ai != .always else { return nil }
+        return entries?.first
+    }
 
     var body: some View {
-        ScrollView {
-            Group {
-                // 2.4: the entry builds up part by part (`reveal`) as the spinner fades.
-                if let entries { DictionaryResultsView(word: word, entries: entries, context: context, ai: ai, store: store) }
-                else { ProgressView().frame(maxWidth: .infinity).padding(.top, 40).transition(.opacity) }
-            }.frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 20).padding(.top, 8).padding(.bottom, 32)
-                .motion(Motion.quick, value: entries == nil)
-                .dictionaryTextSize()
-        }.pageBackground(Theme.canvas).navigationTitle(word).navigationBarTitleDisplayMode(.inline)
-            // The headword is right below; the bar does not repeat it.
-            .toolbar {
-                ToolbarItem(placement: .principal) { Text("") }
-                ToolbarItem(placement: .topBarTrailing) { DictionaryTextSizeButton() }
+        GeometryReader { proxy in
+            let safeTop = proxy.safeAreaInsets.top
+            let headTop = SplitLineMetrics.headerTop(topInset: safeTop) + 60
+            let lineY: CGFloat = {
+                if measuredHeadHeight > 0 {
+                    if primaryEntry != nil {
+                        return SplitLineMetrics.entryDetailY(topInset: safeTop, measuredBottom: headTop + measuredHeadHeight)
+                    }
+                    // E4: While AI is looking up a word, place the orange line neatly below the dark headword.
+                    return max(SplitLineMetrics.compactHeaderY(topInset: safeTop) + 46, headTop + measuredHeadHeight + 24)
+                }
+                if primaryEntry != nil {
+                    return SplitLineMetrics.entryDetailY(topInset: safeTop)
+                }
+                return SplitLineMetrics.compactHeaderY(topInset: safeTop) + 84
+            }()
+
+            LocalSplitStageView(lineY: lineY) { topInset, _ in
+                ZStack(alignment: .topLeading) {
+                    HStack {
+                        Button { dismiss() } label: {
+                            Image(systemName: "chevron.left")
+                        }
+                        .buttonStyle(LineCircleButtonStyle(onDarkSurface: true, diameter: 48, iconSize: 20))
+                        .accessibilityLabel("返回")
+                        .accessibilityIdentifier("dictionaryDetailBack")
+
+                        Spacer()
+
+                        DictionaryTextSizeButton(onDarkSurface: true)
+                    }
+                    .padding(.horizontal, 16)
+                    .offset(y: SplitLineMetrics.headerTop(topInset: topInset))
+
+                    Group {
+                        if let primary = primaryEntry {
+                            DictionaryDarkHeadwordBlock(dictionary: dictionary, entry: primary, context: context, highlightWord: word)
+                        } else {
+                            // E4: Show the queried word above the orange line while AI lookup runs.
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text(word)
+                                    .scaledFont(size: SplitLineMetrics.dictionaryHeadwordSize(for: word), weight: .semibold, relativeTo: .title, maxSize: 58)
+                                    .foregroundStyle(theme.upperText)
+                                    .lineLimit(2)
+                                    .minimumScaleFactor(0.75)
+                                    .textSelection(.enabled)
+                                    .accessibilityIdentifier("dictionaryPendingHeadword")
+                                if let context, !context.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                    Text(context)
+                                        .scaledFont(size: 16.5, relativeTo: .body, maxSize: 28)
+                                        .foregroundStyle(theme.upperSecondary)
+                                        .lineSpacing(6)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                        .padding(.top, 4)
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
+                    .dictionaryTextSize()
+                    .padding(.horizontal, 22)
+                    .background {
+                        GeometryReader { geo in
+                            Color.clear
+                                .onAppear { measuredHeadHeight = geo.size.height }
+                                .onChange(of: geo.size.height) { _, h in measuredHeadHeight = h }
+                        }
+                    }
+                    .offset(y: SplitLineMetrics.headerTop(topInset: topInset) + 60)
+                }
+            } lower: { bottomInset, _ in
+                ScrollView(showsIndicators: false) {
+                    VStack(alignment: .leading, spacing: 20) {
+                        if let resolvedAIEntry {
+                            DictionarySplitEntryBody(dictionary: dictionary, entry: resolvedAIEntry, context: context, store: store)
+                        } else if let entries {
+                            if entries.isEmpty || ai == .always {
+                                DictionaryMissView(
+                                    dictionary: dictionary,
+                                    word: word,
+                                    context: context,
+                                    startAI: ai != .never,
+                                    inDictionary: !entries.isEmpty,
+                                    embedInSplitPage: true,
+                                    onResolvedEntry: { entry in
+                                        withAnimation(Motion.animation()) { resolvedAIEntry = entry }
+                                    },
+                                    store: store
+                                )
+                            } else {
+                                DictionarySplitEntryBody(dictionary: dictionary, entry: entries[0], context: context, store: store)
+                                ForEach(Array(entries.dropFirst().prefix(3))) { extra in
+                                    Rectangle().fill(theme.lowerSeparator).frame(height: 0.7)
+                                    DictionaryEntryCard(dictionary: dictionary, entry: extra, context: context, store: store)
+                                }
+                            }
+                        } else {
+                            VStack(alignment: .leading, spacing: 16) {
+                                StageWords(
+                                    upperText: "正在查",
+                                    lowerText: "正在查",
+                                    preferredSize: 34,
+                                    minSize: 26,
+                                    upperColor: theme.scanLine,
+                                    lowerColor: theme.lowerText,
+                                    lineColor: theme.scanLine,
+                                    accessibilityAnnouncement: "正在查\(word)"
+                                )
+                                OrangeShimmerSkeleton(
+                                    widths: [0.48, 1.0, 0.76],
+                                    baseColor: theme.lowerSeparator,
+                                    sweepColor: theme.scanLine
+                                )
+                            }
+                            .padding(.top, 24)
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 18)
+                    .padding(.bottom, max(bottomInset, 24) + 24)
+                    .dictionaryTextSize()
+                }
             }
-            .task(id: word) {
-                let found = await dictionary.lookup(word)
-                entries = found
-                // With AI 查词 the model's entry goes into 最近查过 instead.
-                if ai != .always, let first = found.first { dictionary.noteLookup(first) }
+        }
+        .enableInteractivePopGesture(true)
+        .lineToastHost(bottomOffset: 112)
+        .task(id: word) {
+            resolvedAIEntry = nil
+            let found = await dictionary.lookup(word)
+            entries = found
+            if ai != .always, let first = found.first {
+                dictionary.noteLookup(first)
+            } else if let cached = dictionary.aiEntry(for: word) {
+                resolvedAIEntry = cached
+                dictionary.noteLookup(cached)
             }
+        }
     }
 }
 
 struct DictionaryEntryPage: View {
+    @Environment(\.appTheme) private var theme
+    @Environment(\.dismiss) private var dismiss
     @ObservedObject var dictionary = DictionaryService.shared
     let entry: DictionaryEntry
+    var context: String? = nil
     var store: SettingsStore = .shared
+    @State private var measuredHeadHeight: CGFloat = 0
+
     var body: some View {
-        ScrollView {
-            DictionaryEntryCard(entry: entry, store: store).frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 20).padding(.top, 8).padding(.bottom, 32)
-                .dictionaryTextSize()
-        }.pageBackground(Theme.canvas).navigationTitle(entry.headword).navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .principal) { Text("") }
-                ToolbarItem(placement: .topBarTrailing) { DictionaryTextSizeButton() }
+        GeometryReader { proxy in
+            let safeTop = proxy.safeAreaInsets.top
+            let headTop = SplitLineMetrics.headerTop(topInset: safeTop) + 60
+            let lineY = measuredHeadHeight > 0
+                ? SplitLineMetrics.entryDetailY(topInset: safeTop, measuredBottom: headTop + measuredHeadHeight)
+                : SplitLineMetrics.entryDetailY(topInset: safeTop)
+
+            LocalSplitStageView(lineY: lineY) { topInset, _ in
+                ZStack(alignment: .topLeading) {
+                    HStack {
+                        Button { dismiss() } label: {
+                            Image(systemName: "chevron.left")
+                        }
+                        .buttonStyle(LineCircleButtonStyle(onDarkSurface: true, diameter: 48, iconSize: 20))
+                        .accessibilityLabel("返回")
+                        .accessibilityIdentifier("dictionaryDetailBack")
+
+                        Spacer()
+
+                        DictionaryTextSizeButton(onDarkSurface: true)
+                    }
+                    .padding(.horizontal, 16)
+                    .offset(y: SplitLineMetrics.headerTop(topInset: topInset))
+
+                    DictionaryDarkHeadwordBlock(entry: entry, context: context)
+                        .dictionaryTextSize()
+                        .padding(.horizontal, 22)
+                        .background {
+                            GeometryReader { geo in
+                                Color.clear
+                                    .onAppear { measuredHeadHeight = geo.size.height }
+                                    .onChange(of: geo.size.height) { _, h in measuredHeadHeight = h }
+                            }
+                        }
+                        .offset(y: SplitLineMetrics.headerTop(topInset: topInset) + 60)
+                }
+            } lower: { bottomInset, _ in
+                ScrollView(showsIndicators: false) {
+                    DictionarySplitEntryBody(entry: entry, context: context, store: store)
+                        .padding(.horizontal, 16)
+                        .padding(.top, 18)
+                        .padding(.bottom, max(bottomInset, 24) + 24)
+                        .dictionaryTextSize()
+                }
             }
-            .onAppear { dictionary.noteLookup(entry) }
+        }
+        .enableInteractivePopGesture(true)
+        .lineToastHost(bottomOffset: 112)
+        .onAppear { dictionary.noteLookup(entry) }
     }
 }

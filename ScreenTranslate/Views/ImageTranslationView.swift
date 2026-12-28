@@ -120,8 +120,50 @@ struct ImageTranslationCanvas: UIViewRepresentable {
 /// the source text lifted off it (`ImageOverlayScene.patch`); while the
 /// picture is read, a light sweep and then a soft mark on every line found;
 /// and the translations, set straight onto the rebuilt background.
+/// Container holding the erased-background patch and translated text tiles so a
+/// single dividing-line mask reveals the original photo above the line and the
+/// translation below it. When `revealFromY` is nil (sharing, tests, reader) no
+/// mask is applied.
+private final class SplitOverlayMaskView: UIView {
+    private let maskLayer = CALayer()
+    var revealFromY: CGFloat? {
+        didSet { updateMask() }
+    }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        maskLayer.backgroundColor = UIColor.black.cgColor
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        updateMask()
+    }
+
+    func updateMask() {
+        guard let revealFromY else {
+            if layer.mask != nil { layer.mask = nil }
+            return
+        }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        let clamped = min(max(0, revealFromY), bounds.height)
+        maskLayer.frame = CGRect(x: 0, y: clamped, width: bounds.width, height: max(0, bounds.height - clamped))
+        if layer.mask !== maskLayer { layer.mask = maskLayer }
+        CATransaction.commit()
+    }
+
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        if let revealFromY, point.y < revealFromY { return nil }
+        return super.hitTest(point, with: event)
+    }
+}
+
 final class ImageTranslationCanvasView: UIView {
     private let photo = UIImageView()
+    private let overlayContainer = SplitOverlayMaskView()
     private let patch = UIImageView()
     private let effects = ImageReadingEffectsView()
     private var tiles: [ImageTranslationTile] = []
@@ -141,18 +183,29 @@ final class ImageTranslationCanvasView: UIView {
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        addSubview(photo); addSubview(patch); addSubview(effects); clipsToBounds = true
+        addSubview(photo)
+        addSubview(overlayContainer)
+        overlayContainer.addSubview(patch)
+        addSubview(effects)
+        clipsToBounds = true
         photo.contentMode = .scaleToFill; photo.isAccessibilityElement = false
         patch.contentMode = .scaleToFill; patch.isUserInteractionEnabled = false; patch.isAccessibilityElement = false
         effects.isUserInteractionEnabled = false
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    /// Sets the canvas-space Y below which translated patches/tiles are visible.
+    /// Pass `nil` to show the full translation unmasked (e.g. for sharing).
+    func setRevealLineY(_ y: CGFloat?) {
+        overlayContainer.revealFromY = y
+    }
+
     /// - Parameters:
-    ///   - scanning: the picture is being read; a light sweeps over it.
+    ///   - scan: shared OCR timeline for the photo, text highlights and caption.
     ///   - highlights: lines read so far, marked until their translation arrives.
     func configure(image: UIImage, pixels: ImageOverlayPalette.Pixels? = nil, items: [ImageTranslationLayout.Item], original: Bool,
-                   reader: ReaderPreferences, target: String, enabled: Bool, scanning: Bool = false,
+                   reader: ReaderPreferences, target: String, enabled: Bool, scan: OCRScan? = nil,
+                   theme: AppTheme = AppTheme(), reduceMotion: Bool = false,
                    highlights: [OCRTextBox] = [], tapped: @escaping (ImageTranslationLayout.Item) -> Void) {
         photo.image = image; self.tapped = tapped
         let toggled = self.original != original
@@ -163,7 +216,8 @@ final class ImageTranslationCanvasView: UIView {
             tile.showFurigana = reader.showJapaneseFurigana && JapaneseFurigana.isJapanese(target: target)
         }
         applyVisibility(animated: toggled && animates)
-        effects.update(scanning: scanning, highlights: tiles.isEmpty ? highlights : [], animated: animates)
+        effects.update(scan: scan, highlights: highlights, theme: theme, resultVisible: !original,
+                       reduced: reduceMotion || immediate || UIAccessibility.isReduceMotionEnabled)
         setNeedsLayout()
     }
 
@@ -226,7 +280,6 @@ final class ImageTranslationCanvasView: UIView {
             return
         }
         fade(patch, to: image)
-        effects.update(scanning: false, highlights: [], animated: true)
         applyVisibility(animated: false)
         // The translations come in line after line, top to bottom.
         let reduce = UIAccessibility.isReduceMotionEnabled
@@ -310,13 +363,13 @@ final class ImageTranslationCanvasView: UIView {
     private func setShown(_ tile: ImageTranslationTile, _ shown: Bool) {
         tile.isHidden = !shown
         tile.isAccessibilityElement = shown; tile.accessibilityElementsHidden = !shown
-        if shown, tile.superview !== self { addSubview(tile) }
-        if !shown, tile.superview === self { tile.removeFromSuperview() }
+        if shown, tile.superview !== overlayContainer { overlayContainer.addSubview(tile) }
+        if !shown, tile.superview === overlayContainer { tile.removeFromSuperview() }
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        photo.frame = bounds; patch.frame = bounds; effects.frame = bounds
+        photo.frame = bounds; overlayContainer.frame = bounds; patch.frame = bounds; effects.frame = bounds
         layoutTiles()
         var overflow: [ImageTranslationLayout.Item] = []
         for tile in tiles where !tile.isHidden {
@@ -338,7 +391,8 @@ final class ImageTranslationCanvasView: UIView {
     /// on into. Lines set alike share one size and, down a list, one left
     /// edge (`ImageOverlayTypography.harmonized`, `sharedLeftEdges`).
     private func layoutTiles() {
-        let placements = tiles.map { ImageTranslationLayout.placement(of: $0.item, in: bounds.size, room: $0.room ?? .none) }
+        let placements = ImageTranslationLayout.placements(for: tiles.map(\.item), in: bounds.size,
+                                                            rooms: tiles.map { $0.room ?? .none })
         let lines = tiles.enumerated().map { index, tile -> ImageOverlayTypography.Kind? in
             let placement = placements[index]
             guard !tile.item.vertical, !(index < scene.unchanged.count && scene.unchanged[index]),
@@ -368,145 +422,164 @@ final class ImageTranslationCanvasView: UIView {
     @objc private func selectTile(_ tile: ImageTranslationTile) { tapped?(tile.item) }
 }
 
-/// While 识图 reads a picture: a soft band of light passes over it; once the
-/// lines are found, each gets a gently pulsing mark until its translation
-/// takes its place. With Reduce Motion the light only brightens and dims.
+/// All layers share the photo's zoom and Vision coordinates. The clear
+/// tail is a hole in the veil, so it reveals original pixels without tint.
 final class ImageReadingEffectsView: UIView {
-    private let sweep = CAGradientLayer()
+    private let veil = CAGradientLayer()
+    private let line = CALayer()
     private var marks: [CAShapeLayer] = []
     private var boxes: [OCRTextBox] = []
-    private var scanning = false
-    /// The size the moving sweep was set up for; it starts again when the
-    /// picture is laid out at another (first configured, the view has none).
-    private var sweptSize: CGSize = .zero
+    private var scan: OCRScan?
+    private var reduced = false
+    private var shade = UIColor.clear
+    private var ticker: CADisplayLink?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         isAccessibilityElement = false
-        sweep.startPoint = CGPoint(x: 0.5, y: 0); sweep.endPoint = CGPoint(x: 0.5, y: 1)
-        sweep.opacity = 0
-        layer.addSublayer(sweep)
+        isHidden = true
+        clipsToBounds = true
+        layer.addSublayer(veil)
+        layer.addSublayer(line)
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    func update(scanning: Bool, highlights: [OCRTextBox], animated: Bool) {
-        if scanning != self.scanning {
-            self.scanning = scanning
-            scanning ? startSweep(animated: animated) : stopSweep(animated: animated)
+    func update(scan next: OCRScan?, highlights: [OCRTextBox], theme: AppTheme, resultVisible: Bool, reduced: Bool) {
+        guard let next else {
+            guard scan != nil else { return }
+            scan = nil
+            stopTicker()
+            // Stop the line at its presented position. A result owns the
+            // canvas immediately; failure or cancellation fades in place.
+            if resultVisible || reduced {
+                clearLayers()
+            } else {
+                UIView.animate(withDuration: StopLineMotion.squeeze, animations: { self.alpha = 0 }) { [weak self] _ in
+                    guard let self, self.scan == nil else { return }
+                    self.clearLayers()
+                }
+            }
+            return
         }
-        guard highlights != boxes else { return }
-        boxes = highlights
-        let old = marks
-        marks = highlights.enumerated().map { index, _ in
+        let newShade = UIColor(rgb: theme.upperBackgroundRGB)
+        guard next != scan || reduced != self.reduced || newShade != shade else { return }
+        scan = next
+        self.reduced = reduced
+        shade = newShade
+        layer.removeAllAnimations()
+        alpha = 1
+        isHidden = false
+        line.backgroundColor = theme.scanLineUIColor.cgColor
+        marks.forEach { $0.removeFromSuperlayer() }
+        boxes = OCRScan.rows(highlights)
+        marks = boxes.map { box in
             let mark = CAShapeLayer()
-            mark.opacity = 0
-            layer.addSublayer(mark)
-            return mark
-        }
-        setNeedsLayout(); layoutIfNeeded()
-        for layer in old { fadeOut(layer, animated: animated) }
-        for (index, mark) in marks.enumerated() {
-            guard animated else { mark.opacity = 1; continue }
-            let appear = CABasicAnimation(keyPath: "opacity")
-            appear.fromValue = 0; appear.toValue = 1; appear.duration = 0.25
-            appear.beginTime = CACurrentMediaTime() + min(Double(index) * 0.012, 0.25); appear.fillMode = .backwards
-            mark.opacity = 1; mark.add(appear, forKey: "appear")
-            if !UIAccessibility.isReduceMotionEnabled {
+            mark.fillColor = theme.scanLineUIColor.withAlphaComponent(0.20).cgColor
+            mark.strokeColor = theme.scanLineUIColor.cgColor
+            mark.shadowColor = theme.upperTextUIColor.cgColor
+            mark.shadowOpacity = 0.6
+            mark.shadowRadius = 3
+            mark.shadowOffset = .zero
+            layer.insertSublayer(mark, below: line)
+            if !reduced, let found = next.recognized {
+                let when = CACurrentMediaTime() + next.delay(for: box) + found.timeIntervalSinceNow
+                let appear = CABasicAnimation(keyPath: "opacity")
+                appear.fromValue = 0
+                appear.toValue = 1
+                appear.duration = OCRScan.lightUp
+                appear.beginTime = when
+                appear.fillMode = .backwards
+                mark.add(appear, forKey: "appear")
                 let pulse = CABasicAnimation(keyPath: "opacity")
-                pulse.fromValue = 1; pulse.toValue = 0.45; pulse.duration = 0.9
-                pulse.autoreverses = true; pulse.repeatCount = .infinity
-                pulse.beginTime = CACurrentMediaTime() + 0.3; pulse.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                pulse.fromValue = 1
+                pulse.toValue = 0.45
+                pulse.duration = 0.9
+                pulse.autoreverses = true
+                pulse.repeatCount = .infinity
+                pulse.beginTime = when + OCRScan.lightUp
+                pulse.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
                 mark.add(pulse, forKey: "pulse")
             }
+            return mark
         }
+        setNeedsLayout()
+        startTicker()
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        let tint = tintColor ?? .systemBlue
-        let band = max(80, bounds.height * 0.16)
-        sweep.frame = scanning && UIAccessibility.isReduceMotionEnabled ? bounds : CGRect(x: 0, y: -band, width: bounds.width, height: band)
-        // A soft light with a thin bright leading line, feathered on both
-        // edges so it reads as light passing over the picture, not a block
-        // laid on it (a hard lower edge looked like a glitch on a coloured
-        // banner).
-        let line = Double(min(0.04, 2.5 / max(1, band)))
-        sweep.colors = [UIColor.clear, tint.withAlphaComponent(0.06), tint.withAlphaComponent(0.16),
-                        UIColor.white.withAlphaComponent(0.55), tint.withAlphaComponent(0.5), UIColor.clear].map(\.cgColor)
-        sweep.locations = [0, 0.5, 0.86, NSNumber(value: 0.96 - line), 0.96, 1]
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        veil.frame = bounds
         for (mark, box) in zip(marks, boxes) {
             let rect = CGRect(x: box.x * bounds.width, y: (1 - box.y - box.height) * bounds.height,
                               width: box.width * bounds.width, height: box.height * bounds.height).insetBy(dx: -3, dy: -2)
             mark.frame = bounds
-            let path = UIBezierPath(roundedRect: rect, cornerRadius: min(6, rect.height * 0.3)).cgPath
-            mark.path = path; mark.shadowPath = path
-            mark.fillColor = tint.withAlphaComponent(0.16).cgColor
-            mark.strokeColor = tint.withAlphaComponent(0.55).cgColor
-            mark.lineWidth = 1
-            mark.shadowColor = UIColor.white.cgColor; mark.shadowOpacity = 0.6; mark.shadowRadius = 3; mark.shadowOffset = .zero
+            mark.path = UIBezierPath(roundedRect: rect, cornerRadius: min(6, rect.height * 0.3)).cgPath
+            mark.shadowPath = mark.path
         }
-        // The sweep runs the height of the picture: started before the
-        // picture had its size, it starts again now.
-        if scanning, window != nil, !bounds.isEmpty, bounds.size != sweptSize { runSweep() }
+        CATransaction.commit()
+        drawPass()
     }
 
-    override func tintColorDidChange() { super.tintColorDidChange(); setNeedsLayout() }
-
-    /// Set up before it was on screen, the sweep could not start moving then.
     override func didMoveToWindow() {
         super.didMoveToWindow()
-        if window != nil, scanning, sweep.animationKeys() == nil { startSweep(animated: true) }
+        startTicker()
     }
 
-    private func startSweep(animated: Bool) {
-        sweep.removeAllAnimations()
-        sweep.opacity = 1
-        sweptSize = .zero
-        guard animated else { return }
-        setNeedsLayout(); layoutIfNeeded()
-        if window != nil, !bounds.isEmpty, sweptSize != bounds.size { runSweep() }
+    private func clearLayers() {
+        isHidden = true
+        marks.forEach { $0.removeFromSuperlayer() }
+        marks.removeAll()
+        boxes.removeAll()
     }
 
-    private func runSweep() {
-        sweptSize = bounds.size
-        sweep.removeAllAnimations()
-        if UIAccessibility.isReduceMotionEnabled {
-            sweep.frame = bounds
-            let glow = CABasicAnimation(keyPath: "opacity")
-            glow.fromValue = 0.2; glow.toValue = 0.6; glow.duration = 0.9; glow.autoreverses = true; glow.repeatCount = .infinity
-            sweep.add(glow, forKey: "glow")
+    private func stopTicker() {
+        ticker?.invalidate()
+        ticker = nil
+    }
+
+    private func startTicker() {
+        stopTicker()
+        guard window != nil, scan != nil, !reduced else { return }
+        let link = CADisplayLink(target: self, selector: #selector(drawPass))
+        link.add(to: .main, forMode: .common)
+        ticker = link
+    }
+
+    @objc private func drawPass() {
+        guard let scan, !bounds.isEmpty else { return }
+        let now = Date()
+        let sinceRecognition = scan.recognized.map { now.timeIntervalSince($0) }
+        let done = reduced || (sinceRecognition ?? 0) >= OCRScan.finish
+        let p = scan.position(at: now)
+        let y = p.fraction * bounds.height
+        let tail = OCRScan.trail / bounds.height
+        let progress = reduced && sinceRecognition != nil ? 1.0
+            : min(1, max(0, ((sinceRecognition ?? 0) - OCRScan.travel) / OCRScan.lightUp))
+        let dark = shade.withAlphaComponent(0.82 - 0.27 * progress)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        line.isHidden = done
+        if done {
+            stopTicker()
+            veil.locations = nil
+            veil.colors = [dark.cgColor, dark.cgColor]
             return
         }
-        let travel = CABasicAnimation(keyPath: "position.y")
-        travel.fromValue = -sweep.bounds.height / 2
-        travel.toValue = bounds.height + sweep.bounds.height / 2
-        travel.duration = 1.6; travel.repeatCount = .infinity
-        travel.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-        sweep.add(travel, forKey: "travel")
-    }
-
-    private func stopSweep(animated: Bool) {
-        sweptSize = .zero
-        guard animated else { sweep.removeAllAnimations(); sweep.opacity = 0; return }
-        CATransaction.begin()
-        CATransaction.setCompletionBlock { [weak self] in
-            guard let self, !self.scanning else { return }
-            self.sweep.removeAllAnimations()
-        }
-        let out = CABasicAnimation(keyPath: "opacity")
-        out.fromValue = sweep.presentation()?.opacity ?? 1; out.toValue = 0; out.duration = 0.25
-        sweep.opacity = 0; sweep.add(out, forKey: "out")
-        CATransaction.commit()
-    }
-
-    private func fadeOut(_ layer: CALayer, animated: Bool) {
-        guard animated else { layer.removeFromSuperlayer(); return }
-        CATransaction.begin()
-        CATransaction.setCompletionBlock { layer.removeFromSuperlayer() }
-        let out = CABasicAnimation(keyPath: "opacity")
-        out.fromValue = layer.presentation()?.opacity ?? 1; out.toValue = 0; out.duration = 0.25
-        layer.opacity = 0; layer.add(out, forKey: "out")
-        CATransaction.commit()
+        line.frame = CGRect(x: 0, y: y - 1.25, width: bounds.width, height: 2.5)
+        line.opacity = Float(1 - progress)
+        // Clip a 90 pt trailing ramp at either edge without stretching it.
+        let behind = p.downward ? p.fraction : 1 - p.fraction
+        let distance = min(tail, behind)
+        let light = dark.withAlphaComponent(dark.cgColor.alpha * progress)
+        let far = dark.withAlphaComponent(dark.cgColor.alpha * (progress + (1 - progress) * distance / tail))
+        veil.startPoint = CGPoint(x: 0.5, y: p.downward ? 0 : 1)
+        veil.endPoint = CGPoint(x: 0.5, y: p.downward ? 1 : 0)
+        veil.colors = [far.cgColor, far.cgColor, light.cgColor, dark.cgColor, dark.cgColor]
+        veil.locations = [0, NSNumber(value: behind - distance), NSNumber(value: behind),
+                          NSNumber(value: behind), 1]
     }
 }
 
@@ -812,7 +885,12 @@ enum ImageOverlayTypography {
         // Lines of one kind (a list, a row of buttons) share one size, a
         // little larger than this line alone would take when the others are:
         // a box without descenders reads smaller than one with them.
-        if let preferredSize, preferredSize > 0 { cap = max(1, min(placement.line * 1.15, preferredSize)) }
+        // A measured row or column is more specific than a page-wide
+        // heading/weight group. Keep that size even if OCR called a price
+        // a heading, or read one of two similar labels as bold.
+        if !placement.sharesLine, let preferredSize, preferredSize > 0 {
+            cap = max(1, min(placement.line * 1.15, preferredSize))
+        }
 
         // Once further shrinking would leave the translation hard to read,
         // expose its full text outside the image. Tiny source labels keep their own size.
@@ -919,21 +997,74 @@ struct ZoomedTranslationImage: UIViewRepresentable {
     let reader: ReaderPreferences
     let target: String
     let enabled: Bool
-    var scanning = false
+    var scan: OCRScan? = nil
     var highlights: [OCRTextBox] = []
+    /// Optional dividing line offset from the top of the scroll view viewport.
+    /// Above this line the original photo shows; below it the translation shows.
+    var splitLineViewportY: CGFloat? = nil
+    var toolbarInset: CGFloat = 0
     let tapped: (ImageTranslationLayout.Item) -> Void
+    @Environment(\.appTheme) private var theme
+    @Environment(\.readerReduceMotion) private var reduceMotion
     func makeUIView(context: Context) -> TranslationZoomScrollView { TranslationZoomScrollView() }
     func updateUIView(_ view: TranslationZoomScrollView, context: Context) {
         view.ratio = image.size.height / image.size.width
+        view.splitLineViewportY = splitLineViewportY
+        view.setToolbarInset(toolbarInset)
         view.canvas.configure(image: image, pixels: pixels, items: items, original: original, reader: reader, target: target,
-                              enabled: enabled, scanning: scanning, highlights: highlights, tapped: tapped)
+                              enabled: enabled, scan: scan, theme: theme, reduceMotion: reduceMotion,
+                              highlights: highlights, tapped: tapped)
         view.setNeedsLayout()
+        view.syncSplitMask()
+    }
+}
+
+/// Bridges SwiftUI animated line sweeps frame-by-frame into `ZoomedTranslationImage`
+/// so the photo/translation boundary stays locked to the moving orange line.
+struct AnimatableZoomedTranslationImage: View, Animatable {
+    let image: UIImage
+    let pixels: ImageOverlayPalette.Pixels?
+    let items: [ImageTranslationLayout.Item]
+    let original: Bool
+    let reader: ReaderPreferences
+    let target: String
+    let enabled: Bool
+    var scan: OCRScan? = nil
+    var highlights: [OCRTextBox] = []
+    var splitLineViewportY: CGFloat
+    var maskActive: Bool
+    var toolbarInset: CGFloat = 0
+    let tapped: (ImageTranslationLayout.Item) -> Void
+
+    var animatableData: CGFloat {
+        get { splitLineViewportY }
+        set { splitLineViewportY = newValue }
+    }
+
+    var body: some View {
+        ZoomedTranslationImage(
+            image: image,
+            pixels: pixels,
+            items: items,
+            original: original,
+            reader: reader,
+            target: target,
+            enabled: enabled,
+            scan: scan,
+            highlights: highlights,
+            splitLineViewportY: maskActive ? splitLineViewportY : nil,
+            toolbarInset: toolbarInset,
+            tapped: tapped
+        )
     }
 }
 
 final class TranslationZoomScrollView: UIScrollView, UIScrollViewDelegate {
     let canvas = ImageTranslationCanvasView()
     var ratio: CGFloat = 1
+    var splitLineViewportY: CGFloat? {
+        didSet { syncSplitMask() }
+    }
     private var lastWidth: CGFloat = 0
     private var lastRatio: CGFloat = 0
     override init(frame: CGRect) {
@@ -945,13 +1076,47 @@ final class TranslationZoomScrollView: UIScrollView, UIScrollViewDelegate {
         accessibilityIdentifier = "imageTranslationZoom"
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    // Tiles are UIControls. Once a finger moves far enough to pan, let
+    // the scroll view take over even if the initial press reached a tile.
+    override func touchesShouldCancel(in view: UIView) -> Bool {
+        view is ImageTranslationTile || super.touchesShouldCancel(in: view)
+    }
+
+    /// The main action row is already outside the viewport. Only the floating
+    /// toolbar overlaps the canvas, in screen points independent of zoom.
+    func setToolbarInset(_ height: CGFloat) {
+        let previous = contentInset.bottom
+        guard height != previous else { return }
+        contentInset.bottom = height
+        verticalScrollIndicatorInsets.bottom = height
+        if previous > height {
+            let end = max(-adjustedContentInset.top, contentSize.height + adjustedContentInset.bottom - bounds.height)
+            if contentOffset.y > end { contentOffset.y = end }
+        }
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
-        guard bounds.width > 0, lastWidth != bounds.width || lastRatio != ratio else { return }
-        lastWidth = bounds.width; lastRatio = ratio; setZoomScale(1, animated: false)
-        canvas.frame = CGRect(x: 0, y: 0, width: bounds.width, height: bounds.width * ratio)
-        contentSize = canvas.bounds.size
+        if bounds.width > 0, lastWidth != bounds.width || lastRatio != ratio {
+            lastWidth = bounds.width; lastRatio = ratio; setZoomScale(1, animated: false)
+            canvas.frame = CGRect(x: 0, y: 0, width: bounds.width, height: bounds.width * ratio)
+            contentSize = canvas.bounds.size
+        }
+        syncSplitMask()
+    }
+    func syncSplitMask() {
+        guard let splitLineViewportY else {
+            canvas.setRevealLineY(nil)
+            return
+        }
+        // Viewport Y maps to `contentOffset.y + splitLineViewportY` in scroll view bounds,
+        // then UIKit's `convert(_:to:)` accounts for current zoomScale and canvas offset.
+        let pointInScroll = CGPoint(x: 0, y: contentOffset.y + splitLineViewportY)
+        let pointInCanvas = convert(pointInScroll, to: canvas)
+        canvas.setRevealLineY(pointInCanvas.y)
     }
     func viewForZooming(in scrollView: UIScrollView) -> UIView? { canvas }
+    func scrollViewDidScroll(_ scrollView: UIScrollView) { syncSplitMask() }
+    func scrollViewDidZoom(_ scrollView: UIScrollView) { syncSplitMask() }
     @objc private func resetZoom() { setZoomScale(zoomScale > 1 ? 1 : 2, animated: true) }
 }

@@ -9,7 +9,8 @@ final class TranslationReviewUITests: XCTestCase {
         if failure { app.launchArguments.append("--fixture-review-error") }
         app.launch()
         app.buttons["translateButton"].tap()
-        XCTAssertTrue(app.buttons["copyTranslation"].waitForExistence(timeout: 120))
+        app.openExpandedTranslationReader(timeout: 120)
+        XCTAssertTrue(app.buttons["copyTranslation"].waitForExistence(timeout: 15))
         app.showReadingPresentation()
         return app
     }
@@ -71,7 +72,7 @@ final class TranslationReviewUITests: XCTestCase {
         XCTAssertEqual(app.staticTexts["translationResult"].label, "早餐菜单")
         reveal(app, app.staticTexts["translationReviewSummary"])
         XCTAssertTrue(app.staticTexts["translationReviewSummary"].label.contains("1 段"))
-        if app.navigationBars["译文"].exists { app.navigationBars["译文"].buttons.element(boundBy: 0).tap() }
+        app.closeExpandedReaderIfOpen()
         app.openTranslationHistory()
         let history = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'historyRow-'"))
         XCTAssertEqual(history.count, 1)
@@ -109,22 +110,22 @@ final class TranslationReviewUITests: XCTestCase {
 
     @MainActor func testTableReviewKeepsCellsAndOtherRows() {
         let app = app(table: true)
-        XCTAssertTrue(app.scrollViews["translationTable"].exists, app.debugDescription)
-        let row = app.buttons["reviewTranslationBlock-2"]
-        // The row's control is at the right edge of the horizontal table.
-        app.scrollViews["translationTable"].swipeLeft()
-        reveal(app, row); row.tap()
+        // 3.0.0 (54): every cell is a text of its own. 6 is the price of the coffee.
+        let cell = app.buttons["reviewTranslationBlock-6"]
+        reveal(app, cell); cell.tap()
         XCTAssertTrue(app.navigationBars["核对译文"].waitForExistence(timeout: 5))
-        XCTAssertTrue(source(app, column: 0).exists); XCTAssertTrue(source(app, column: 1).exists)
-        let amount = source(app, column: 2); reveal(app, amount)
+        let amount = source(app); reveal(app, amount)
         XCTAssertTrue((amount.value as? String ?? "").contains("450"))
-        replace(amount, with: "460 yen", column: 2)
+        XCTAssertFalse(source(app, column: 1).exists)
+        replace(amount, with: "460 yen")
         app.buttons["finishReviewEditing"].tap()
         capture(app, name: "译文核对-表格逐列核对")
         reveal(app, app.buttons["retranslateBlock"]); app.buttons["retranslateBlock"].tap()
         expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: app.navigationBars["核对译文"])
         waitForExpectations(timeout: 10)
-        XCTAssertTrue(app.descendants(matching: .any)["translationParagraph-1"].label.contains("460"))
-        XCTAssertTrue(app.descendants(matching: .any)["translationParagraph-2"].label.contains("300"))
+        func cellText(_ index: Int) -> XCUIElement { app.descendants(matching: .any)["translationParagraph-\(index)"] }
+        XCTAssertTrue(cellText(5).label.contains("460"), cellText(5).label)
+        XCTAssertTrue(cellText(8).label.contains("300"), cellText(8).label)
+        XCTAssertEqual(cellText(5).frame.midY, cellText(3).frame.midY, accuracy: 4, "The price stays beside the coffee")
     }
 }

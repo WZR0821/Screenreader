@@ -27,6 +27,11 @@ enum OCRReview {
             if OCRDateReview.range(in: line.text) != nil { reasons.append("日期需要核对") }
             if OCRCurrencyReview.needsReview(line, in: lines) { reasons.append("金额或货币符号") }
             if japanese && OCRScriptReview.needsReview(line.text) { reasons.append("日语字形可能混淆") }
+            if !line.commandsVerified {
+                for range in OCRScriptReview.commandRanges(in: line.text) {
+                    reasons.append("核对命令「\(line.text[range])」的字母和空格")
+                }
+            }
             guard !reasons.isEmpty else { return nil }
             return .init(id: index, text: line.text, box: .init(x: line.x, y: line.y, width: line.width, height: line.height),
                          reasons: reasons, alternatives: line.alternatives.filter { $0 != line.text })

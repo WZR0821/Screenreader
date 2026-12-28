@@ -106,7 +106,8 @@ final class Release140ScreenIntegrationTests: XCTestCase {
             XCTAssertEqual(store.history.first?.targetNote, result.targetNote, name)
             // Quick Look shows the reason: the action button has no preview.
             let html = String(decoding: TranslationDocument.html(result), as: UTF8.self)
-            XCTAssertTrue(html.contains("<div class=\"target-note\">原文是日语，已按语言优先级改译为中文。</div>"), name)
+            XCTAssertFalse(html.contains("class=\"target-note\""), name)
+            XCTAssertTrue(html.contains("→ 中文</span>"), name)
         }
         XCTAssertEqual(store.settings.target, .japanese, "The saved choice stays")
     }
@@ -147,7 +148,7 @@ final class Release140ScreenIntegrationTests: XCTestCase {
         XCTAssertTrue(log.last.contains("overall scene in Simplified Chinese"), "The instructions say the same")
         XCTAssertFalse(log.last.contains("entirely in Japanese"))
         let html = String(decoding: TranslationDocument.html(result), as: UTF8.self)
-        XCTAssertTrue(html.contains("<div class=\"target-note\">原文是日语，已按语言优先级改译为中文。</div>"))
+        XCTAssertFalse(html.contains("class=\"target-note\"")); XCTAssertTrue(html.contains("→ 中文</span>"))
         XCTAssertEqual(store.history.first?.targetNote, result.targetNote)
         // A Chinese chat with a Japanese message is explained as selected.
         try store.change { $0.target = .simplifiedChinese }

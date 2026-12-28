@@ -1,8 +1,8 @@
 import SwiftUI
 
-/// 添加供应商: one list of presets, Claude, ChatGPT and DeepSeek first, plus
-/// a form for any other compatible service.
+/// 添加供应商: SplitCollapsiblePage + LineSegmentedControl + LineCard.
 struct AddProviderView: View {
+    @Environment(\.appTheme) private var theme
     @Environment(\.dismiss) private var dismiss
     @ObservedObject var store: SettingsStore
     var onAdded: (String) -> Void
@@ -11,6 +11,7 @@ struct AddProviderView: View {
     @State private var connecting = false
     @State private var showHelp = false
     @State private var finished = false
+    @State private var selectedPreset: AIProvider? = nil
 
     private enum Mode: String, CaseIterable, Identifiable {
         case preset = "预设", custom = "自定义"
@@ -19,71 +20,118 @@ struct AddProviderView: View {
 
     var body: some View {
         NavigationStack {
-            Group {
-                if mode == .preset { presets } else {
-                    ProviderSetupForm(store: store, kind: .custom, finish: finish, saved: $customDraft, connecting: $connecting)
-                }
-            }
-            .safeAreaInset(edge: .top, spacing: 0) {
-                Picker("添加方式", selection: $mode) {
-                    ForEach(Mode.allCases) { Text($0.rawValue).tag($0) }
-                }
-                .disabled(connecting).pickerStyle(.segmented).padding(.horizontal, 16).padding(.top, 6).padding(.bottom, 10)
-                .background(Theme.background).accessibilityIdentifier("addProviderMode")
-            }
-            .navigationTitle("添加供应商").navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button("取消") { dismiss() }.accessibilityIdentifier("cancelAddProvider")
-                }
-                if mode == .preset {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button { showHelp = true } label: { Image(systemName: "questionmark.circle") }
-                            .accessibilityLabel("说明")
+            if mode == .preset {
+                SplitCollapsiblePage(
+                    title: "添加供应商",
+                    subtitle: "选一家预设，或切到自定义服务",
+                    preset: .standard,
+                    backIcon: "xmark",
+                    backAccessibilityLabel: "取消",
+                    backIdentifier: "cancelAddProvider",
+                    enableSwipeBack: false,
+                    onBack: { dismiss() }
+                ) {
+                    Button { showHelp = true } label: {
+                        Image(systemName: "questionmark")
                     }
+                    .buttonStyle(LineCircleButtonStyle(onDarkSurface: true, diameter: 48, iconSize: 19))
+                    .accessibilityLabel("说明")
+                } content: { bottomInset, _ in
+                    VStack(alignment: .leading, spacing: 18) {
+                        LineCard {
+                            LineSegmentedControl(
+                                options: Mode.allCases,
+                                selection: $mode,
+                                title: { $0.rawValue },
+                                accessibilityID: "addProviderMode"
+                            )
+                            .disabled(connecting)
+                            .padding(14)
+                        }
+
+                        presetsList
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 16)
+                    .padding(.bottom, max(bottomInset, 24) + 24)
                 }
+                .navigationDestination(item: $selectedPreset) { provider in
+                    ProviderSetupForm(store: store, kind: provider, finish: finish)
+                }
+            } else {
+                ProviderSetupForm(
+                    store: store,
+                    kind: .custom,
+                    finish: finish,
+                    saved: $customDraft,
+                    connecting: $connecting,
+                    modePicker: AnyView(
+                        LineCard {
+                            LineSegmentedControl(
+                                options: Mode.allCases,
+                                selection: $mode,
+                                title: { $0.rawValue },
+                                accessibilityID: "addProviderMode"
+                            )
+                            .disabled(connecting)
+                            .padding(14)
+                        }
+                    ),
+                    onCancelSheet: { dismiss() }
+                )
             }
-            .sheet(isPresented: $showHelp) { AIHelpView().imageHandoffPresentation() }
         }
+        .sheet(isPresented: $showHelp) { AIHelpView().imageHandoffPresentation() }
         .onAppear { store.refreshKeys() }
     }
 
-    /// The default provider is listed from the first launch. Until it has a key
-    /// or settings of its own it can still be set up from this page.
     private func isSetUp(_ provider: AIProvider) -> Bool {
         let id = provider.rawValue
         return store.listedProviderIDs.contains(id)
             && (store.keyedIDs.contains(id) || store.settings.configurations[id] != nil)
     }
 
-    private var presets: some View {
-        List {
-            Section {
-                ForEach(AIProvider.presets) { provider in
+    private var presetsList: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            LineCard {
+                ForEach(Array(AIProvider.presets.enumerated()), id: \.element.id) { idx, provider in
                     if isSetUp(provider) {
                         HStack {
                             ProviderRowLabel(provider: provider, title: provider.title, detail: provider.subtitle)
                             Spacer()
-                            Text("已添加").font(.subheadline).foregroundStyle(.secondary)
+                            Text("已添加")
+                                .scaledFont(size: 15, relativeTo: .subheadline, maxSize: 19)
+                                .foregroundStyle(theme.lowerSecondary)
                         }
+                        .padding(.horizontal, 18)
+                        .padding(.vertical, 12)
+                        .frame(minHeight: 62)
                         .opacity(0.55)
                         .accessibilityElement(children: .combine)
                         .accessibilityIdentifier("preset-" + provider.rawValue)
                     } else {
-                        NavigationLink {
-                            ProviderSetupForm(store: store, kind: provider, finish: finish)
-                        } label: {
-                            ProviderRowLabel(provider: provider, title: provider.title, detail: provider.subtitle,
-                                             tag: provider.isRecommended ? "推荐" : nil)
+                        Button { selectedPreset = provider } label: {
+                            HStack {
+                                ProviderRowLabel(provider: provider, title: provider.title, detail: provider.subtitle,
+                                                 tag: provider.isRecommended ? "推荐" : nil)
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundStyle(theme.lowerSecondary.opacity(0.6))
+                            }
+                            .padding(.horizontal, 18)
+                            .padding(.vertical, 12)
+                            .frame(minHeight: 62)
                         }
+                        .buttonStyle(LineListRowButtonStyle())
                         .accessibilityIdentifier("preset-" + provider.rawValue)
                     }
+
+                    if idx < AIProvider.presets.count - 1 { LineDivider() }
                 }
-            } footer: {
-                Text("选一家，填上它的 API Key。没有列出的服务，用上面的“自定义”添加。")
             }
+            LineSectionFooter(text: "选一家，填上它的 API Key。没有列出的服务，用上面的“自定义”添加。")
         }
-        .settingsList(icons: true)
     }
 
     private func finish(_ message: String) {
@@ -97,6 +145,7 @@ struct AddProviderView: View {
 /// Key, models and address for one new provider.
 struct ProviderSetupForm: View {
     @Environment(\.appTheme) private var theme
+    @Environment(\.dismiss) private var dismiss
     @ObservedObject var store: SettingsStore
     let kind: AIProvider
     var finish: (String) -> Void
@@ -106,6 +155,8 @@ struct ProviderSetupForm: View {
     }
     var saved: Binding<Draft>? = nil
     var connecting: Binding<Bool>? = nil
+    var modePicker: AnyView? = nil
+    var onCancelSheet: (() -> Void)? = nil
 
     @State private var name = ""
     @State private var key = ""
@@ -138,7 +189,6 @@ struct ProviderSetupForm: View {
             && !baseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
-    /// What would be saved; the first chosen model becomes the provider's model in use.
     private var draft: ProviderConfiguration {
         var value = ProviderConfiguration(provider: kind)
         value.baseURL = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -152,26 +202,72 @@ struct ProviderSetupForm: View {
     }
 
     var body: some View {
-        Form {
-            if isCustom { customFields } else { presetFields }
-            Section {
-                Button("测试连接") { testConnection() }.accessibilityIdentifier("testConnectionButton")
-            } footer: {
-                Text("仅发送测试文字“Hello.”，不发送图片或历史。费用以供应商账单为准。")
+        SplitCollapsiblePage(
+            title: isCustom ? "添加供应商" : kind.title,
+            subtitle: isCustom ? "填写自定义 OpenAI / Anthropic 兼容接口" : kind.subtitle,
+            preset: .standard,
+            backIcon: onCancelSheet != nil ? "xmark" : "chevron.left",
+            backAccessibilityLabel: onCancelSheet != nil ? "取消" : "返回",
+            backIdentifier: onCancelSheet != nil ? "cancelAddProvider" : "providerSetupBack",
+            enableSwipeBack: onCancelSheet == nil,
+            onBack: { if let onCancelSheet { onCancelSheet() } else { dismiss() } }
+        ) {
+            Button("添加") { add() }
+                .buttonStyle(LinePillButtonStyle(onDarkSurface: true, isSelected: canAdd && !busy, height: 46))
+                .disabled(busy || !canAdd)
+                .accessibilityIdentifier("confirmAddProviderButton")
+        } content: { bottomInset, _ in
+            VStack(alignment: .leading, spacing: 18) {
+                if let modePicker { modePicker }
+
+                if busy {
+                    LineCard {
+                        HStack {
+                            ProgressView()
+                            Text("正在连接…")
+                                .scaledFont(size: 16, relativeTo: .subheadline, maxSize: 20)
+                                .foregroundStyle(theme.lowerText)
+                            Spacer()
+                            Button("取消") { stopConnection() }
+                                .scaledFont(size: 15, weight: .semibold, relativeTo: .footnote, maxSize: 19)
+                                .foregroundStyle(theme.lowerAccent)
+                        }
+                        .padding(16)
+                    }
+                }
+                if let error { ErrorBanner(message: error) }
+                if let notice {
+                    Label(notice, systemImage: "checkmark.circle.fill")
+                        .scaledFont(size: 16, weight: .semibold, relativeTo: .subheadline, maxSize: 20)
+                        .foregroundStyle(theme.lowerAccent)
+                        .padding(.horizontal, 4)
+                        .accessibilityIdentifier("settingsNotice")
+                }
+
+                if isCustom { customFields } else { presetFields }
+
+                VStack(alignment: .leading, spacing: 8) {
+                    Button("测试连接") { testConnection() }
+                        .buttonStyle(LinePrimaryButtonStyle(height: 54, cornerRadius: 18, fontSize: 18, variant: .secondary))
+                        .disabled(busy)
+                        .accessibilityIdentifier("testConnectionButton")
+                    LineSectionFooter(text: "仅发送测试文字“Hello.”，不发送图片或历史。费用以供应商账单为准。")
+                }
+
+                if !isCustom {
+                    LineCard {
+                        Link(destination: kind.documentationURL) {
+                            LineRowLabel(title: "\(kind.title) 官方文档", systemImage: "safari", showChevron: true)
+                        }
+                        .buttonStyle(LineListRowButtonStyle())
+                    }
+                }
             }
-            .disabled(busy)
-            if !isCustom {
-                Section { ExternalLinkRow(title: "\(kind.title) 官方文档", url: kind.documentationURL) }
-            }
+            .padding(.horizontal, 16)
+            .padding(.top, 16)
+            .padding(.bottom, max(bottomInset, 24) + 24)
         }
-        .settingsList()
-        .navigationTitle(isCustom ? "添加供应商" : kind.title).navigationBarTitleDisplayMode(.inline)
-        .safeAreaInset(edge: .top, spacing: 0) { feedback }
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Button("添加") { add() }.fontWeight(.semibold).disabled(busy || !canAdd)
-                    .accessibilityIdentifier("confirmAddProviderButton")
-            }
             ToolbarItemGroup(placement: .keyboard) { Spacer(); Button("完成") { editing = false } }
         }
         .sheet(isPresented: $showFetched) {
@@ -192,100 +288,164 @@ struct ProviderSetupForm: View {
             saved?.wrappedValue = Draft(name: name, key: key, address: baseURL, model: modelID, style: style)
             stopConnection()
         }
-        // Typed details are not lost to a stray swipe; 取消 still closes the sheet.
         .interactiveDismissDisabled(busy || !key.isEmpty || !name.isEmpty || !modelID.isEmpty || baseURL != kind.defaultURL || style != kind.defaultStyle)
         .onChange(of: draft) { _, _ in notice = nil; error = nil }
         .onChange(of: key) { _, _ in notice = nil; error = nil }
     }
 
     @ViewBuilder private var presetFields: some View {
-        Section {
+        LineCard {
             ProviderHeader(provider: kind, title: kind.title, detail: kind.subtitle)
+                .padding(.horizontal, 18)
+                .padding(.vertical, 14)
         }
-        Section {
+
+        VStack(alignment: .leading, spacing: 8) {
+            LineSectionHeader(title: "API Key")
             APIKeyField(key: $key, focus: $editing)
-            if let keyURL = kind.keyURL { ExternalLinkRow(title: "去 \(kind.title) 控制台申请密钥", url: keyURL) }
-        } header: { Text("API Key").sectionTitle() } footer: {
-            Text("密钥只保存在本机钥匙串中。")
-        }
-        .disabled(busy)
-        Section {
-            ForEach(kind.models) { model in
-                Button { toggle(model.id) } label: {
-                    HStack {
-                        ModelLabel(id: model.id, detail: model.title + " · " + model.detail)
-                        Spacer()
-                        Image(systemName: chosen.contains(model.id) ? "checkmark.circle.fill" : "circle")
-                            .font(.title3).foregroundStyle(chosen.contains(model.id) ? theme.accent : Color(uiColor: .tertiaryLabel))
+                .lineInputField(isFocused: editing, onDarkSurface: false, height: 58, cornerRadius: 19)
+            if let keyURL = kind.keyURL {
+                LineCard {
+                    Link(destination: keyURL) {
+                        LineRowLabel(title: "去 \(kind.title) 控制台申请密钥", systemImage: "safari", showChevron: true)
                     }
+                    .buttonStyle(LineListRowButtonStyle())
                 }
-                .accessibilityIdentifier("model-" + model.id)
-                .accessibilityAddTraits(chosen.contains(model.id) ? .isSelected : [])
             }
-        } header: { Text("模型").sectionTitle() } footer: {
-            Text("勾上的模型会一起加入，排在最前的那个先用。以后可以在供应商页面里增删。")
+            LineSectionFooter(text: "密钥只保存在本机钥匙串中。")
         }
         .disabled(busy)
-        Section {
-            DisclosureRow(title: "高级", isExpanded: $advanced)
-            if advanced {
-                addressField
-                stylePicker
+
+        VStack(alignment: .leading, spacing: 8) {
+            LineSectionHeader(title: "模型")
+            LineCard {
+                ForEach(Array(kind.models.enumerated()), id: \.element.id) { idx, model in
+                    Button { toggle(model.id) } label: {
+                        HStack {
+                            ModelLabel(id: model.id, detail: model.title + " · " + model.detail)
+                            Spacer()
+                            Image(systemName: chosen.contains(model.id) ? "checkmark.circle.fill" : "circle")
+                                .font(.system(size: 22))
+                                .foregroundStyle(chosen.contains(model.id) ? theme.lowerAccent : theme.lowerSecondary.opacity(0.4))
+                        }
+                        .padding(.horizontal, 18)
+                        .padding(.vertical, 12)
+                        .frame(minHeight: 58)
+                    }
+                    .buttonStyle(LineListRowButtonStyle())
+                    .accessibilityIdentifier("model-" + model.id)
+                    .accessibilityAddTraits(chosen.contains(model.id) ? .isSelected : [])
+
+                    if idx < kind.models.count - 1 { LineDivider() }
+                }
             }
-        } footer: {
-            Text(kind.setupNote)
+            LineSectionFooter(text: "勾上的模型会一起加入，排在最前的那个先用。")
+        }
+        .disabled(busy)
+
+        VStack(alignment: .leading, spacing: 8) {
+            LineCard {
+                Button {
+                    withAnimation(Motion.animation()) { advanced.toggle() }
+                } label: {
+                    HStack {
+                        Text("高级")
+                            .scaledFont(size: 18, relativeTo: .body, maxSize: 23)
+                            .foregroundStyle(theme.lowerText)
+                        Spacer()
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(theme.lowerSecondary)
+                            .rotationEffect(.degrees(advanced ? 180 : 0))
+                    }
+                    .padding(.horizontal, 18)
+                    .frame(minHeight: 58)
+                }
+                .buttonStyle(LineListRowButtonStyle())
+                .accessibilityIdentifier("disclosure-高级")
+
+                if advanced {
+                    LineDivider()
+                    VStack(spacing: 12) {
+                        addressField
+                        stylePickerRow
+                    }
+                    .padding(14)
+                }
+            }
+            LineSectionFooter(text: kind.setupNote)
         }
         .disabled(busy)
     }
 
     @ViewBuilder private var customFields: some View {
-        Section {
-            TextField("名称（可不填）", text: $name).autocorrectionDisabled().focused($editing)
+        VStack(alignment: .leading, spacing: 8) {
+            LineSectionHeader(title: "服务")
+            TextField("名称（可不填）", text: $name)
+                .scaledFont(size: 18, relativeTo: .body, maxSize: 23)
+                .foregroundStyle(theme.lowerText)
+                .autocorrectionDisabled()
+                .focused($editing)
                 .accessibilityIdentifier("providerNameField")
+                .lineInputField(isFocused: editing, onDarkSurface: false, height: 58, cornerRadius: 19)
             addressField
-            stylePicker
-        } header: { Text("服务").sectionTitle() } footer: {
-            Text("填服务商文档里的 API 地址，一般以 /v1 结尾，必须是 HTTPS。接口格式照文档选；测试连接通了就对。")
+            LineCard { stylePickerRow }
+            LineSectionFooter(text: "填服务商文档里的 API 地址，一般以 /v1 结尾，必须是 HTTPS。")
         }
         .disabled(busy)
-        Section {
+
+        VStack(alignment: .leading, spacing: 8) {
+            LineSectionHeader(title: "API Key")
             APIKeyField(key: $key, focus: $editing)
-        } header: { Text("API Key").sectionTitle() } footer: {
-            Text("密钥只保存在本机钥匙串中。")
+                .lineInputField(isFocused: editing, onDarkSurface: false, height: 58, cornerRadius: 19)
+            LineSectionFooter(text: "密钥只保存在本机钥匙串中。")
         }
         .disabled(busy)
-        Section {
+
+        VStack(alignment: .leading, spacing: 8) {
+            LineSectionHeader(title: "模型")
             TextField("模型 ID", text: $modelID)
-                .textInputAutocapitalization(.never).autocorrectionDisabled().focused($editing)
+                .scaledFont(size: 18, relativeTo: .body, maxSize: 23)
+                .foregroundStyle(theme.lowerText)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .focused($editing)
                 .accessibilityIdentifier("modelField")
-            Button("获取可用模型") { fetchModels() }.accessibilityIdentifier("fetchModelsButton")
-        } header: { Text("模型").sectionTitle() } footer: {
-            Text("直接填模型 ID，或在填好地址和密钥后从服务返回的列表里选。")
+                .lineInputField(isFocused: editing, onDarkSurface: false, height: 58, cornerRadius: 19)
+            Button("获取可用模型") { fetchModels() }
+                .buttonStyle(LinePrimaryButtonStyle(height: 52, cornerRadius: 18, fontSize: 17, variant: .secondary))
+                .accessibilityIdentifier("fetchModelsButton")
+            LineSectionFooter(text: "直接填模型 ID，或在填好地址和密钥后从服务返回的列表里选。")
         }
         .disabled(busy)
     }
 
     private var addressField: some View {
         TextField("https://…", text: $baseURL)
-            .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
-            .focused($editing).accessibilityLabel("API 地址").accessibilityIdentifier("apiURLField")
+            .scaledFont(size: 18, relativeTo: .body, maxSize: 23)
+            .foregroundStyle(theme.lowerText)
+            .keyboardType(.URL)
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+            .focused($editing)
+            .accessibilityLabel("API 地址")
+            .accessibilityIdentifier("apiURLField")
+            .lineInputField(isFocused: editing, onDarkSurface: false, height: 58, cornerRadius: 19)
     }
 
-    private var stylePicker: some View {
-        Picker("接口格式", selection: $style) {
-            ForEach(APIStyle.allCases) { Text($0.displayName).tag($0) }
-        }
-        .accessibilityIdentifier("apiStylePicker")
-    }
-
-    private var feedback: some View {
-        VStack(spacing: 0) {
-            if busy {
-                HStack { ProgressView(); Text("正在连接…"); Spacer(); Button("取消") { stopConnection() } }
-                    .font(.subheadline).padding(.horizontal, 20).padding(.vertical, 10).topNoticeBar()
+    private var stylePickerRow: some View {
+        Menu {
+            ForEach(APIStyle.allCases) { s in
+                Button { style = s } label: {
+                    if style == s { Label(s.displayName, systemImage: "checkmark") }
+                    else { Text(s.displayName) }
+                }
             }
-            SettingsFeedback(error: error, notice: notice)
+        } label: {
+            LineRowLabel(title: "接口格式", value: style.displayName, showDropdownArrow: true)
         }
+        .buttonStyle(LineListRowButtonStyle())
+        .accessibilityIdentifier("apiStylePicker")
     }
 
     private func toggle(_ id: String) {
@@ -344,39 +504,64 @@ struct ProviderSetupForm: View {
 
 /// Model ids returned by the service, with search.
 struct FetchedModelPicker: View {
+    @Environment(\.appTheme) private var theme
     @Environment(\.dismiss) private var dismiss
     var models: [String]
-    /// Ids that are already kept; they are shown as added.
     var kept: Set<String> = []
     var choose: (String) -> Void
     @State private var query = ""
+    @FocusState private var searchFocused: Bool
 
     private var shown: [String] {
         query.isEmpty ? models : models.filter { $0.localizedCaseInsensitiveContains(query) }
     }
 
     var body: some View {
-        NavigationStack {
-            List {
-                Section {
-                    if shown.isEmpty { Text(query.isEmpty ? "服务没有返回可用模型" : "没有匹配的模型").foregroundStyle(.secondary) }
-                    ForEach(shown, id: \.self) { model in
-                        Button { choose(model); dismiss() } label: {
-                            HStack {
-                                Text(model).foregroundStyle(kept.contains(model) ? Color.secondary : Color.primary)
-                                Spacer()
-                                if kept.contains(model) { Text("已添加").font(.subheadline).foregroundStyle(Color.secondary) }
+        SplitCollapsiblePage(
+            title: "选择模型",
+            subtitle: "账户返回的 \(models.count) 个模型",
+            preset: .standard,
+            backIcon: "xmark",
+            backAccessibilityLabel: "取消",
+            backIdentifier: "closeFetchedModels",
+            enableSwipeBack: false,
+            onBack: { dismiss() }
+        ) { bottomInset, _ in
+            VStack(alignment: .leading, spacing: 16) {
+                HStack(spacing: 10) {
+                    Image(systemName: "magnifyingglass")
+                        .foregroundStyle(theme.lowerSecondary)
+                    TextField("搜索模型", text: $query)
+                        .scaledFont(size: 18, relativeTo: .body, maxSize: 23)
+                        .foregroundStyle(theme.lowerText)
+                        .focused($searchFocused)
+                }
+                .lineInputField(isFocused: searchFocused, onDarkSurface: false, height: 54, cornerRadius: 18)
+
+                LineCard {
+                    if shown.isEmpty {
+                        Text(query.isEmpty ? "服务没有返回可用模型" : "没有匹配的模型")
+                            .scaledFont(size: 16, relativeTo: .subheadline, maxSize: 20)
+                            .foregroundStyle(theme.lowerSecondary)
+                            .padding(18)
+                    } else {
+                        ForEach(Array(shown.enumerated()), id: \.element) { idx, model in
+                            Button { choose(model); dismiss() } label: {
+                                LineRowLabel(title: model, value: kept.contains(model) ? "已添加" : nil)
+                                    .opacity(kept.contains(model) ? 0.5 : 1)
                             }
+                            .buttonStyle(LineListRowButtonStyle())
+                            .disabled(kept.contains(model))
+                            .accessibilityIdentifier("model-" + model)
+
+                            if idx < shown.count - 1 { LineDivider() }
                         }
-                        .disabled(kept.contains(model))
-                        .accessibilityIdentifier("model-" + model)
                     }
-                } header: { Text("账户返回的模型").sectionTitle() }
+                }
             }
-            .settingsList()
-            .navigationTitle("选择模型").navigationBarTitleDisplayMode(.inline)
-            .searchable(text: $query, prompt: "搜索模型")
-            .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("取消") { dismiss() } } }
+            .padding(.horizontal, 16)
+            .padding(.top, 16)
+            .padding(.bottom, max(bottomInset, 24) + 24)
         }
     }
 }

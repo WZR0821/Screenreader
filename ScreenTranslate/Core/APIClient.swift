@@ -86,9 +86,13 @@ struct APIClient {
                                              imageJPEG: imageJPEG, imageDetails: imageDetails, onPartial: onPartial)
         }
         if lineMode, let blocks = output.blocks {
-            let folded = NumberedLines.folded(blocks)
-            output.blocks = folded
-            output.text = folded.map(\.text).joined(separator: "\n\n")
+            let completed = NumberedLines.completed(try await askingAgain(blocks, request: request))
+            output.blocks = completed
+            output.text = completed.map(\.text).joined(separator: "\n\n")
+        }
+        if let blocks = output.blocks {
+            output.warning = LanguageIdentification.joined(output.warning, ScreenFilenames.missingWarning(for: blocks),
+                                                            ProfessionalLayout.numberMismatchWarning(for: blocks))
         }
         try Self.validateOutputLanguage(output.text, target: settings.target, fromImage: imageJPEG != nil)
         return output
@@ -100,6 +104,31 @@ struct APIClient {
         var apiKey: String
         var timeout: TimeInterval
         var fromImageText: Bool
+    }
+
+    /// Quick mode sometimes leaves a piece empty because it said its words
+    /// under the piece before. Ask for those alone, once; without an answer
+    /// the source is shown.
+    private func askingAgain(_ blocks: [ReadingBlock], request: Request) async throws -> [ReadingBlock] {
+        let missing = NumberedLines.unanswered(blocks)
+        guard !missing.isEmpty, missing.count * 2 <= blocks.count else { return blocks }
+        let sources = missing.map { index in
+            var source = blocks[index]; source.text = source.original ?? ""; source.original = nil
+            return source
+        }
+        let answer: TranslationOutput
+        do {
+            answer = try await translateOnce(sources.map(\.text).joined(separator: "\n\n"), layout: nil, lines: NumberedLines(sources),
+                                             request: request, imageJPEG: nil, imageDetails: [], onPartial: nil)
+        } catch is CancellationError { throw CancellationError() }
+        catch { return blocks }
+        guard let found = answer.blocks, found.count == missing.count else { return blocks }
+        var result = blocks
+        for (index, block) in zip(missing, found) where block.untranslated != true {
+            result[index].text = block.text
+            if !block.text.isEmpty { result[index].untranslated = nil }
+        }
+        return result
     }
 
     /// Returns nil when the text fits in one request.
@@ -118,15 +147,18 @@ struct APIClient {
                                                     lines: NumberedLines(group), request: request,
                                                     imageJPEG: nil, imageDetails: [], onPartial: partial)
             }
-            // One request that ignored the tags makes the pairing unreliable:
-            // keep the plain text of every request, in order.
-            guard outputs.allSatisfy({ $0.blocks != nil }) else {
+            // Plain fallback must never erase a failed filename check in
+            // another chunk. Keep those blocks and their retry positions.
+            let hasMissing = outputs.contains { $0.blocks?.contains { $0.untranslated == true } == true }
+            if !hasMissing && outputs.contains(where: { $0.blocks == nil }) {
                 return TranslationOutput(text: outputs.map { output in
-                    output.blocks.map { NumberedLines.folded($0).map(\.text).joined(separator: "\n\n") } ?? output.text
+                    output.blocks.map { NumberedLines.completed($0).map(\.text).joined(separator: "\n\n") } ?? output.text
                 }.joined(separator: "\n\n"), warning: Self.mergedWarning(outputs))
             }
             var blocks: [ReadingBlock] = []
-            for output in outputs { blocks.append(contentsOf: output.blocks ?? []) }
+            for (group, output) in zip(groups, outputs) {
+                blocks += output.blocks ?? NumberedLines(group).fallbackBlocks(output.text)
+            }
             for index in blocks.indices { blocks[index].id = index + 1 }
             return TranslationOutput(text: blocks.map(\.text).joined(separator: "\n\n"),
                                      warning: Self.mergedWarning(outputs), blocks: blocks)
@@ -186,12 +218,17 @@ struct APIClient {
         if options.fromImageText && settings.mode != .quick {
             instructions += "\n输入来自本机截图 OCR。完整翻译每个块到最后一项，不删除内容块或独立数字。保持标题、说明、选项、价格和数量的所属关系；不确定或截断的文字不能靠常识补全。日英重复仍须遵守每块数字完整的约束。不要概括成摘要。"
         }
+        let files = layout?.filenames ?? ScreenFilenames(blocks: lines?.source ?? [])
         if let layout {
-            input = try layout.requestText()
-            instructions += "\n" + ProfessionalLayout.instructions
+            input = try layout.requestText(protecting: files)
+            instructions += "\n" + layout.outputInstructions(fromImageText: options.fromImageText)
         } else if let lines {
-            input = lines.requestText()
+            input = lines.requestText(protecting: files)
             instructions += "\n" + NumberedLines.instructions
+        }
+        if !files.isEmpty { instructions += "\n" + ScreenFilenames.instructions }
+        if files.hasMenuActions {
+            instructions += "\nKeep menu labels in quotation marks. Translate every action inside each label next to its filename token, including both actions of a compound command."
         }
         if settings.imageOverlay, layout != nil || lines != nil { instructions += "\n" + NumberedLines.overlayInstructions }
         let config = settings.configuration
@@ -252,18 +289,24 @@ struct APIClient {
         var output: TranslationOutput
         if let onPartial {
             output = try await performStreaming(request, style: config.style,
-                preview: layout != nil ? .blocks : (lines != nil ? .lines : .plain), onPartial: onPartial)
+                preview: layout != nil ? .blocks : (lines != nil ? .lines : .plain),
+                onPartial: { partial in
+                    let value = files.expanded(partial)
+                    if !value.isEmpty { onPartial(value) }
+                })
         } else {
             output = try Self.parseTranslation(try await perform(request), style: config.style)
         }
         if let layout {
-            let blocks = try layout.restoreBlocks(output.text)
+            let blocks = try layout.restoreBlocks(output.text, strictNumbers: false, filenames: files)
             output.blocks = blocks
             output.text = blocks.map(\.text).joined(separator: "\n\n")
         } else if let lines {
             // Unfolded: pieces left empty are resolved once all requests are in.
-            if let blocks = lines.restoreBlocks(output.text) {
+            if let blocks = lines.restoreBlocks(output.text, filenames: files) {
                 output.blocks = blocks
+            } else if !files.isEmpty {
+                output.blocks = lines.fallbackBlocks(output.text, filenames: files)
             } else {
                 output.text = NumberedLines.plainText(output.text)
                 guard !output.text.isEmpty else { throw TranslationError.emptyResponse }

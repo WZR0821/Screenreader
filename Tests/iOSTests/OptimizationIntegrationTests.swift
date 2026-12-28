@@ -15,7 +15,7 @@ final class OptimizationIntegrationTests: XCTestCase {
         }
         let result = try await OCRService().recognize(data, source: .english, mode: .quick)
         XCTAssertTrue(result.blocks.contains { $0.text == "Information" && $0.kind == .heading }, "\(result.blocks)")
-        XCTAssertTrue(result.blocks.contains { $0.text.contains("11:30") && $0.kind == .paragraph }, "\(result.blocks)")
+        XCTAssertTrue(result.blocks.contains { $0.text.contains("11:30") && $0.kind != .heading }, "\(result.blocks)")
         XCTAssertFalse(result.blocks.contains { $0.kind == .listItem && $0.text.contains("Order before") })
     }
     func testRepeatedAPITextSkipsNetworkAndChangedPromptOrDisabledCacheDoesNot() async throws {

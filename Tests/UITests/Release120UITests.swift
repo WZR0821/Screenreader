@@ -14,9 +14,12 @@ final class Release120UITests: XCTestCase {
         let size = app.sliders["readerFontSizeSlider"]
         reveal(size, towardTop: true)
         let sliderY = size.frame.minY
-        size.adjust(toNormalizedSliderPosition: 1)
+        attach("阅读字号-初始")
+        dragTrack(size, from: 5.0 / 18.0, to: 0.995)
+        print("阅读字号 y \(sliderY) → \(size.frame.minY)")
+        attach("阅读字号-拖动后")
         XCTAssertEqual(size.frame.minY, sliderY, accuracy: 1, "Preview changes must not move the active slider")
-        // XCTest slider drags are approximate; verify the displayed choice survives navigation.
+        XCTAssertTrue(app.staticTexts["readerFontSizeValue"].wait(for: \.label, toEqual: "30 pt", timeout: 4))
         let chosenSize = app.staticTexts["readerFontSizeValue"].label
         XCTAssertGreaterThan(Int(chosenSize.split(separator: " ")[0]) ?? 0, 17)
         let font = app.buttons["readerFontPicker"]
@@ -25,11 +28,11 @@ final class Release120UITests: XCTestCase {
         reveal(weight); weight.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
         let line = app.sliders["readerLineSpacingSlider"]
         reveal(line); line.adjust(toNormalizedSliderPosition: 1)
-        let chosenLine = app.staticTexts["readerLineSpacingValue"].label
+        let chosenLine = settledReading(app.staticTexts["readerLineSpacingValue"])
         XCTAssertGreaterThan(Int(chosenLine.split(separator: " ")[0]) ?? 0, 5)
         let paragraph = app.sliders["readerParagraphSpacingSlider"]
         reveal(paragraph); paragraph.adjust(toNormalizedSliderPosition: 1)
-        let chosenParagraph = app.staticTexts["readerParagraphSpacingValue"].label
+        let chosenParagraph = settledReading(app.staticTexts["readerParagraphSpacingValue"])
         XCTAssertGreaterThan(Int(chosenParagraph.split(separator: " ")[0]) ?? 0, 14)
         attach("1.2.0-custom-spacing")
         app.selectTab("翻译")
@@ -47,18 +50,39 @@ final class Release120UITests: XCTestCase {
         attach("1.2.0-reader-preview")
     }
 
+    @MainActor func testTranslationFontSizeSliderStaysPutFromMinimumToMaximum() {
+        launch()
+        openReaderSettings()
+        let slider = app.sliders["translationTextSizeSlider"]
+        reveal(slider, towardTop: true)
+        let value = app.staticTexts["translationTextSizeValue"]
+        let y = slider.frame.minY
+        dragTrack(slider, from: 10.0 / 24.0, to: 0.005)
+        XCTAssertTrue(value.wait(for: \.label, toEqual: "16 pt", timeout: 4))
+        XCTAssertEqual(value.label, "16 pt")
+        print("翻译页字号 16 y \(y) → \(slider.frame.minY)")
+        XCTAssertEqual(slider.frame.minY, y, accuracy: 1)
+        attach("翻译页字号-最小")
+        dragTrack(slider, from: 0.005, to: 0.995)
+        XCTAssertTrue(value.wait(for: \.label, toEqual: "40 pt", timeout: 4))
+        XCTAssertEqual(value.label, "40 pt")
+        print("翻译页字号 40 y \(y) → \(slider.frame.minY)")
+        XCTAssertEqual(slider.frame.minY, y, accuracy: 1)
+        attach("翻译页字号-最大")
+    }
+
     @MainActor func testSpacingAndSizePresetsReplaceCustomValues() {
         launch(); openReaderSettings()
         let size = app.sliders["readerFontSizeSlider"]
         reveal(size, towardTop: true); size.adjust(toNormalizedSliderPosition: 0.8)
-        let sizes = app.segmentedControls["readerTextSizePicker"]
+        let sizes = app.descendants(matching: .any)["readerTextSizePicker"].firstMatch
         reveal(sizes); sizes.buttons["较大"].tap()
         XCTAssertEqual(app.staticTexts["readerFontSizeValue"].label, "20 pt")
         let line = app.sliders["readerLineSpacingSlider"]
         reveal(line); line.adjust(toNormalizedSliderPosition: 1)
         let paragraph = app.sliders["readerParagraphSpacingSlider"]
         reveal(paragraph); paragraph.adjust(toNormalizedSliderPosition: 1)
-        let spacing = app.segmentedControls["readerSpacingPicker"]
+        let spacing = app.descendants(matching: .any)["readerSpacingPicker"].firstMatch
         reveal(spacing, towardTop: true); spacing.buttons["紧凑"].tap()
         reveal(line); XCTAssertEqual(app.staticTexts["readerLineSpacingValue"].label, "2 pt")
         reveal(paragraph); XCTAssertEqual(app.staticTexts["readerParagraphSpacingValue"].label, "8 pt")
@@ -69,10 +93,11 @@ final class Release120UITests: XCTestCase {
         app = XCUIApplication()
         app.launchArguments = ["--ui-test", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
         app.launch()
-        XCTAssertTrue(app.buttons["sourceLanguagePicker"].isHittable)
-        XCTAssertTrue(app.buttons["targetLanguagePicker"].isHittable)
+        XCTAssertTrue(app.buttons["sourceLanguageButton"].isHittable)
+        XCTAssertTrue(app.buttons["targetLanguageButton"].isHittable)
         app.tabBars.buttons["设置"].tap()
         XCTAssertTrue(app.descendants(matching: .any)["settingsAccessibleScroll"].waitForExistence(timeout: 5))
+        attach("设置首页-AX5-三步说明与分界线")
         let usage = app.buttons["usageGuideLink"]
         for _ in 0..<12 where !usage.isHittable { app.swipeUp() }
         XCTAssertTrue(usage.isHittable)
@@ -80,6 +105,31 @@ final class Release120UITests: XCTestCase {
         for _ in 0..<5 where !credit.isHittable { app.swipeUp() }
         XCTAssertTrue(credit.isHittable)
         attach("1.2.0-accessibility-settings")
+    }
+
+    // UIKit can still be sending the last slider updates when adjust returns.
+    // Capture a stable value before leaving, then require it verbatim on return.
+    @MainActor private func settledReading(_ value: XCUIElement) -> String {
+        var previous = value.label
+        for _ in 0..<5 {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.45))
+            let current = value.label
+            if current == previous { return current }
+            previous = current
+        }
+        XCTFail("间距读数未稳定：\(value.identifier)")
+        return previous
+    }
+
+    // WakeSlider draws its own track over the accessibility UISlider. Drag
+    // across that track at a fixed screen Y, including the first and last bars.
+    @MainActor private func dragTrack(_ slider: XCUIElement, from start: CGFloat, to end: CGFloat) {
+        let rect = slider.frame
+        let origin = app.coordinate(withNormalizedOffset: .zero)
+        func point(_ x: CGFloat) -> XCUICoordinate {
+            origin.withOffset(CGVector(dx: rect.minX + x * rect.width, dy: rect.midY))
+        }
+        point(start).press(forDuration: 0.12, thenDragTo: point(end), withVelocity: .slow, thenHoldForDuration: 0.25)
     }
 
     @MainActor private func openReaderSettings() {

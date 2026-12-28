@@ -20,6 +20,142 @@ func imageLayoutResponse(_ request: URLRequest, transform: (String) -> String) t
 }
 
 @MainActor final class ImageTranslationIntegrationTests: XCTestCase {
+    func testFloatingToolbarInsetAppliedOnceAndRemovedAtBottom() throws {
+        let scroll = TranslationZoomScrollView(frame: CGRect(x: 0, y: 0, width: 430, height: 674))
+        scroll.ratio = 2
+        let tile = ImageTranslationTile(item: try XCTUnwrap(ImageTranslationLayout.items(in: fixture().1).first))
+        XCTAssertTrue(scroll.touchesShouldCancel(in: tile))
+        scroll.setNeedsLayout(); scroll.layoutIfNeeded()
+        XCTAssertEqual(scroll.zoomScale, 1)
+        XCTAssertEqual(scroll.contentSize.height, 860)
+        for height: CGFloat in [70, 70, 150, 150, 70, 0] {
+            scroll.setToolbarInset(height)
+            XCTAssertEqual(scroll.contentInset.bottom, height)
+            XCTAssertEqual(scroll.verticalScrollIndicatorInsets.bottom, height)
+            let end = scroll.contentSize.height + height - scroll.bounds.height
+            XCTAssertLessThanOrEqual(scroll.contentOffset.y, end)
+            scroll.contentOffset.y = end
+            XCTAssertEqual(scroll.convert(CGPoint(x: 0, y: 860), from: scroll.canvas).y - scroll.contentOffset.y,
+                           scroll.bounds.height - height, accuracy: 0.01)
+        }
+        XCTAssertEqual(scroll.contentOffset.y, 186)
+    }
+
+    #if DEBUG
+    func testOnlyVisibleQuantityDigitsRecoveredInEnglishAndJapaneseMenus() throws {
+        for ja in [false, true] {
+            for quantity in ["1", "12", "0", "", "+", "|"] {
+                let data = DebugFixtures.menuImage(japanese: ja, quantity: quantity)
+                let image = try XCTUnwrap(UIImage(data: data)?.cgImage)
+                let label = RecognizedLine(text: ja ? "数量" : "Quantity", x: 50 / 900,
+                    y: 1 - (ja ? 916.0 : 996.0) / 1800, width: (ja ? 64.0 : 130.0) / 900, height: 32 / 1800, confidence: 1)
+                var input = [label]
+                OCRIsolatedGlyphs.quantities(in: &input, image: image)
+                OCRIsolatedGlyphs.quantities(in: &input, image: image)
+                if quantity.first?.isNumber == true {
+                    XCTAssertEqual(input.map(\.text), [label.text, quantity])
+                    let value = try XCTUnwrap(input.last)
+                    XCTAssertGreaterThan(value.x, 0.8)
+                    XCTAssertEqual(value.y + value.height / 2, label.y + label.height / 2, accuracy: 0.004)
+                    let blocks = ScreenArrangement.blocks(input, aspect: 2, pixels: ScreenPixels(image), clean: true).blocks
+                    XCTAssertEqual(blocks.map(\.text), [label.text, quantity])
+                    XCTAssertEqual(blocks.first?.place?.row, blocks.last?.place?.row)
+                } else {
+                    XCTAssertEqual(input, [label])
+                }
+            }
+        }
+    }
+    #endif
+
+    func testChineseSpecificationNeedsVisibleInkForEveryChange() throws {
+        let format = UIGraphicsImageRendererFormat(); format.scale = 1
+        let rect = CGRect(x: 16, y: 16, width: 160, height: 48)
+        let font = try XCTUnwrap(UIFont(name: "PingFangSC-Regular", size: 40))
+        func confirms(_ printed: String, _ candidate: String) throws -> Bool {
+            let image = UIGraphicsImageRenderer(size: CGSize(width: 200, height: 84), format: format).image { context in
+                UIColor.white.setFill(); context.fill(CGRect(x: 0, y: 0, width: 200, height: 84))
+                (printed as NSString).draw(at: rect.origin, withAttributes: [
+                    .font: font, .foregroundColor: UIColor(white: 0.46, alpha: 1)
+                ])
+            }
+            return OCRIsolatedGlyphs.confirmsLabel(original: "帯温度汁", candidate: candidate,
+                                                    image: try XCTUnwrap(image.cgImage), in: rect)
+        }
+        XCTAssertTrue(try confirms("带温度计", "带温度计"))
+        XCTAssertFalse(try confirms("带温度计", "带温度表"))
+        XCTAssertFalse(try confirms("带温度汁", "带温度计"))
+        XCTAssertFalse(try confirms("帯温度计", "带温度计"))
+        XCTAssertFalse(try confirms("带温度", "带温度计"))
+        XCTAssertFalse(try confirms("", "带温度计"))
+    }
+
+    func testInlineCommandRequiresInkForLettersAndOptionGaps() throws {
+        let format = UIGraphicsImageRendererFormat(); format.scale = 1
+        let font = UIFont.systemFont(ofSize: 46)
+        func read(_ printed: String, space: Bool = true, dark: Bool = false, uncertainFlag: Bool = false,
+                  votes: [Set<String>] = [["$ls-la"], ["$ls-la"]]) throws -> String? {
+            let image = UIGraphicsImageRenderer(size: CGSize(width: 230, height: 100), format: format).image { c in
+                (dark ? UIColor.black : UIColor.white).setFill()
+                c.fill(CGRect(x: 0, y: 0, width: 230, height: 100))
+                for (i, ch) in printed.enumerated() {
+                    // Move the whole option to vary the word space. The
+                    // uncertain case separately widens the gap inside "-l".
+                    let x = [40, 80, 99, 135, 151, 170][i] - (i >= 3 && !space ? 15 : 0)
+                        + (i >= 4 && uncertainFlag ? 4 : 0)
+                    let text = String(ch) as NSString
+                    let size = text.size(withAttributes: [.font: font])
+                    text.draw(at: CGPoint(x: CGFloat(x) - size.width / 2, y: 20), withAttributes: [
+                        .font: font, .foregroundColor: dark ? UIColor.white : UIColor.black])
+                }
+            }
+            let rect = CGRect(x: 27, y: 20, width: space ? 160 : 145, height: 55)
+            return OCRIsolatedGlyphs.inlineCommand("$Is-la", image: try XCTUnwrap(image.cgImage), in: rect) { _ in votes }
+        }
+        XCTAssertEqual(try read("$ls-la"), "$ ls -la")
+        XCTAssertEqual(try read("$ls-la", dark: true), "$ ls -la")
+        XCTAssertEqual(try read("$ls-la", space: false), "$ ls-la")
+        XCTAssertNil(try read("$ls-la", uncertainFlag: true))
+        XCTAssertNil(try read("$ls-la", dark: true, uncertainFlag: true))
+        XCTAssertNil(try read("$ls-la", space: false, uncertainFlag: true))
+        XCTAssertNil(try read("$Is-la"))
+        XCTAssertNil(try read("$Is-la", dark: true))
+        XCTAssertNil(try read("$ls-la", votes: [["$ls-la"], ["$Is-la"]]))
+        XCTAssertNil(try read("$ls-la", votes: [["$ls-la"]]))
+        XCTAssertNil(try read("$ls.la"))
+        XCTAssertNil(try read("$ls-a"))
+        XCTAssertNil(try read(""))
+    }
+
+    func testCodeBracesRecoveredFromMatchingInkOnly() throws {
+        let format = UIGraphicsImageRendererFormat(); format.scale = 1
+        for closing in [true, false] {
+            let content = ["func retry() {", "for attempt in 1...3 {", "let value = 1", "return value"]
+                + (closing ? ["}", "}"] : [])
+            let image = UIGraphicsImageRenderer(size: CGSize(width: 900, height: 1200), format: format).image { context in
+                UIColor.black.setFill(); context.fill(CGRect(x: 0, y: 0, width: 900, height: 1200))
+                for (i, line) in content.enumerated() {
+                    let x = 70 + [0, 60, 120, 120, 60, 0][i]
+                    (line as NSString).draw(at: CGPoint(x: x, y: 150 + i * 64), withAttributes: [
+                        .font: UIFont.monospacedSystemFont(ofSize: 36, weight: .regular), .foregroundColor: UIColor.white])
+                }
+            }
+            let cg = try XCTUnwrap(image.cgImage)
+            var input: [RecognizedLine] = []
+            for i in 0..<4 {
+                let x = Double(70 + [0, 60, 120, 120][i])
+                let width = (content[i] as NSString).size(withAttributes: [.font: UIFont.monospacedSystemFont(ofSize: 36, weight: .regular)]).width
+                input.append(RecognizedLine(text: i == 1 ? "for attempt in 1...3 ‹" : content[i],
+                    x: x / 900, y: 1 - Double(194 + i * 64) / 1200, width: width / 900, height: 44 / 1200, confidence: 1))
+            }
+            let raw = ScreenArrangement.blocks(input, aspect: 4 / 3, pixels: nil, clean: true)
+            XCTAssertTrue(OCRIsolatedGlyphs.code(in: &input, image: cg, blocks: raw.blocks, members: raw.lines))
+            let restored = ScreenArrangement.blocks(input, aspect: 4 / 3, pixels: ScreenPixels(cg), clean: true)
+            XCTAssertEqual(restored.blocks.map(\.text), content)
+            XCTAssertTrue(restored.blocks.allSatisfy { $0.place?.monospaced == true && $0.place?.codeVerbatim == true })
+        }
+    }
+
     private func fixture() -> (Data, TranslationResult) {
         let format = UIGraphicsImageRendererFormat(); format.scale = 1
         let data = UIGraphicsImageRenderer(size: CGSize(width: 720, height: 1200), format: format).pngData { context in
@@ -77,16 +213,23 @@ func imageLayoutResponse(_ request: URLRequest, transform: (String) -> String) t
         var selected: Int?
         canvas.configure(image: image, items: items, original: false, reader: .init(), target: "中文", enabled: true) { selected = $0.blockID }
         canvas.layoutIfNeeded()
-        let tiles = canvas.subviews.compactMap { $0 as? ImageTranslationTile }
+        func findTiles(in view: UIView) -> [ImageTranslationTile] {
+            ((view as? ImageTranslationTile).map { [$0] } ?? []) + view.subviews.flatMap(findTiles(in:))
+        }
+        let tiles = findTiles(in: canvas)
         // The source text is 25.2, 36, 252 × 30; the margin is 12% of that line.
-        XCTAssertEqual(tiles.count, 2); XCTAssertEqual(tiles[0].frame.minX, 21.6, accuracy: 0.01)
-        XCTAssertEqual(tiles[0].frame.minY, 32.4, accuracy: 0.01)
-        XCTAssertTrue(tiles[0].frame.contains(CGRect(x: 25.2, y: 36, width: 252, height: 30)))
-        XCTAssertEqual(tiles[0].placement, ImageTranslationLayout.placement(of: items[0], in: canvas.bounds.size).local)
-        XCTAssertNil(tiles[0].palette, "Without the pixels the tile keeps the system colours")
+        XCTAssertEqual(tiles.count, 2)
+        let firstTile = try XCTUnwrap(tiles.first)
+        let firstItem = try XCTUnwrap(items.first)
+        let firstFrame = firstTile.convert(firstTile.bounds, to: canvas)
+        XCTAssertEqual(firstFrame.minX, 21.6, accuracy: 0.01)
+        XCTAssertEqual(firstFrame.minY, 32.4, accuracy: 0.01)
+        XCTAssertTrue(firstFrame.contains(CGRect(x: 25.2, y: 36, width: 252, height: 30)))
+        XCTAssertEqual(firstTile.placement, ImageTranslationLayout.placement(of: firstItem, in: canvas.bounds.size).local)
+        XCTAssertNil(firstTile.palette, "Without the pixels the tile keeps the system colours")
         let light = UITraitCollection(userInterfaceStyle: .light)
-        XCTAssertEqual(tiles[0].backgroundColor?.resolvedColor(with: light), UIColor.systemBackground.resolvedColor(with: light))
-        tiles[0].sendActions(for: .touchUpInside); XCTAssertEqual(selected, 1)
+        XCTAssertEqual(firstTile.backgroundColor?.resolvedColor(with: light), UIColor.systemBackground.resolvedColor(with: light))
+        firstTile.sendActions(for: .touchUpInside); XCTAssertEqual(selected, 1)
         canvas.configure(image: image, items: items, original: true, reader: .init(), target: "中文", enabled: true) { selected = $0.blockID }
         XCTAssertTrue(tiles.allSatisfy(\.isHidden)); XCTAssertEqual(canvas.accessibilityLabel, "原始图片")
     }

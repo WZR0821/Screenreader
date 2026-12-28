@@ -51,6 +51,47 @@ struct DictionaryEntry: Codable, Equatable, Identifiable, Sendable {
         let text = sense.text.isEmpty ? sense.english.joined(separator: "; ") : sense.text
         return sense.pos.hasPrefix("[") || sense.pos.isEmpty ? text : sense.pos + " " + text
     }
+
+    /// Short first gloss without part-of-speech prefix, for clean list rows.
+    var compactSummary: String {
+        guard let sense = senses.first else { return "" }
+        let raw = sense.text.isEmpty ? sense.english.joined(separator: "; ") : sense.text
+        let first = raw.components(separatedBy: CharacterSet(charactersIn: ";；,，、"))
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .first { !$0.isEmpty }
+        return first ?? raw
+    }
+
+    /// Best matching gloss for a Chinese reverse lookup (e.g. searching 「预约」
+    /// shows 「预约」 for reservation instead of the first gloss 「保留」).
+    func summary(matching query: String?) -> String {
+        let trimmed = query?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !trimmed.isEmpty, DictionaryStore.isHanOnly(trimmed) else { return compactSummary }
+        var best: (score: Int, length: Int, text: String)?
+        for sense in senses {
+            let source = sense.text.isEmpty ? sense.english.joined(separator: "; ") : sense.text
+            for piece in source.components(separatedBy: CharacterSet(charactersIn: ";；,，、/")) {
+                let raw = piece.trimmingCharacters(in: .whitespaces)
+                guard !raw.isEmpty else { continue }
+                let plain = raw.replacingOccurrences(of: #"[（(][^）)]*[）)]"#, with: "", options: .regularExpression)
+                    .trimmingCharacters(in: .whitespaces)
+                let score: Int
+                if plain == trimmed { score = 0 }
+                else if plain.hasPrefix(trimmed) { score = 1 }
+                else if plain.contains(trimmed) || raw.contains(trimmed) { score = 2 }
+                else { continue }
+                let candidate = (score: score, length: raw.count, text: raw)
+                if let current = best {
+                    if candidate.score < current.score || (candidate.score == current.score && candidate.length < current.length) {
+                        best = candidate
+                    }
+                } else {
+                    best = candidate
+                }
+            }
+        }
+        return best?.text ?? compactSummary
+    }
 }
 
 /// Read-only access to the bundled SQLite files. One connection per file,
@@ -63,6 +104,33 @@ struct DictionarySearchResults: Equatable, Sendable {
     var japanese: [DictionaryEntry] = []
     var isEmpty: Bool { direct.isEmpty && english.isEmpty && japanese.isEmpty }
     var count: Int { direct.count + english.count + japanese.count }
+
+    /// True when the query matches an entry's headword, reading, alternate form,
+    /// inflected form (`note`), or (for Chinese reverse lookup) an exact Chinese gloss.
+    func hasExactMatch(for query: String) -> Bool {
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !term.isEmpty else { return false }
+        let lower = term.lowercased()
+        let directMatch = direct.contains { entry in
+            entry.headword.lowercased() == lower
+                || (entry.language == .japanese && entry.reading == term)
+                || entry.otherForms.contains { $0.lowercased() == lower }
+                || entry.note != nil
+        }
+        if directMatch { return true }
+        if DictionaryStore.isHanOnly(term) {
+            return (english + japanese).contains { entry in
+                DictionaryStore.meaningScore(term, in: entry.senses.map(\.text)) == 0
+            }
+        }
+        return false
+    }
+
+    /// True when "用 AI 查" should be hoisted to the first row below the line:
+    /// no exact/inflected match AND at most 2 total results (avoids jumping while typing prefixes like "reserv").
+    func shouldHoistAILookup(for query: String) -> Bool {
+        !hasExactMatch(for: query) && count <= 2
+    }
 }
 
 final class DictionaryStore: @unchecked Sendable {

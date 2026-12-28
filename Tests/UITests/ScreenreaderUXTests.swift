@@ -20,7 +20,7 @@ final class ScreenreaderUXTests: XCTestCase {
 
     @MainActor func testThreePromptDraftsSaveSeparatelyAndResetOnlySelectedMode() {
         launch(); app.tabBars.buttons["设置"].tap(); app.buttons["promptSettingsLink"].tap()
-        let picker = app.segmentedControls["promptModePicker"]
+        let picker = app.descendants(matching: .any)["promptModePicker"].firstMatch
         XCTAssertTrue(picker.waitForExistence(timeout: 5))
         let expected = ["简洁": "Brief labels.", "精细": "Keep tables.", "看图讲解": "Describe visible objects."]
         for mode in ["简洁", "精细", "看图讲解"] {
@@ -42,7 +42,7 @@ final class ScreenreaderUXTests: XCTestCase {
         }
         app.buttons["savePromptButton"].tap()
         XCTAssertTrue(app.staticTexts["promptSavedNotice"].waitForExistence(timeout: 5))
-        app.navigationBars.buttons.firstMatch.tap(); app.buttons["promptSettingsLink"].tap()
+        app.goBack(); app.buttons["promptSettingsLink"].tap()
         for mode in ["简洁", "精细", "看图讲解"] {
             picker.buttons[mode].tap()
             XCTAssertEqual(app.textViews["customPromptEditor"].value as? String, expected[mode])
@@ -58,13 +58,14 @@ final class ScreenreaderUXTests: XCTestCase {
 
     @MainActor func testRapidLanguageSwapsKeepThePairConsistent() {
         launch()
-        app.buttons["sourceLanguagePicker"].tap(); app.buttons["英语"].tap()
-        app.buttons["targetLanguagePicker"].tap(); app.buttons["日语"].tap()
-        for _ in 0..<5 { app.buttons["swapLanguagesButton"].tap() }
-        XCTAssertEqual(app.buttons["swapLanguagesButton"].frame.width, 44, accuracy: 0.01)
-        XCTAssertEqual(app.buttons["swapLanguagesButton"].frame.height, 44, accuracy: 0.01)
-        XCTAssertEqual(app.buttons["sourceLanguagePicker"].value as? String, "日语")
-        XCTAssertEqual(app.buttons["targetLanguagePicker"].value as? String, "英语")
+        app.pickLanguages(sourceCode: "en", targetCode: "ja", autoDetect: false)
+        let swap = app.buttons["swapLanguagesButton"].firstMatch
+        XCTAssertTrue(swap.waitForExistence(timeout: 5))
+        for _ in 0..<5 { swap.tap() }
+        XCTAssertEqual(swap.frame.width, 48, accuracy: 2)
+        XCTAssertEqual(swap.frame.height, 48, accuracy: 2)
+        XCTAssertEqual(app.buttons["sourceLanguageButton"].firstMatch.value as? String, "日语")
+        XCTAssertEqual(app.buttons["targetLanguageButton"].firstMatch.value as? String, "英语")
         app.tabBars.buttons["设置"].tap(); app.buttons["basicSettingsLink"].tap()
         XCTAssertTrue(app.buttons["settingsSourceLanguagePicker"].label.contains("日语"))
         XCTAssertTrue(app.buttons["settingsTargetLanguagePicker"].label.contains("英语"))
@@ -73,13 +74,17 @@ final class ScreenreaderUXTests: XCTestCase {
 
     @MainActor func testDataPreferencesSaveWithoutChangingLanguageOrProvider() {
         launch(); app.tabBars.buttons["设置"].tap(); app.buttons["dataSettingsLink"].tap()
-        let keep = app.buttons["historyLimitPicker"]
-        XCTAssertTrue(keep.waitForExistence(timeout: 5)); keep.tap(); app.buttons["100 条"].tap()
+        let keep = app.descendants(matching: .any)["historyLimitPicker"].firstMatch
+        XCTAssertTrue(keep.waitForExistence(timeout: 5))
+        if keep.buttons["100 条"].exists { keep.buttons["100 条"].tap() }
+        else { keep.tap(); app.buttons["100 条"].tap() }
         // 1.3.1: data settings apply immediately, without a Save button.
         XCTAssertFalse(app.buttons["saveSettingsButton"].exists)
-        app.navigationBars.buttons.firstMatch.tap(); app.buttons["dataSettingsLink"].tap()
-        XCTAssertTrue(app.buttons["historyLimitPicker"].label.contains("100"))
-        app.navigationBars.buttons.firstMatch.tap(); app.buttons["apiSettingsLink"].tap()
+        app.goBack(); app.buttons["dataSettingsLink"].tap()
+        let limitPicker = app.descendants(matching: .any)["historyLimitPicker"].firstMatch
+        XCTAssertTrue(limitPicker.waitForExistence(timeout: 5))
+        XCTAssertTrue("\(limitPicker.label) \(limitPicker.value as? String ?? "")".contains("100"))
+        app.goBack(); app.buttons["apiSettingsLink"].tap()
         let card = app.descendants(matching: .any).matching(identifier: "activeModelCard").firstMatch
         XCTAssertTrue(card.waitForExistence(timeout: 5))
         XCTAssertTrue(card.label.contains("自定义 API") && card.label.contains("ui-test-model"), card.label)
@@ -90,10 +95,9 @@ final class ScreenreaderUXTests: XCTestCase {
         continueAfterFailure = false
         app = XCUIApplication(); app.launchArguments = ["--ui-test", "--fixture-defaults"]; app.launch()
         XCTAssertTrue(app.tabBars.buttons["翻译"].waitForExistence(timeout: 5))
-        XCTAssertEqual(app.buttons["targetLanguagePicker"].value as? String, "中文")
-        XCTAssertEqual(app.buttons["sourceLanguagePicker"].value as? String, "自动识别")
-        XCTAssertFalse(app.buttons["swapLanguagesButton"].isEnabled)
-        XCTAssertLessThanOrEqual(app.buttons["sourceLanguagePicker"].frame.height, 48)
+        XCTAssertEqual(app.buttons["targetLanguageButton"].firstMatch.value as? String, "中文")
+        XCTAssertEqual(app.buttons["sourceLanguageButton"].firstMatch.value as? String, "自动识别")
+        XCTAssertLessThanOrEqual(app.buttons["sourceLanguageButton"].firstMatch.frame.height, 48)
         attach("1.2.0-default-Chinese")
         app.tabBars.buttons["设置"].tap()
         app.buttons["apiSettingsLink"].tap()

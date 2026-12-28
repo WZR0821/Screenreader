@@ -1,342 +1,962 @@
 import SwiftUI
 
 struct SettingsView: View {
+    @Environment(\.appTheme) private var theme
+    @Environment(\.readerReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var typeSize
     @ObservedObject private var dictionary = DictionaryService.shared
+    @ObservedObject private var router = AppRouter.shared
+    @ObservedObject private var stage = SplitStageCoordinator.shared
     @ObservedObject var store: SettingsStore
+
     // Every page here applies a change as soon as it is made.
     @State private var glossary = ""
     @State private var latestSpeed = SpeedLog.all().first
     @State private var notice: String?
     @State private var error: String?
     @State private var historyChange: HistoryChange?
+    @State private var showHistoryConfirm = false
     @State private var cacheStats = TranslationCache.Statistics(count: 0, bytes: 0, hits: 0, misses: 0)
     @State private var ocrCacheStats = OCRCache.Statistics(count: 0, hits: 0, bytes: 0)
+    @State private var highlightedRow: String? = nil
+    @State private var highlightTask: Task<Void, Never>? = nil
+    @State private var pushLanguages = false
     @FocusState private var editing: Bool
-    @Environment(\.dynamicTypeSize) private var typeSize
 
-    /// Changes that delete saved records ask first.
-    private enum HistoryChange: Equatable {
-        case clearAll, disable, limit(Int)
+    // Drop-dot animation state (2.3 #1: 0.45s light dot drops from tapped top icon down to target row)
+    @State private var flowBottom: CGFloat?
+    @State private var nodeCenters: [String: CGPoint] = [:]
+    @State private var rowCenters: [String: CGPoint] = [:]
+    @State private var dropPulse: SettingsDropPulse? = nil
+
+    private struct SettingsDropPulse: Identifiable, Equatable {
+        let id = UUID()
+        let start: CGPoint
+        let end: CGPoint
     }
 
-    /// The home page fills one screen exactly: its rows share whatever height a
-    /// taller phone leaves over, so nothing scrolls and no gap is left above the
-    /// tab bar. A system list cannot do that, so the groups are drawn here to
-    /// look like one. Large text or a short screen still scrolls.
+    /// Disabling history and lowering its limit still require confirmation.
+    private enum HistoryChange: Equatable {
+        case disable, limit(Int)
+    }
+
+    private var resolvedAction: (module: AppModule, note: String?) {
+        store.settings.actionModule(hasAIKey: hasAIKey)
+    }
+
+    private var actionNodeTitle: String {
+        switch resolvedAction.module {
+        case .quick: return "快速翻译"
+        case .ai: return "AI 翻译"
+        case .image: return "识图"
+        }
+    }
+
+    private var engineNodeUsesModel: Bool {
+        switch resolvedAction.module {
+        case .quick: return false
+        case .ai: return hasAIKey
+        case .image: return store.settings.imageEngine == .ai && hasAIKey
+        }
+    }
+
+    private var engineNodeTitle: String {
+        engineNodeUsesModel ? store.settings.displayName(for: store.settings.activeID) : "系统翻译"
+    }
+
+    private var engineNodeSubtitle: String {
+        engineNodeUsesModel ? "大模型" : "不用大模型"
+    }
+
+    private var targetNodeSubtitle: String {
+        store.settings.source == .automatic ? "自动识别原文" : "原文是\(store.settings.source.title)"
+    }
+
     var body: some View {
         NavigationStack {
-            OneScreenPage(identifier: "settingsAccessibleScroll") { size in
-                // The margin the system gives a grouped list at this width.
-                let margin: CGFloat = size.width >= 400 ? 20 : 16
-                // 2.0: the brand card gave its room to the 语言 and 词典 rows;
-                // the name and version stay at the foot of the page.
-                FillStack {
-                    Group {
-                        groupTitle("翻译与阅读")
-                        group(rows: 4) {
-                            // 2.3: 操作按钮 is how most translations start, so it leads the page.
-                            overviewLink("操作按钮", value: store.settings.actionModule(hasAIKey: hasAIKey).module.title, icon: "button.programmable", color: .gray, id: "fullScreenShortcutLink", position: .first, edge: margin) { ShortcutGuideContent() }
-                            overviewLink("翻译偏好", value: "\(store.settings.source.title) → \(store.settings.target.title)", icon: "character.bubble.fill", color: .blue, id: "basicSettingsLink", position: .middle, edge: margin) { basicSettings }
-                            overviewLink("语言", value: "已开启 \(store.settings.enabledLanguages.count) 种", icon: "globe", color: .teal, id: "languagesSettingsLink", position: .middle, edge: margin) { LanguagesSettingsView(store: store) }
-                            overviewLink("外观与阅读", icon: "textformat.size", color: .indigo, id: "displaySettingsLink", position: .last, edge: margin) { displaySettings }
-                        }
-                    }
-                    Group {
-                        groupTitle("AI 配置")
-                        group(rows: 2) {
-                            overviewLink("AI 大模型", value: store.settings.displayName(for: store.settings.activeID), icon: "sparkles", color: .green, id: "apiSettingsLink", position: .first, edge: margin) { AIModelsView(store: store) }
-                            overviewLink("模式提示词", value: store.settings.modePrompts.isEmpty ? "默认" : "已自定义", icon: "text.bubble.fill", color: .purple, id: "promptSettingsLink", position: .last, edge: margin) { PromptSettingsView(store: store) }
-                        }
-                    }
-                    Group {
-                        groupTitle("数据与帮助")
-                        group(rows: 3) {
-                            overviewLink("缓存与记录", value: store.settings.saveRecentResult ? "\(store.history.count) 条" : "已关闭", icon: "clock.fill", color: .orange, id: "dataSettingsLink", position: .first, edge: margin) { dataSettings }
-                            overviewLink("词典", value: "生词 \(dictionary.wordbook.count) 个", icon: "character.book.closed.fill", color: .brown, id: "dictionarySettingsLink", position: .middle, edge: margin) { DictionarySettingsView(store: store) }
-                            overviewLink("使用说明", icon: "questionmark", color: .blue, id: "usageGuideLink", position: .last, edge: margin) { UsageGuideView() }
-                        }
-                    }
-                    credit
+            SplitStageView(tab: .settings) { metrics in
+                settingsUpper(metrics)
+            } lower: { metrics in
+                settingsLower(metrics)
+            } overlay: { _ in
+                if let pulse = dropPulse, !reduceMotion {
+                    SettingsDropDotView(start: pulse.start, end: pulse.end)
+                        .id(pulse.id)
+                        .allowsHitTesting(false)
                 }
-                .padding(.horizontal, margin)
             }
-            .pageBackground()
-            .navigationTitle("设置").navigationBarTitleDisplayMode(.large)
+            .coordinateSpace(name: "settingsStage")
+            .onPreferenceChange(SettingsAnchorPreferenceKey.self) { anchors in
+                for (key, pt) in anchors {
+                    if key.hasPrefix("node:") {
+                        nodeCenters[String(key.dropFirst(5))] = pt
+                    } else if key.hasPrefix("row:") {
+                        rowCenters[String(key.dropFirst(4))] = pt
+                    }
+                }
+            }
+            .navigationDestination(isPresented: $pushLanguages) {
+                LanguagesSettingsView(store: store)
+            }
+            .onAppear {
+                updateSettingsLine(animated: false)
+                consumePendingLanguagesJump()
+            }
+            .onChange(of: settingsLineY) { _, _ in
+                updateSettingsLine(animated: false)
+            }
+            .onChange(of: router.openLanguagesInSettings) { _, open in
+                if open { consumePendingLanguagesJump() }
+            }
+            .onChange(of: router.tab) { _, newTab in
+                if newTab == .settings {
+                    updateSettingsLine(animated: false)
+                    consumePendingLanguagesJump()
+                }
+            }
+            .lineToastHost(bottomOffset: 112)
         }
     }
 
-    /// One group of rows. Before iOS 26 each row draws its part of the group
-    /// and takes its share of spare height itself. From iOS 26 the group is
-    /// one piece of glass, which takes the rows' shares and splits them evenly.
-    @ViewBuilder
-    private func group<Rows: View>(rows count: Int, @ViewBuilder rows: () -> Rows) -> some View {
-        if LiquidGlass.isActive {
-            VStack(spacing: 0) { rows() }
-                .glassCard(RoundedRectangle(cornerRadius: LiquidGlass.cardRadius, style: .continuous), fallback: Theme.card)
-                // As many shares of the spare height as it has rows, so rows
-                // come out the same height in groups of two, three or four.
-                .stretch(22 * CGFloat(count), weight: CGFloat(count))
+    private func consumePendingLanguagesJump() {
+        guard router.openLanguagesInSettings, router.tab == .settings else { return }
+        router.openLanguagesInSettings = false
+        pushLanguages = true
+    }
+
+    private var settingsLineY: CGFloat {
+        let normal = SplitLineMetrics.settingsY(height: stage.screenSize.height, topInset: stage.topInset)
+        guard typeSize.isAccessibilitySize, let flowBottom else { return normal }
+        // The two-point divider is centred on lineY. Leave 12pt above its top edge.
+        return max(normal, SplitLineMetrics.settingsY(height: stage.screenSize.height, topInset: stage.topInset,
+                                                     measuredBottom: flowBottom.rounded(.up) + 1))
+    }
+
+    private func updateSettingsLine(animated: Bool) {
+        stage.setDesiredY(settingsLineY, for: .settings, activeTab: router.tab, animated: animated, duration: 0.35, reduceMotion: reduceMotion)
+    }
+
+    private func triggerDropAndFlash(nodeID: String, targetRowID: String) {
+        highlightTask?.cancel()
+        if reduceMotion {
+            flashRowImmediate(targetRowID)
+            return
+        }
+        if let start = nodeCenters[nodeID], let end = rowCenters[targetRowID] {
+            let pulse = SettingsDropPulse(start: start, end: end)
+            dropPulse = pulse
+            highlightTask = Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(450))
+                guard !Task.isCancelled else { return }
+                if dropPulse?.id == pulse.id { dropPulse = nil }
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                withAnimation(.easeOut(duration: 0.22)) {
+                    highlightedRow = targetRowID
+                }
+                try? await Task.sleep(for: .milliseconds(660))
+                guard !Task.isCancelled else { return }
+                withAnimation(.easeIn(duration: 0.44)) {
+                    highlightedRow = nil
+                }
+            }
         } else {
-            rows()
+            flashRowImmediate(targetRowID)
         }
     }
 
-    private func groupTitle(_ title: String) -> some View {
-        Text(title).font(.footnote).foregroundStyle(.secondary)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            // On iOS 26 the bars leave the page a little less room: 3 points
-            // less above each title keep a 375 × 812 phone at one screen.
-            .padding(.horizontal, 20).padding(.top, LiquidGlass.isActive ? 18 : 21).padding(.bottom, 5)
+    private func flashRowImmediate(_ id: String) {
+        highlightTask?.cancel()
+        if reduceMotion {
+            highlightedRow = id
+            highlightTask = Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(900))
+                guard !Task.isCancelled else { return }
+                highlightedRow = nil
+            }
+            return
+        }
+        highlightedRow = nil
+        withAnimation(.easeOut(duration: 0.22)) {
+            highlightedRow = id
+        }
+        highlightTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(660))
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeIn(duration: 0.44)) {
+                highlightedRow = nil
+            }
+        }
+    }
+
+    // MARK: - Upper Half (Title + 3 Action-Button Flow Nodes: 62pt icons, 2.5pt line)
+
+    private func settingsUpper(_ metrics: SplitStageGeometry) -> some View {
+        let compact = metrics.size.height <= 820
+        let headerTop = metrics.headerTop
+        let nodesTop = headerTop + (compact ? 48 : 54)
+        let iconBoxSize: CGFloat = compact ? 54 : 62
+
+        return ZStack(alignment: .topLeading) {
+            Text("设置")
+                .font(.system(size: compact ? 32 : 36, weight: .bold))
+                .tracking(-0.4)
+                .foregroundStyle(theme.upperText)
+                .padding(.horizontal, 20)
+                .frame(height: 44, alignment: .leading)
+                .offset(y: headerTop)
+                .accessibilityAddTraits(.isHeader)
+
+            SettingsFlowNodesView(
+                iconSize: iconBoxSize,
+                nodes: [
+                    .init(id: "action", icon: "button.programmable", title: actionNodeTitle, subtitle: "按一下操作按钮", targetRowID: "fullScreenShortcutLink"),
+                    .init(id: "engine", icon: "sparkles", title: engineNodeTitle, subtitle: engineNodeSubtitle, targetRowID: "apiSettingsLink"),
+                    .init(id: "target", icon: "globe", title: store.settings.target.title, subtitle: targetNodeSubtitle, targetRowID: "basicSettingsLink")
+                ],
+                onTapNode: { nodeID, targetRowID in
+                    triggerDropAndFlash(nodeID: nodeID, targetRowID: targetRowID)
+                }
+            )
+            .padding(.horizontal, 20)
+            .fixedSize(horizontal: false, vertical: true)
+            .onGeometryChange(for: CGFloat.self) { proxy in
+                nodesTop + proxy.size.height
+            } action: { flowBottom = $0 }
+            .offset(y: nodesTop)
+        }
+        .frame(width: metrics.size.width, height: max(0, metrics.lineY), alignment: .topLeading)
+    }
+
+    // MARK: - Lower Half (9 Preserved Entry Rows: >= 50pt on 430×932, 22pt icon, 18pt name, 16pt value)
+
+    private func settingsLower(_ metrics: SplitStageGeometry) -> some View {
+        let lowerHeight = max(0, metrics.size.height - metrics.lowerTopY)
+        let usableHeight = max(200, lowerHeight - max(metrics.bottomInset, 20))
+        let needsScroll = metrics.size.height < 760 || typeSize.isAccessibilitySize
+        let compact = metrics.size.height <= 830
+        let titleTop: CGFloat = compact ? 5 : 8
+        let titleBottom: CGFloat = compact ? 2 : 4
+        // Estimate fixed vertical overhead: 3 group titles + credit footer + small cushion.
+        let fixedOverhead: CGFloat = 3 * (titleTop + titleBottom + 16) + (compact ? 42 : 46) + 8
+        let rowHeight = needsScroll ? 58 : min(58, max(38, ((usableHeight - fixedOverhead) / 9).rounded(.down)))
+
+        let content = VStack(alignment: .leading, spacing: 0) {
+            sectionLabel("翻译与阅读", top: titleTop, bottom: titleBottom)
+            settingsCard {
+                settingsRow("操作按钮", value: resolvedAction.module.title, icon: "button.programmable", id: "fullScreenShortcutLink", height: rowHeight) {
+                    ShortcutGuideContent()
+                }
+                rowSeparator
+                settingsRow("翻译偏好", value: "\(store.settings.source.title) → \(store.settings.target.title)", icon: "bubble.left", id: "basicSettingsLink", height: rowHeight) {
+                    basicSettings
+                }
+                rowSeparator
+                settingsRow("语言", value: "已开启 \(store.settings.enabledLanguages.count) 种", icon: "globe", id: "languagesSettingsLink", height: rowHeight) {
+                    LanguagesSettingsView(store: store)
+                }
+                rowSeparator
+                settingsRow("外观与阅读", icon: "textformat.size", id: "displaySettingsLink", height: rowHeight) {
+                    displaySettings
+                }
+            }
+
+            sectionLabel("AI 配置", top: titleTop, bottom: titleBottom)
+            settingsCard {
+                settingsRow("AI 大模型", value: store.settings.displayName(for: store.settings.activeID), icon: "sparkles", id: "apiSettingsLink", height: rowHeight) {
+                    AIModelsView(store: store)
+                }
+                rowSeparator
+                settingsRow("模式提示词", value: store.settings.modePrompts.isEmpty ? "默认" : "已自定义", icon: "doc.text", id: "promptSettingsLink", height: rowHeight) {
+                    PromptSettingsView(store: store)
+                }
+            }
+
+            sectionLabel("数据与帮助", top: titleTop, bottom: titleBottom)
+            settingsCard {
+                settingsRow("缓存与记录", value: store.settings.saveRecentResult ? "\(store.history.count) 条" : "已关闭", icon: "clock", id: "dataSettingsLink", height: rowHeight) {
+                    dataSettings
+                }
+                rowSeparator
+                settingsRow("词典", value: "收藏 \(dictionary.wordbook.count) 个", icon: "book", id: "dictionarySettingsLink", height: rowHeight) {
+                    DictionarySettingsView(store: store)
+                }
+                rowSeparator
+                settingsRow("使用说明", icon: "questionmark.circle", id: "usageGuideLink", height: rowHeight) {
+                    UsageGuideView()
+                }
+            }
+
+            credit(compact: compact)
+        }
+        .padding(.horizontal, 16)
+        .padding(.bottom, max(metrics.bottomInset, 16) + (needsScroll ? 18 : 2))
+
+        return Group {
+            if needsScroll {
+                ScrollView(showsIndicators: false) {
+                    content
+                }
+                .accessibilityIdentifier("settingsAccessibleScroll")
+            } else {
+                content
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("settingsAccessibleScroll")
+            }
+        }
+    }
+
+    private func sectionLabel(_ title: String, top: CGFloat, bottom: CGFloat) -> some View {
+        Text(title)
+            .scaledFont(size: 13.5, weight: .semibold, relativeTo: .footnote, maxSize: 22)
+            .foregroundStyle(theme.lowerSecondary)
+            .padding(.horizontal, 4)
+            .padding(.top, top)
+            .padding(.bottom, bottom)
             .accessibilityAddTraits(.isHeader)
     }
 
-    private var credit: some View {
-        VStack(spacing: 5) {
-            Text("Jerry Wong").font(.footnote.weight(.medium)).accessibilityIdentifier("developerCredit")
-            Text("读屏 · Screenreader  \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")")
-                .font(.caption).accessibilityIdentifier("appVersionLabel")
+    private func settingsCard<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        VStack(spacing: 0) {
+            content()
         }
-        .foregroundStyle(.secondary).frame(maxWidth: .infinity).padding(.top, 12).padding(.bottom, 8)
+        .background(theme.lowerCard, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
 
-    /// A row in the style of the system Settings app: colored icon, title, and
-    /// the current value on the trailing side.
-    /// - Parameter edge: the space after the chevron, which follows the page margin as in a system list.
-    private func overviewLink<Destination: View>(_ title: String, value: String? = nil, icon: String, color: Color,
-        id: String, position: GroupPosition, edge: CGFloat, @ViewBuilder destination: () -> Destination) -> some View {
-        // Large text puts the value under the title instead of squeezing both onto one line.
-        let text = typeSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2)) : AnyLayout(HStackLayout(spacing: 8))
+    private var rowSeparator: some View {
+        Rectangle()
+            .fill(theme.lowerSeparator)
+            .frame(height: 0.7)
+    }
+
+    private func credit(compact: Bool) -> some View {
+        let shortVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
+        let buildNumber = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""
+        let versionLine = buildNumber.isEmpty
+            ? "读屏 · Screenreader  \(shortVersion)"
+            : "读屏 · Screenreader  \(shortVersion)（\(buildNumber)）"
+
+        return VStack(spacing: 1) {
+            Text("Jerry Wong")
+                .scaledFont(size: 14, weight: .semibold, relativeTo: .footnote, maxSize: 24)
+                .foregroundStyle(theme.lowerText)
+                .accessibilityIdentifier("developerCredit")
+                .reportLayoutFrame("developerCredit")
+            Text(versionLine)
+                .scaledFont(size: 12.5, relativeTo: .caption, maxSize: 22)
+                .foregroundStyle(theme.lowerSecondary)
+                .accessibilityIdentifier("appVersionLabel")
+                .reportLayoutFrame("appVersionLabel")
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.top, compact ? 5 : 8)
+        .padding(.bottom, 2)
+    }
+
+    private func settingsRow<Destination: View>(
+        _ title: String,
+        value: String? = nil,
+        icon: String,
+        id: String,
+        height: CGFloat,
+        @ViewBuilder destination: () -> Destination
+    ) -> some View {
+        let isHighlighted = highlightedRow == id
+        let textLayout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+            : AnyLayout(HStackLayout(spacing: 8))
+
         return NavigationLink(destination: destination()) {
-            HStack(spacing: 14) {
-                Image(systemName: icon).font(.system(size: 17, weight: .medium)).foregroundStyle(.white)
-                    .frame(width: 32, height: 32)
-                    .background(color.gradient, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            HStack(spacing: 12) {
+                Image(systemName: icon)
+                    .font(.system(size: 22, weight: .regular))
+                    .foregroundStyle(theme.lowerAccent)
+                    .frame(width: 28, height: 28)
                     .accessibilityHidden(true)
-                text {
-                    Text(title).foregroundStyle(Color.primary).layoutPriority(1)
-                    if !typeSize.isAccessibilitySize { Spacer(minLength: 0) }
-                    if let value { Text(value).foregroundStyle(Color.secondary).lineLimit(1) }
+
+                textLayout {
+                    Text(title)
+                        .scaledFont(size: 18, relativeTo: .body, maxSize: 26)
+                        .foregroundStyle(theme.lowerText)
+                        .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
+                        .layoutPriority(1)
+                    if !typeSize.isAccessibilitySize { Spacer(minLength: 4) }
+                    if let value {
+                        Text(value)
+                            .scaledFont(size: 16, relativeTo: .callout, maxSize: 22)
+                            .foregroundStyle(theme.lowerSecondary)
+                            .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
+                            .minimumScaleFactor(0.85)
+                    }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                Image(systemName: "chevron.right").font(.footnote.weight(.semibold))
-                    .foregroundStyle(Color(uiColor: .tertiaryLabel)).accessibilityHidden(true)
+
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(theme.lowerSecondary.opacity(0.65))
+                    .accessibilityHidden(true)
             }
-            .padding(.leading, 16).padding(.trailing, edge).padding(.vertical, 6)
-            // The row takes whatever height the page hands it.
-            .frame(maxHeight: .infinity)
+            .padding(.horizontal, 16)
+            .padding(.vertical, typeSize.isAccessibilitySize ? 8 : 0)
+            .frame(minHeight: height)
+            .background(isHighlighted ? theme.scanLine.opacity(0.24) : Color.clear)
+            .overlay(alignment: .leading) {
+                if isHighlighted {
+                    RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                        .fill(theme.scanLine)
+                        .frame(width: 3.5)
+                        .padding(.vertical, 7)
+                }
+            }
             .contentShape(Rectangle())
+            .background(
+                GeometryReader { geo in
+                    Color.clear.preference(
+                        key: SettingsAnchorPreferenceKey.self,
+                        value: ["row:\(id)": CGPoint(x: geo.frame(in: .named("settingsStage")).midX, y: geo.frame(in: .named("settingsStage")).midY)]
+                    )
+                }
+            )
         }
-        .buttonStyle(GroupedRowStyle(position: position, separatorInset: 62))
+        .buttonStyle(SettingsCompactRowPressStyle())
         .accessibilityIdentifier(id)
-        .stretch(22)
+        .reportLayoutFrame(id)
     }
+
+    // MARK: - Subpage: 外观与阅读
 
     private var displaySettings: some View {
-        Form {
-            Section {
-                NavigationLink { ReaderSettingsView(store: store) } label: {
-                    LabeledContent("译文显示", value: store.settings.reader.font.title)
-                }.accessibilityIdentifier("readerSettingsLink")
-                NavigationLink { AppearanceSettingsView(store: store) } label: {
-                    LabeledContent("外观与颜色", value: "\(store.settings.appearance.title) · \(store.settings.accentTheme.title)")
-                }.accessibilityIdentifier("appearanceSettingsLink")
-                // 2.4: the dictionary's own text size, also under the 字号 button on its pages.
-                NavigationLink { DictionaryTextSizeSettingsView() } label: {
-                    LabeledContent("词典字号", value: DictionaryTextStep.title(store.settings.dictionaryTextStep))
-                }.accessibilityIdentifier("dictionaryTextSizeSettingsLink")
-            } footer: {
-                Text("译文显示可调整字体、字号、间距和日语注音；外观与颜色可选择深浅色和主题色；词典字号只改变词典里的文字。")
+        SplitCollapsiblePage(
+            title: "外观与阅读",
+            subtitle: "\(store.settings.appearance.title) · \(store.settings.accentTheme.title) · \(store.settings.reader.font.title)",
+            preset: .standard,
+            backIdentifier: "displaySettingsBack"
+        ) { bottomInset, _ in
+            VStack(alignment: .leading, spacing: 14) {
+                LineCard {
+                    NavigationLink { ReaderSettingsView(store: store) } label: {
+                        LineRowLabel(
+                            title: "译文显示",
+                            value: "\(store.settings.reader.font.title) · \(Int(store.settings.reader.fontSize)) 点",
+                            systemImage: "textformat.size",
+                            showChevron: true
+                        )
+                    }
+                    .buttonStyle(LineListRowButtonStyle())
+                    .accessibilityIdentifier("readerSettingsLink")
+
+                    LineDivider()
+
+                    NavigationLink { AppearanceSettingsView(store: store) } label: {
+                        LineRowLabel(
+                            title: "外观与颜色",
+                            value: "\(store.settings.appearance.title) · \(store.settings.accentTheme.title)",
+                            systemImage: "paintpalette",
+                            showChevron: true
+                        )
+                    }
+                    .buttonStyle(LineListRowButtonStyle())
+                    .accessibilityIdentifier("appearanceSettingsLink")
+
+                    LineDivider()
+
+                    NavigationLink { DictionaryTextSizeSettingsView() } label: {
+                        LineRowLabel(
+                            title: "词典字号",
+                            value: DictionaryTextStep.title(store.settings.dictionaryTextStep),
+                            systemImage: "character.book.closed",
+                            showChevron: true
+                        )
+                    }
+                    .buttonStyle(LineListRowButtonStyle())
+                    .accessibilityIdentifier("dictionaryTextSizeSettingsLink")
+                }
+
+                LineSectionFooter(text: "译文显示可调整字体、字号、间距和日语注音；外观与颜色可选择深浅色和主题色；词典字号只改变词典里的文字。")
             }
-        }.settingsList()
-            .navigationTitle("外观与阅读").navigationBarTitleDisplayMode(.inline)
+            .padding(.horizontal, 16)
+            .padding(.top, 16)
+            .padding(.bottom, max(bottomInset, 24) + 24)
+        }
     }
 
+    // MARK: - Subpage: 缓存与记录 (2.3 #7: proportional bar + 28pt numbers)
+
     private var dataSettings: some View {
-        Form {
-            if let issue = store.storageWarning {
-                Section {
-                    ErrorBanner(message: issue)
-                    if store.historyUnavailable {
-                        Button("重读翻译记录") { store.refreshRecent() }
+        let totalItems = cacheStats.count + ocrCacheStats.count + store.history.count
+        let subtitle = store.settings.saveRecentResult
+            ? "译文 \(cacheStats.count) · 识字 \(ocrCacheStats.count) · 记录 \(store.history.count) 条"
+            : "译文 \(cacheStats.count) · 识字 \(ocrCacheStats.count) · 记录已关闭"
+
+        return SplitCollapsiblePage(
+            title: "缓存与记录",
+            subtitle: subtitle,
+            preset: .standard,
+            backIdentifier: "dataSettingsBack",
+            // This page has no bottom action row. Keep Undo below the
+            // storage note in the scroll view's existing bottom margin.
+            toastBottomOffset: store.clearingHistory ? 20 : 112
+        ) { bottomInset, _ in
+            VStack(alignment: .leading, spacing: 18) {
+                if let error { ErrorBanner(message: error) }
+                if let issue = store.storageWarning {
+                    ErrorBanner(
+                        message: issue,
+                        actions: store.historyUnavailable ? [
+                            LineErrorAction(title: "重读翻译记录", isPrimary: true) { store.refreshRecent() }
+                        ] : []
+                    )
+                }
+
+                // 2.3 #7: Proportional storage overview bar with 28pt numbers
+                LineCard {
+                    VStack(alignment: .leading, spacing: 14) {
+                        HStack(spacing: 12) {
+                            storageMetric(title: "译文缓存", count: cacheStats.count, detail: "\(cacheStats.bytes / 1024) KB", color: theme.upperBackground)
+                            storageMetric(title: "识字缓存", count: ocrCacheStats.count, detail: "\(ocrCacheStats.bytes / 1024) KB", color: theme.scanLine)
+                            storageMetric(title: "翻译记录", count: store.history.count, detail: "上限 \(store.settings.historyLimit)", color: theme.lowerSecondary)
+                        }
+
+                        GeometryReader { geo in
+                            let w = max(1, geo.size.width)
+                            if totalItems == 0 {
+                                Capsule()
+                                    .fill(theme.lowerSeparator)
+                            } else {
+                                let tShare = CGFloat(cacheStats.count) / CGFloat(totalItems)
+                                let oShare = CGFloat(ocrCacheStats.count) / CGFloat(totalItems)
+                                let hShare = CGFloat(store.history.count) / CGFloat(totalItems)
+                                HStack(spacing: 2) {
+                                    if cacheStats.count > 0 {
+                                        Rectangle().fill(theme.upperBackground).frame(width: max(8, w * tShare - 2))
+                                    }
+                                    if ocrCacheStats.count > 0 {
+                                        Rectangle().fill(theme.scanLine).frame(width: max(8, w * oShare - 2))
+                                    }
+                                    if store.history.count > 0 {
+                                        Rectangle().fill(theme.lowerSecondary).frame(width: max(8, w * hShare - 2))
+                                    }
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .clipShape(Capsule())
+                            }
+                        }
+                        .frame(height: 12)
+
+                        Text("本次复用：译文 \(cacheStats.hits) 次 · 识字 \(ocrCacheStats.hits) 次")
+                            .scaledFont(size: 15, relativeTo: .footnote, maxSize: 19)
+                            .foregroundStyle(theme.lowerSecondary)
                     }
+                    .padding(18)
+                }
+
+                // 翻译速度
+                VStack(alignment: .leading, spacing: 8) {
+                    LineSectionHeader(title: "翻译速度")
+                    LineCard {
+                        LineToggleRow(
+                            title: "复用近期译文与识字",
+                            subtitle: "相同条件下可复用 20 分钟",
+                            isOn: Binding(get: { store.settings.cacheTranslations }, set: { on in
+                                guard apply({ $0.cacheTranslations = on }), !on else { return }
+                                Task { await TranslationPipeline.clearCaches(); await refreshCacheStats() }
+                            }),
+                            identifier: "translationCacheToggle"
+                        )
+                        LineDivider()
+                        Button {
+                            Task {
+                                await TranslationPipeline.clearCaches()
+                                await refreshCacheStats()
+                                LineToastCenter.shared.show("临时缓存已清除", systemImage: "checkmark")
+                            }
+                        } label: {
+                            LineRowLabel(title: "清除临时缓存", systemImage: "trash")
+                        }
+                        .buttonStyle(LineListRowButtonStyle())
+                        .accessibilityIdentifier("clearTranslationCache")
+                    }
+                    LineSectionFooter(text: "关闭或清除只移除内存中的译文和识字结果，保留历史、收藏和密钥。")
+                }
+
+                // 速度记录
+                VStack(alignment: .leading, spacing: 8) {
+                    LineCard {
+                        NavigationLink { SpeedLogView() } label: {
+                            LineRowLabel(title: "速度记录", value: speedLogSummary, systemImage: "gauge.with.dots.needle.33percent", showChevron: true)
+                        }
+                        .buttonStyle(LineListRowButtonStyle())
+                        .accessibilityIdentifier("speedLogLink")
+                    }
+                    LineSectionFooter(text: "速度记录按阶段计时。翻译诊断只记请求次数、耗时和错误类别，两者可分别清除。")
+                }
+
+                // 翻译记录
+                VStack(alignment: .leading, spacing: 8) {
+                    LineSectionHeader(title: "翻译记录 · 已保存 \(store.history.count) 条")
+                    LineCard {
+                        LineToggleRow(
+                            title: "保存翻译记录",
+                            isOn: Binding(get: { store.settings.saveRecentResult }, set: { on in
+                                if !on && store.storedHistoryCount > 0 { presentHistoryConfirm(.disable) }
+                                else { apply { $0.saveRecentResult = on } }
+                            }),
+                            identifier: "saveRecentToggle"
+                        )
+                        LineDivider()
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("保留条数")
+                                .scaledFont(size: 18, relativeTo: .body, maxSize: 23)
+                                .foregroundStyle(theme.lowerText)
+                            LineSegmentedControl(
+                                options: [10, 30, 100],
+                                selection: Binding(get: { store.settings.historyLimit }, set: { limit in
+                                    if limit < store.settings.historyLimit { presentHistoryConfirm(.limit(limit)) }
+                                    else { apply { $0.historyLimit = limit } }
+                                }),
+                                title: { "\($0) 条" },
+                                accessibilityID: "historyLimitPicker"
+                            )
+                            .disabled(!store.settings.saveRecentResult || store.clearingHistory)
+                            .opacity(store.settings.saveRecentResult ? 1 : 0.45)
+                        }
+                        .padding(.horizontal, 18)
+                        .padding(.vertical, 14)
+
+                        LineDivider()
+
+                        Button {
+                            error = nil
+                            LineToastCenter.shared.clearHistory(in: store)
+                        } label: {
+                            LineRowLabel(title: "清空翻译记录", systemImage: "trash", isDestructive: true)
+                        }
+                        .buttonStyle(LineListRowButtonStyle())
+                        .disabled(store.history.isEmpty)
+                        .accessibilityIdentifier("clearAllRecentRecords")
+                    }
+                    LineSectionFooter(text: "文字仅保存在本机，不保存截图。达到上限时移除最早的记录。")
+                        .accessibilityIdentifier("historyStorageNotice")
                 }
             }
-            Section {
-                Toggle("复用近期译文与识字", isOn: Binding(get: { store.settings.cacheTranslations }, set: { on in
-                    guard apply({ $0.cacheTranslations = on }), !on else { return }
-                    Task { await TranslationPipeline.clearCaches(); await refreshCacheStats() }
-                })).accessibilityIdentifier("translationCacheToggle")
-                LabeledContent("译文缓存", value: "\(cacheStats.count) 条 · \(cacheStats.bytes / 1024) KB")
-                LabeledContent("识字缓存", value: "\(ocrCacheStats.count) 条 · 约 \(ocrCacheStats.bytes / 1024) KB")
-                LabeledContent("本次复用", value: "译文 \(cacheStats.hits) 次 · 识字 \(ocrCacheStats.hits) 次")
-                Button("清除临时缓存") {
-                    Task {
-                        await TranslationPipeline.clearCaches()
-                        await refreshCacheStats()
-                        notice = "临时缓存已清除。"
-                    }
-                }.accessibilityIdentifier("clearTranslationCache")
-            } header: { Text("翻译速度").sectionTitle() } footer: {
-                Text("相同条件下可复用 20 分钟，识字缓存最多 8 条。关闭或清除只移除内存中的译文和识字结果，保留历史、生词本和密钥。查词记录和 AI 查词缓存请到“词典”设置管理。")
+            .padding(.horizontal, 16)
+            .padding(.top, 16)
+            .padding(.bottom, max(bottomInset, 24) + 24)
+        }
+        .lineConfirmSheet(
+            isPresented: $showHistoryConfirm,
+            title: historyChangeTitle,
+            message: historyChange.map(historyChangeMessage) ?? "",
+            cancelTitle: "先不清",
+            confirmTitle: historyChangeConfirmTitle,
+            isDestructive: true,
+            confirmIdentifier: "confirmHistoryChange"
+        ) {
+            if let change = historyChange {
+                performHistoryChange(change)
             }
-            Section {
-                NavigationLink { SpeedLogView() } label: {
-                    LabeledContent("速度记录", value: speedLogSummary)
-                }.accessibilityIdentifier("speedLogLink")
-            } footer: {
-                Text("速度记录按阶段计时。翻译诊断只记请求次数、耗时和错误类别，两者可分别清除。")
+            historyChange = nil
+        }
+        .onChange(of: showHistoryConfirm) { _, presented in
+            if !presented { historyChange = nil }
+        }
+        .onAppear { notice = nil; error = nil; latestSpeed = SpeedLog.all().first }
+        .onReceive(NotificationCenter.default.publisher(for: SpeedLog.changed).receive(on: RunLoop.main)) { _ in
+            latestSpeed = SpeedLog.all().first
+        }
+        .task { await refreshCacheStats() }
+    }
+
+    private func storageMetric(title: String, count: Int, detail: String, color: Color) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                Circle().fill(color).frame(width: 8, height: 8)
+                Text(title)
+                    .scaledFont(size: 14, relativeTo: .footnote, maxSize: 18)
+                    .foregroundStyle(theme.lowerSecondary)
+                    .lineLimit(1)
             }
-            Section {
-                Toggle("保存翻译记录", isOn: Binding(get: { store.settings.saveRecentResult }, set: { on in
-                    if !on && !store.history.isEmpty { historyChange = .disable }
-                    else { apply { $0.saveRecentResult = on } }
-                })).accessibilityIdentifier("saveRecentToggle")
-                Picker("保留条数", selection: Binding(get: { store.settings.historyLimit }, set: { limit in
-                    if limit < store.settings.historyLimit { historyChange = .limit(limit) }
-                    else { apply { $0.historyLimit = limit } }
-                })) {
-                    ForEach([10, 30, 100], id: \.self) { Text("\($0) 条").tag($0) }
-                }.disabled(!store.settings.saveRecentResult).accessibilityIdentifier("historyLimitPicker")
-                Button("清空翻译记录", role: .destructive) { historyChange = .clearAll }.disabled(store.history.isEmpty)
-            } header: { Text("翻译记录 · 已保存 \(store.history.count) 条").sectionTitle() } footer: {
-                Text("文字仅保存在本机，不保存截图。达到上限时移除最早的记录。删除记录前会先确认。")
+            Text("\(count)")
+                .scaledFont(size: 28, weight: .bold, relativeTo: .title2, maxSize: 34)
+                .monospacedDigit()
+                .foregroundStyle(theme.lowerText)
+            Text(detail)
+                .scaledFont(size: 13, relativeTo: .caption, maxSize: 17)
+                .foregroundStyle(theme.lowerSecondary)
+                .lineLimit(1)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func presentHistoryConfirm(_ change: HistoryChange) {
+        historyChange = change
+        showHistoryConfirm = true
+    }
+
+    private func performHistoryChange(_ change: HistoryChange) {
+        switch change {
+        case .disable:
+            if apply({ $0.saveRecentResult = false }) {
+                LineToastCenter.shared.show("已关闭翻译记录", systemImage: "checkmark")
             }
-        }.settingsList()
-            .navigationTitle("缓存与记录").navigationBarTitleDisplayMode(.inline)
-            .safeAreaInset(edge: .top, spacing: 0) { feedback }
-            .alert(historyChangeTitle, isPresented: Binding(get: { historyChange != nil }, set: { if !$0 { historyChange = nil } }),
-                                presenting: historyChange) { change in
-                Button("取消", role: .cancel) {}
-                switch change {
-                case .clearAll:
-                    Button("清空记录", role: .destructive) {
-                        do { try store.clearRecent(); notice = "记录已清空。"; error = nil }
-                        catch { self.error = error.localizedDescription }
-                    }
-                case .disable:
-                    Button("关闭并清空", role: .destructive) {
-                        if apply({ $0.saveRecentResult = false }) { notice = "已关闭翻译记录。" }
-                    }
-                case .limit(let limit):
-                    Button(store.history.count > limit ? "删除较早的 \(store.history.count - limit) 条" : "确认调整", role: store.history.count > limit ? .destructive : nil) {
-                        apply { $0.historyLimit = limit }
-                    }
-                }
-            } message: { change in
-                Text(historyChangeMessage(change))
-            }
-            .onAppear { notice = nil; error = nil; latestSpeed = SpeedLog.all().first }
-            .onReceive(NotificationCenter.default.publisher(for: SpeedLog.changed).receive(on: RunLoop.main)) { _ in
-                latestSpeed = SpeedLog.all().first
-            }
-            .task { await refreshCacheStats() }
+        case .limit(let limit):
+            apply { $0.historyLimit = limit }
+        }
     }
 
     private var historyChangeTitle: String {
         switch historyChange {
         case .disable: return "关闭翻译记录？"
         case .limit(let limit): return "只保留最近 \(limit) 条？"
-        case .clearAll, nil: return "清空全部翻译记录？"
+        case nil: return ""
+        }
+    }
+
+    private var historyChangeConfirmTitle: String {
+        switch historyChange {
+        case .disable: return "关闭并清空"
+        case .limit(let limit): return store.history.count > limit ? "删除较早的 \(store.history.count - limit) 条" : "确认调整"
+        case nil: return ""
         }
     }
 
     private func historyChangeMessage(_ change: HistoryChange) -> String {
-        let count = store.history.count
+        let count = store.storedHistoryCount
         switch change {
-        case .clearAll: return "已保存的 \(count) 条记录会被删除，无法恢复。"
-        case .disable: return "关闭后不再保存新的翻译，已保存的 \(count) 条记录也会被删除，无法恢复。"
-        case .limit(let limit): return count > limit ? "较早的 \(count - limit) 条记录会被删除，无法恢复。" : "现有记录都将保留，超过新上限时才会删除最早的记录。"
+        case .disable: return "关闭后不再保存新的翻译，已保存的 \(count) 条记录也会被删掉。"
+        case .limit(let limit): return count > limit ? "较早的 \(count - limit) 条记录会被删掉，无法恢复。" : "现有记录都将保留，超过新上限时才会移除最早的记录。"
         }
     }
+
+    // MARK: - Subpage: 翻译偏好
 
     private var basicSettings: some View {
         let enabled = store.settings.enabledLanguages
-        return Form {
-            Section {
-                Picker("原文语言", selection: setting(\.source)) {
-                    ForEach(SourceLanguage.allCases.filter { $0 == .automatic || $0 == store.settings.source || $0.targetLanguage.map(enabled.contains) == true }) { Text($0.title).tag($0) }
-                }.accessibilityIdentifier("settingsSourceLanguagePicker")
-                Picker("目标语言", selection: setting(\.target)) {
-                    ForEach(TargetLanguage.allCases.filter { enabled.contains($0) || $0 == store.settings.target }) { Text($0.title).tag($0) }
-                }.accessibilityIdentifier("settingsTargetLanguagePicker")
-                NavigationLink { LanguagePriorityView(store: store) } label: {
-                    LabeledContent("语言优先级", value: store.settings.smartTarget
-                        ? store.settings.languagePriority.map(\.title).joined(separator: " › ") : "关闭")
-                }.accessibilityIdentifier("languagePriorityLink")
-                NavigationLink { LanguagesSettingsView(store: store) } label: {
-                    LabeledContent("开启的语言", value: enabled.map(\.title).joined(separator: "、"))
-                }.accessibilityIdentifier("languagesLink")
-            } header: { Text("语言").sectionTitle() } footer: {
-                Text("自动识别到原文已经是目标语言时，按语言优先级改译成另一种语言。用拉丁字母的语言一律照常翻译；韩文、泰文这类没开启或读不了的文字，读屏会说明，不发出请求。")
+        return SplitCollapsiblePage(
+            title: "翻译偏好",
+            subtitle: "\(store.settings.source.title) → \(store.settings.target.title) · \(resolvedAction.module.title)",
+            preset: .standard,
+            backIdentifier: "basicSettingsBack"
+        ) { bottomInset, _ in
+            VStack(alignment: .leading, spacing: 18) {
+                if let error { ErrorBanner(message: error) }
+
+                // 语言
+                VStack(alignment: .leading, spacing: 8) {
+                    LineSectionHeader(title: "语言")
+                    LineCard {
+                        Menu {
+                            ForEach(SourceLanguage.allCases.filter { $0 == .automatic || $0 == store.settings.source || $0.targetLanguage.map(enabled.contains) == true }) { lang in
+                                Button {
+                                    setting(\.source).wrappedValue = lang
+                                } label: {
+                                    if store.settings.source == lang { Label(lang.title, systemImage: "checkmark") }
+                                    else { Text(lang.title) }
+                                }
+                            }
+                        } label: {
+                            LineRowLabel(title: "原文语言", value: store.settings.source.title, showDropdownArrow: true)
+                        }
+                        .buttonStyle(LineListRowButtonStyle())
+                        .accessibilityIdentifier("settingsSourceLanguagePicker")
+
+                        LineDivider()
+
+                        Menu {
+                            ForEach(TargetLanguage.allCases.filter { enabled.contains($0) || $0 == store.settings.target }) { lang in
+                                Button {
+                                    setting(\.target).wrappedValue = lang
+                                } label: {
+                                    if store.settings.target == lang { Label(lang.title, systemImage: "checkmark") }
+                                    else { Text(lang.title) }
+                                }
+                            }
+                        } label: {
+                            LineRowLabel(title: "目标语言", value: store.settings.target.title, showDropdownArrow: true)
+                        }
+                        .buttonStyle(LineListRowButtonStyle())
+                        .accessibilityIdentifier("settingsTargetLanguagePicker")
+
+                        LineDivider()
+
+                        NavigationLink { LanguagePriorityView(store: store) } label: {
+                            LineRowLabel(
+                                title: "语言优先级",
+                                value: store.settings.smartTarget
+                                    ? store.settings.languagePriority.map(\.title).joined(separator: " › ")
+                                    : "关闭",
+                                showChevron: true
+                            )
+                        }
+                        .buttonStyle(LineListRowButtonStyle())
+                        .accessibilityIdentifier("languagePriorityLink")
+
+                        LineDivider()
+
+                        NavigationLink { LanguagesSettingsView(store: store) } label: {
+                            LineRowLabel(title: "开启的语言", value: enabled.map(\.title).joined(separator: "、"), showChevron: true)
+                        }
+                        .buttonStyle(LineListRowButtonStyle())
+                        .accessibilityIdentifier("languagesLink")
+                    }
+                    LineSectionFooter(text: "自动识别到原文已经是目标语言时，按语言优先级改译成另一种语言。")
+                }
+
+                // 模块
+                VStack(alignment: .leading, spacing: 8) {
+                    LineSectionHeader(title: "模块")
+                    LineCard {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("当前模块")
+                                .scaledFont(size: 18, relativeTo: .body, maxSize: 23)
+                                .foregroundStyle(theme.lowerText)
+                            LineSegmentedControl(
+                                options: AppModule.allCases,
+                                selection: currentModule,
+                                title: { $0.title },
+                                accessibilityID: "defaultModulePicker"
+                            )
+                        }
+                        .padding(.horizontal, 18)
+                        .padding(.vertical, 14)
+
+                        LineDivider()
+
+                        LineRowLabel(title: "操作按钮", value: actionButtonSummary)
+                            .accessibilityIdentifier("actionButtonFollowsSummary")
+                    }
+                    LineSectionFooter(text: "翻译页记住上次选的模块，“读屏弹窗”和旧版“读屏”都跟随本次选择。")
+                }
+
+                // 操作按钮选项
+                VStack(alignment: .leading, spacing: 8) {
+                    LineSectionHeader(title: "操作按钮")
+                    LineCard {
+                        LineToggleRow(title: "AI 每次运行时选择排版", isOn: setting(\.askModeInShortcuts), identifier: "askModeInShortcutsToggle")
+                        LineDivider()
+                        LineToggleRow(title: "全文窗口附带原图直译", isOn: setting(\.imageOverlay), identifier: "imageOverlayToggle")
+                    }
+                }
+
+                // 快速
+                VStack(alignment: .leading, spacing: 8) {
+                    LineSectionHeader(title: "快速")
+                    LineCard {
+                        NavigationLink {
+                            LanguagePacksView(source: store.settings.source, target: store.settings.target, languages: enabled)
+                        } label: {
+                            LineRowLabel(title: "本机语言包", systemImage: "arrow.down.circle", showChevron: true)
+                        }
+                        .buttonStyle(LineListRowButtonStyle())
+                        .accessibilityIdentifier("languagePacksLink")
+                    }
+                    LineSectionFooter(text: "快速用苹果的系统翻译，在本机翻译、不联网，边输边出。")
+                }
+
+                // AI
+                VStack(alignment: .leading, spacing: 8) {
+                    LineSectionHeader(title: "AI")
+                    LineCard {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("排版精细度")
+                                .scaledFont(size: 18, relativeTo: .body, maxSize: 23)
+                                .foregroundStyle(theme.lowerText)
+                            LineSegmentedControl(
+                                options: AILayoutPreference.allCases,
+                                selection: setting(\.aiLayout),
+                                title: { $0.title },
+                                accessibilityID: "aiLayoutPicker"
+                            )
+                        }
+                        .padding(.horizontal, 18)
+                        .padding(.vertical, 14)
+
+                        LineDivider()
+
+                        Menu {
+                            ForEach(TranslationTone.allCases) { tone in
+                                Button {
+                                    setting(\.tone).wrappedValue = tone
+                                } label: {
+                                    if store.settings.tone == tone { Label(tone.title, systemImage: "checkmark") }
+                                    else { Text(tone.title) }
+                                }
+                            }
+                        } label: {
+                            LineRowLabel(title: "表达风格", value: store.settings.tone.title, showDropdownArrow: true)
+                        }
+                        .buttonStyle(LineListRowButtonStyle())
+                        .accessibilityIdentifier("tonePicker")
+
+                        LineDivider()
+
+                        LineToggleRow(title: "识字不清时看图校对", isOn: setting(\.visualProofread), identifier: "visualProofreadToggle")
+                        LineDivider()
+                        LineToggleRow(title: "过滤屏幕控件", isOn: setting(\.cleanScreenText), identifier: "cleanScreenTextToggle")
+                    }
+                    LineSectionFooter(text: "自动：有表格、价格或多段正文时用精细排版，聊天和短句用简洁排版。")
+                }
+
+                // 识图
+                VStack(alignment: .leading, spacing: 8) {
+                    LineSectionHeader(title: "识图")
+                    LineCard {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("翻译引擎")
+                                .scaledFont(size: 18, relativeTo: .body, maxSize: 23)
+                                .foregroundStyle(theme.lowerText)
+                            LineSegmentedControl(
+                                options: ImageEngine.allCases,
+                                selection: setting(\.imageEngine),
+                                title: { $0.title },
+                                accessibilityID: "imageEnginePicker"
+                            )
+                        }
+                        .padding(.horizontal, 18)
+                        .padding(.vertical, 14)
+                    }
+                }
+
+                // 术语表
+                VStack(alignment: .leading, spacing: 8) {
+                    LineSectionHeader(title: "术语表")
+                    VStack(alignment: .leading, spacing: 8) {
+                        TextField("例如：checkout → payment", text: $glossary, axis: .vertical)
+                            .scaledFont(size: 18, relativeTo: .body, maxSize: 24)
+                            .foregroundStyle(theme.lowerText)
+                            .lineLimit(3...7)
+                            .focused($editing)
+                            .padding(.vertical, 12)
+                            .accessibilityIdentifier("glossaryField")
+                    }
+                    .lineInputField(isFocused: editing, onDarkSurface: false, height: 96, cornerRadius: 18, multiline: true)
+
+                    HStack {
+                        Text("\(glossary.count) / 4000 字符")
+                            .scaledFont(size: 14, relativeTo: .caption, maxSize: 18)
+                            .monospacedDigit()
+                            .foregroundStyle(glossary.count > 4_000 ? Color.red : theme.lowerSecondary)
+                        Spacer()
+                        if editing {
+                            Button("完成") { editing = false }
+                                .scaledFont(size: 15, weight: .semibold, relativeTo: .footnote, maxSize: 19)
+                                .foregroundStyle(theme.lowerAccent)
+                        }
+                    }
+                    .padding(.horizontal, 4)
+
+                    LineSectionFooter(text: "AI 和识图使用。收起键盘或离开本页时自动保存。")
+                }
             }
-            Section {
-                Picker("当前模块", selection: currentModule) {
-                    ForEach(AppModule.allCases) { Text($0.title).tag($0) }
-                }.accessibilityIdentifier("defaultModulePicker")
-                LabeledContent("操作按钮", value: actionButtonSummary)
-                    .accessibilityIdentifier("actionButtonFollowsSummary")
-            } header: { Text("模块").sectionTitle() } footer: {
-                Text("翻译页记住上次选的模块，下次打开还是它。“读屏弹窗”和旧版“读屏”都跟随本次选择。具体绑定以系统设置为准。")
-            }
-            Section {
-                Toggle("AI 每次运行时选择排版", isOn: setting(\.askModeInShortcuts))
-                    .accessibilityIdentifier("askModeInShortcutsToggle")
-                Toggle("全文窗口附带原图直译", isOn: setting(\.imageOverlay))
-                    .accessibilityIdentifier("imageOverlayToggle")
-            } header: { Text("操作按钮").sectionTitle() } footer: {
-                Text("旧版“读屏”可在“操作按钮”里改成通知显示。“读屏弹窗”始终在当前应用上方显示 AI 结果。开启附带原图直译后，窗口里也能看译文盖在截图上的样子，打开会慢一点。")
-            }
-            Section {
-                NavigationLink { LanguagePacksView(source: store.settings.source, target: store.settings.target, languages: store.settings.enabledLanguages) } label: {
-                    Label("本机语言包", systemImage: "arrow.down.circle")
-                }.accessibilityIdentifier("languagePacksLink")
-            } header: { Text("快速").sectionTitle() } footer: {
-                Text("快速用苹果的系统翻译，在本机翻译、不联网，边输边出。语言包第一次使用时按系统提示下载。")
-            }
-            Section {
-                Picker("排版精细度", selection: setting(\.aiLayout)) {
-                    ForEach(AILayoutPreference.allCases) { Text($0.title).tag($0) }
-                }.accessibilityIdentifier("aiLayoutPicker")
-                Picker("表达风格", selection: setting(\.tone)) {
-                    ForEach(TranslationTone.allCases) { Text($0.title).tag($0) }
-                }.accessibilityIdentifier("tonePicker")
-                Toggle("识字不清时看图校对", isOn: setting(\.visualProofread))
-                    .accessibilityIdentifier("visualProofreadToggle")
-                Toggle("过滤屏幕控件", isOn: setting(\.cleanScreenText))
-                    .accessibilityIdentifier("cleanScreenTextToggle")
-            } header: { Text("AI").sectionTitle() } footer: {
-                Text("自动：有表格、价格或多段正文时用精细排版，聊天和短句用简洁排版。看图校对只在本机识字没把握时，把截图和识字结果交给能看图的模型核对，会多用一次额度。")
-            }
-            Section {
-                Picker("翻译引擎", selection: setting(\.imageEngine)) {
-                    ForEach(ImageEngine.allCases) { Text($0.title).tag($0) }
-                }.accessibilityIdentifier("imageEnginePicker")
-            } header: { Text("识图").sectionTitle() } footer: {
-                Text("识图把译文盖在原图上。选 AI 大模型时，没填模型或请求失败会改用系统翻译，并在页面上注明。")
-            }
-            Section {
-                TextField("例如：checkout → payment", text: $glossary, axis: .vertical)
-                    .lineLimit(3...7).focused($editing).accessibilityIdentifier("glossaryField")
-                Text("\(glossary.count) / 4000 字符").font(.caption.monospacedDigit())
-                    .foregroundStyle(glossary.count > 4_000 ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
-            } header: { Text("术语表").sectionTitle() } footer: {
-                Text("AI 和识图使用。收起键盘或离开本页时自动保存。")
-            }
-        }
-        .settingsList()
-        .navigationTitle("翻译偏好").navigationBarTitleDisplayMode(.inline)
-        .safeAreaInset(edge: .top, spacing: 0) { feedback }
-        .toolbar {
-            ToolbarItemGroup(placement: .keyboard) { Spacer(); Button("完成") { editing = false } }
+            .padding(.horizontal, 16)
+            .padding(.top, 16)
+            .padding(.bottom, max(bottomInset, 24) + 24)
         }
         .onChange(of: editing) { _, focused in if !focused { commitGlossary() } }
         .onAppear { glossary = store.settings.glossary; notice = nil; error = nil }
-        .modifier(UnsavedChangesGuard(hasChanges: glossary.count > 4_000, save: { apply { $0.glossary = glossary } }))
         .onDisappear { if glossary.count <= 4_000 { commitGlossary() } }
     }
-
-    private var feedback: some View { SettingsFeedback(error: error, notice: notice) }
 
     private var speedLogSummary: String {
         guard let latest = latestSpeed else { return "暂无" }
@@ -345,7 +965,6 @@ struct SettingsView: View {
 
     private var hasAIKey: Bool { !store.apiKey(for: store.settings.activeID).isEmpty }
 
-    /// 2.2: the module the translation page and the 读屏 shortcut use.
     private var currentModule: Binding<AppModule> {
         Binding(get: { store.settings.openingModule(hasAIKey: hasAIKey) },
                 set: { value in apply { $0.lastModule = value } })
@@ -356,7 +975,6 @@ struct SettingsView: View {
         return action.note == nil ? action.module.title : "快速（AI 还没设置）"
     }
 
-    /// Binding that saves the setting as soon as it changes.
     private func setting<Value>(_ keyPath: WritableKeyPath<AppSettings, Value>) -> Binding<Value> {
         Binding(get: { store.settings[keyPath: keyPath] }, set: { value in apply { $0[keyPath: keyPath] = value } })
     }
@@ -378,5 +996,196 @@ struct SettingsView: View {
     private func refreshCacheStats() async {
         cacheStats = await TranslationCache.shared.statistics()
         ocrCacheStats = await OCRCache.shared.statistics()
+    }
+}
+
+// MARK: - Settings Coordinate & Drop-Dot Animation Helpers (2.3 #1)
+
+private struct SettingsAnchorPreferenceKey: PreferenceKey {
+    static var defaultValue: [String: CGPoint] = [:]
+    static func reduce(value: inout [String: CGPoint], nextValue: () -> [String: CGPoint]) {
+        value.merge(nextValue(), uniquingKeysWith: { _, rhs in rhs })
+    }
+}
+
+private struct SettingsCompactRowPressStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        BodyView(configuration: configuration)
+    }
+
+    private struct BodyView: View {
+        @Environment(\.appTheme) private var theme
+        @Environment(\.readerReduceMotion) private var reduceMotion
+        let configuration: Configuration
+
+        var body: some View {
+            configuration.label
+                .background(configuration.isPressed ? theme.lowerSeparator.opacity(0.45) : Color.clear)
+                .overlay(alignment: .leading) {
+                    RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                        .fill(theme.scanLine)
+                        .frame(width: 3)
+                        .padding(.vertical, 6)
+                        .scaleEffect(x: 1, y: configuration.isPressed ? 1 : 0.15, anchor: .center)
+                        .opacity(configuration.isPressed ? 1 : 0)
+                        .allowsHitTesting(false)
+                }
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: configuration.isPressed)
+        }
+    }
+}
+
+/// Drops a glowing orange/cream point along the path from the tapped top icon
+/// down to its target settings row in 0.45 seconds.
+private struct SettingsDropDotView: View {
+    @Environment(\.appTheme) private var theme
+    let start: CGPoint
+    let end: CGPoint
+    @State private var t: CGFloat = 0
+
+    var body: some View {
+        let midY = start.y + (end.y - start.y) * 0.45
+        let currentX = start.x + (end.x - start.x) * t * t
+        let currentY = start.y + (end.y - start.y) * t
+        let trailTop = max(start.y, currentY - 34)
+
+        ZStack {
+            // Subtle guide trace behind the falling dot
+            Path { path in
+                path.move(to: CGPoint(x: start.x, y: trailTop))
+                path.addQuadCurve(
+                    to: CGPoint(x: currentX, y: currentY),
+                    control: CGPoint(x: start.x, y: min(midY, currentY))
+                )
+            }
+            .stroke(
+                LinearGradient(
+                    colors: [theme.scanLine.opacity(0), theme.scanLine.opacity(0.85)],
+                    startPoint: .top,
+                    endPoint: .bottom
+                ),
+                style: StrokeStyle(lineWidth: 2.5, lineCap: .round)
+            )
+            .opacity(Double(1 - max(0, (t - 0.85) / 0.15)))
+
+            Circle()
+                .fill(theme.upperText)
+                .frame(width: 10, height: 10)
+                .overlay(Circle().stroke(theme.scanLine, lineWidth: 2.5))
+                .shadow(color: theme.scanLine.opacity(0.85), radius: 8)
+                .position(x: currentX, y: currentY)
+                .opacity(Double(t > 0.92 ? (1 - t) / 0.08 : 1))
+        }
+        .onAppear {
+            t = 0
+            withAnimation(.timingCurve(0.28, 0.0, 0.25, 1.0, duration: 0.45)) {
+                t = 1
+            }
+        }
+    }
+}
+
+/// Three connected action-button flow nodes (62pt icons, 2.5pt connecting orange line).
+private struct SettingsFlowNodesView: View {
+    struct Node: Identifiable {
+        let id: String
+        let icon: String
+        let title: String
+        let subtitle: String
+        let targetRowID: String
+    }
+
+    @Environment(\.appTheme) private var theme
+    @Environment(\.readerReduceMotion) private var reduceMotion
+    let iconSize: CGFloat
+    let nodes: [Node]
+    let onTapNode: (String, String) -> Void
+
+    var body: some View {
+        ZStack(alignment: .top) {
+            GeometryReader { geo in
+                let startX = geo.size.width * 0.17
+                let endX = geo.size.width * 0.83
+                let lineY = iconSize / 2
+
+                Path { path in
+                    path.move(to: CGPoint(x: startX, y: lineY))
+                    path.addLine(to: CGPoint(x: endX, y: lineY))
+                }
+                .stroke(theme.scanLine, lineWidth: 2.5)
+
+                if !reduceMotion {
+                    TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { context in
+                        let period: Double = 2.6
+                        let t = context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: period) / period
+                        let progress = smoothstep(from: 0.12, to: 0.94, value: t)
+                        let dotX = geo.size.width * (0.22 + (0.78 - 0.22) * progress)
+                        let dotOpacity: Double = {
+                            if t < 0.12 || t > 0.94 { return 0 }
+                            if t < 0.24 { return (t - 0.12) / 0.12 }
+                            if t > 0.80 { return (0.94 - t) / 0.14 }
+                            return 1
+                        }()
+
+                        Circle()
+                            .fill(theme.upperText)
+                            .frame(width: 8, height: 8)
+                            .position(x: dotX, y: lineY)
+                            .opacity(dotOpacity)
+                    }
+                }
+            }
+            .frame(height: iconSize)
+            .allowsHitTesting(false)
+
+            HStack(alignment: .top, spacing: 0) {
+                ForEach(nodes) { node in
+                    Button {
+                        onTapNode(node.id, node.targetRowID)
+                    } label: {
+                        VStack(spacing: 3) {
+                            Image(systemName: node.icon)
+                                .font(.system(size: iconSize * 0.44, weight: .medium))
+                                .foregroundStyle(theme.upperBackground)
+                                .frame(width: iconSize, height: iconSize)
+                                .background(theme.upperText, in: RoundedRectangle(cornerRadius: 19, style: .continuous))
+                                .background(
+                                    GeometryReader { geo in
+                                        Color.clear.preference(
+                                            key: SettingsAnchorPreferenceKey.self,
+                                            value: ["node:\(node.id)": CGPoint(x: geo.frame(in: .named("settingsStage")).midX, y: geo.frame(in: .named("settingsStage")).maxY)]
+                                        )
+                                    }
+                                )
+                                .padding(.bottom, 5)
+
+                            Text(node.title)
+                                .scaledFont(size: 16, weight: .semibold, relativeTo: .body, maxSize: 22)
+                                .foregroundStyle(theme.upperText)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.75)
+
+                            Text(node.subtitle)
+                                .scaledFont(size: 13, relativeTo: .caption, maxSize: 18)
+                                .foregroundStyle(theme.upperSecondary)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.75)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(PressableStyle(scale: 0.95))
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel("\(node.title)，\(node.subtitle)")
+                    .accessibilityHint("轻点在下方标出对应的设置项")
+                    .accessibilityIdentifier("settingsFlowNode-\(node.id)")
+                }
+            }
+        }
+    }
+
+    private func smoothstep(from a: Double, to b: Double, value: Double) -> Double {
+        let clamped = min(1, max(0, (value - a) / max(0.001, b - a)))
+        return clamped * clamped * (3 - 2 * clamped)
     }
 }

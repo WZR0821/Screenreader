@@ -2,6 +2,7 @@ import SwiftUI
 @preconcurrency import Translation
 
 struct LanguagePacksView: View {
+    @Environment(\.appTheme) private var theme
     @Environment(\.scenePhase) private var scenePhase
     @State private var source: TargetLanguage = .japanese
     @State private var target: TargetLanguage = .simplifiedChinese
@@ -24,43 +25,95 @@ struct LanguagePacksView: View {
     }
 
     var body: some View {
-        Form {
-            Section {
-                Picker("原文语言", selection: $source) {
-                    ForEach(TargetLanguage.allCases.filter { languages.contains($0) || $0 == source }) { Text($0.title).tag($0) }
-                }.accessibilityIdentifier("languagePackSourcePicker")
-                Picker("目标语言", selection: $target) {
-                    ForEach(TargetLanguage.allCases.filter { languages.contains($0) || $0 == target }) { Text($0.title).tag($0) }
-                }.accessibilityIdentifier("languagePackTargetPicker")
-                LabeledContent("状态", value: statusText).accessibilityIdentifier("languagePackStatus")
-                if checking || preparing { ReaderLoading(title: preparing ? "正在准备语言包…" : "正在检查…") }
+        SplitCollapsiblePage(
+            title: "本机语言包",
+            subtitle: "\(source.title) → \(target.title) · \(statusText)",
+            preset: .standard,
+            backIdentifier: "languagePacksBack"
+        ) { bottomInset, _ in
+            VStack(alignment: .leading, spacing: 18) {
+                if let failure { ErrorBanner(message: failure) }
+
+                LineCard {
+                    Menu {
+                        ForEach(TargetLanguage.allCases.filter { languages.contains($0) || $0 == source }) { lang in
+                            Button { source = lang } label: {
+                                if source == lang { Label(lang.title, systemImage: "checkmark") } else { Text(lang.title) }
+                            }
+                        }
+                    } label: {
+                        LineRowLabel(title: "原文语言", value: source.title, showDropdownArrow: true)
+                    }
+                    .buttonStyle(LineListRowButtonStyle())
+                    .accessibilityIdentifier("languagePackSourcePicker")
+
+                    LineDivider()
+
+                    Menu {
+                        ForEach(TargetLanguage.allCases.filter { languages.contains($0) || $0 == target }) { lang in
+                            Button { target = lang } label: {
+                                if target == lang { Label(lang.title, systemImage: "checkmark") } else { Text(lang.title) }
+                            }
+                        }
+                    } label: {
+                        LineRowLabel(title: "目标语言", value: target.title, showDropdownArrow: true)
+                    }
+                    .buttonStyle(LineListRowButtonStyle())
+                    .accessibilityIdentifier("languagePackTargetPicker")
+
+                    LineDivider()
+
+                    LineRowLabel(title: "状态", value: statusText)
+                        .accessibilityIdentifier("languagePackStatus")
+                }
+                .disabled(preparing)
+
+                if checking || preparing {
+                    ReaderLoading(title: preparing ? "正在准备语言包…" : "正在检查…")
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 8)
+                }
+
                 if status == .supported && source != target {
                     Button("下载语言包") {
                         failure = nil; notice = nil; preparing = true
                         configuration = .init(source: .init(identifier: source.languageCode), target: .init(identifier: target.languageCode))
-                    }.accessibilityIdentifier("downloadLanguagePacks")
+                    }
+                    .buttonStyle(LinePrimaryButtonStyle(height: 58, cornerRadius: 20, fontSize: 19, variant: .primary))
+                    .disabled(preparing)
+                    .accessibilityIdentifier("downloadLanguagePacks")
                 }
-                Button("刷新状态") { Task { await refresh() } }.disabled(checking)
-            }.disabled(preparing)
-            Section {
-                Text("语言包安装后可在本机离线快速翻译。下载由 iOS 提供，需要按系统提示确认。此页面不会发送文字或图片到 AI 服务。")
-                Text("语言包按所选方向检查。可为快速模块和快捷指令提前下载，切换原文与目标语言后请重新确认状态。")
-                if let notice { Label(notice, systemImage: "checkmark.circle").foregroundStyle(.green) }
-                if let failure { ErrorBanner(message: failure) }
-            }.font(.footnote)
-        }.settingsList().navigationTitle("本机语言包").navigationBarTitleDisplayMode(.inline)
-            .task(id: pair) { notice = nil; failure = nil; await refresh() }
-            .onChange(of: scenePhase) { _, value in if value == .active && !checking && !preparing { Task { await refresh() } } }
-            .translationTask(configuration) { session in
-                do {
-                    try await session.prepareTranslation()
-                    try Task.checkCancellation()
-                    notice = "语言包已准备好。"
-                } catch is CancellationError {
-                } catch { failure = "语言包未准备完成：\(error.localizedDescription)。可稍后重试。" }
-                preparing = false; configuration = nil
-                await refresh()
+
+                Button("刷新状态") { Task { await refresh() } }
+                    .buttonStyle(LinePrimaryButtonStyle(height: 54, cornerRadius: 18, fontSize: 18, variant: .secondary))
+                    .disabled(checking || preparing)
+
+                if let notice {
+                    Label(notice, systemImage: "checkmark.circle.fill")
+                        .scaledFont(size: 15, weight: .medium, relativeTo: .footnote, maxSize: 19)
+                        .foregroundStyle(theme.lowerAccent)
+                        .padding(.horizontal, 4)
+                }
+
+                LineSectionFooter(text: "语言包安装后可在本机离线快速翻译。下载由 iOS 提供，需要按系统提示确认，不会发送文字或图片到 AI 服务。")
             }
+            .padding(.horizontal, 16)
+            .padding(.top, 16)
+            .padding(.bottom, max(bottomInset, 24) + 24)
+        }
+        .task(id: pair) { notice = nil; failure = nil; await refresh() }
+        .onChange(of: scenePhase) { _, value in if value == .active && !checking && !preparing { Task { await refresh() } } }
+        .translationTask(configuration) { session in
+            do {
+                try await session.prepareTranslation()
+                try Task.checkCancellation()
+                notice = "语言包已准备好。"
+                LineToastCenter.shared.show("语言包已准备好", systemImage: "checkmark")
+            } catch is CancellationError {
+            } catch { failure = "语言包未准备完成：\(error.localizedDescription)。可稍后重试。" }
+            preparing = false; configuration = nil
+            await refresh()
+        }
     }
 
     private var statusText: String {

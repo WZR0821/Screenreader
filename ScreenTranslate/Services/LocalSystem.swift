@@ -79,15 +79,9 @@ enum LocalSystem {
             trace.failedCount = result.failures
             if let error = result.error { trace.failed(error) }
             if result.failures > 0 && trace.category == nil { trace.category = .incomplete }
-            var recovery: LocalRecovery?
-            var warning = result.output.warning
-            if result.failures > 0, let error = result.error {
-                if case TranslationError.systemLanguageUnsupported = error { recovery = .changeLanguage }
-                if case LocalIssue.pack = error { recovery = .pack }
-                if recovery != nil { warning = "〔未译〕保留了原文。" + error.localizedDescription }
-            }
             return .init(text: result.output.text, preparationSeconds: ready.timeIntervalSince(began),
-                         translationSeconds: trace.translation ?? 0, blocks: result.output.blocks, warning: warning, recovery: recovery)
+                         translationSeconds: trace.translation ?? 0, blocks: result.output.blocks,
+                         warning: result.warning, recovery: result.recovery)
         } catch {
             let issue = normalized(error, from: from, to: to)
             trace.failed(issue)

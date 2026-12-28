@@ -112,7 +112,7 @@ struct ReaderSnippet: View {
             reader = session.reader
             reading = CardReadingLayout(result)
             original = reading?.canCompare == true ? session.originalVisible : nil
-            note = result.targetNote
+            note = result.cardNotices.note
             page = session.page
             let current = [manual, session.pair.target].compactMap { $0 }
             enabled = TargetLanguage.allCases.filter { session.enabled.contains($0) || current.contains($0) }
@@ -129,8 +129,13 @@ struct ReaderSnippet: View {
     private var scheme: ColorScheme {
         switch appearance { case .light: return .light; case .dark: return .dark; case .system: return systemScheme }
     }
-    private var paper: ThemeRGB { .hex(scheme == .dark ? 0x1C1C1E : 0xFFFFFF) }
+    private static func paper(_ scheme: ColorScheme) -> ThemeRGB { .hex(scheme == .dark ? 0x1C1C1E : 0xFFFFFF) }
+    private var paper: ThemeRGB { Self.paper(scheme) }
     private var ink: Color { Color(uiColor: UIColor(rgb: accent.accessible(on: paper))) }
+    /// The four buttons lie on the system's popup, light or dark as the
+    /// system is, whatever this app is set to.
+    private var toolPaper: Color { Color(uiColor: UIColor(rgb: Self.paper(systemScheme))) }
+    private var toolInk: Color { Color(uiColor: UIColor(rgb: accent.accessible(on: Self.paper(systemScheme)))) }
 
     @Environment(\.dynamicTypeSize) private var typeSize
     let sourceLabel: String
@@ -143,13 +148,55 @@ struct ReaderSnippet: View {
     let canCopySource: Bool
     let canCopyTranslation: Bool
 
+    /// C4 / #4: Hard upper width cap derived from the device's portrait width (`nativeBounds / nativeScale - 32`)
+    /// so cold-boot system snippet layouts that momentarily propose 2x screen width never blow up and clip the card.
+    static var maxSnippetWidth: CGFloat {
+        let native = UIScreen.main.nativeBounds
+        let scale = max(1, UIScreen.main.nativeScale)
+        let portraitPoints = min(native.width, native.height) / scale
+        return max(280, floor(portraitPoints - 32))
+    }
+
+    var maxWidthOverride: CGFloat? = nil
+
+    private var resolvedMaxWidth: CGFloat {
+        maxWidthOverride ?? Self.maxSnippetWidth
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            if let reading {
-                toolbar
-                Divider()
+        // The buttons lie on the system's own glass, what is read on an opaque card.
+        let cap = resolvedMaxWidth
+        SnippetWidthCapLayout(maxWidth: cap) {
+            VStack(alignment: .leading, spacing: 8) {
+                if let reading {
+                    toolbar.environment(\.colorScheme, systemScheme)
+                    card(reading, maxWidth: cap)
+                } else { Text("本次结果已过期，请重新翻译。").padding(8) }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .foregroundStyle(Color(uiColor: UIColor(rgb: .hex(scheme == .dark ? 0xF2F2F7 : 0x1C1C1E))))
+        .tint(ink).buttonStyle(.plain).environment(\.colorScheme, scheme)
+    }
+
+    private func card(_ reading: CardReadingLayout, maxWidth: CGFloat) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
                 if busy {
-                    HStack { Text("正在重译…"); choice("停止重译", "stop") }
+                    let theme = AppTheme()
+                    let srcLang = TargetLanguage.allCases.first { $0.title == source }
+                    let words = StageWordsCatalog.pair(for: .translating, sourceLanguage: srcLang)
+                    VStack(alignment: .leading, spacing: 10) {
+                        StaticPopupStageWords(
+                            upperText: words.upper,
+                            lowerText: words.lower,
+                            activeStageIndex: 1,
+                            lineColor: theme.scanLine,
+                            textColor: Color(uiColor: UIColor(rgb: .hex(scheme == .dark ? 0xF2F2F7 : 0x1C1C1E))),
+                            secondaryColor: .secondary
+                        )
+                        choice("停止重译", "stop")
+                    }
+                    .padding(.vertical, 4)
                 } else {
                     if page == .source || page == .target { languages }
                     if page == .more { more }
@@ -178,22 +225,21 @@ struct ReaderSnippet: View {
                     Text("点「查看详情」可缩放、核对译文。").font(.caption).foregroundStyle(.secondary)
                 } else {
                     ReaderCardBody(layout: reading, reader: reader, paired: original == true, japanese: japanese,
-                                   expanded: page != .result, hasNotices: warning != nil || message != nil || note != nil)
+                                   expanded: page != .result, hasNotices: warning != nil || message != nil || note != nil,
+                                   accent: ink, maxCardWidth: max(240, maxWidth - 24))
                 }
-            } else { Text("本次结果已过期，请重新翻译。") }
         }
-        .padding(.horizontal, 8).padding(.vertical, 4)
+        .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(uiColor: UIColor(rgb: paper)), in: RoundedRectangle(cornerRadius: 16))
-        .foregroundStyle(Color(uiColor: UIColor(rgb: .hex(scheme == .dark ? 0xF2F2F7 : 0x1C1C1E))))
-        .tint(ink).buttonStyle(.plain).environment(\.colorScheme, scheme)
+        .background(Color(uiColor: UIColor(rgb: paper)), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
 
     @ViewBuilder private var toolbar: some View {
         if typeSize.isAccessibilitySize {
             VStack(spacing: 2) { languageButtons; displayButtons }
         } else {
-            HStack(spacing: 4) { languageButtons; displayButtons }.frame(maxWidth: .infinity)
+            // 3.0.0 (52): four equal buttons from edge to edge.
+            HStack(spacing: 6) { languageButtons; displayButtons }
         }
     }
 
@@ -207,15 +253,15 @@ struct ReaderSnippet: View {
             .disabled(original == nil || changed || page == .source || page == .target)
         tool("更多", "more", label: "更多", expanded: page == .more)
             .disabled(changed)
-            .accessibilityHint(lowConfidence == nil ? "" : "含识字提示")
     }
 
     private func tool(_ title: String, _ command: String, label: String, expanded: Bool? = nil, active: Bool = false) -> some View {
         let accessible = typeSize.isAccessibilitySize
+        let highlighted = active || expanded == true
         return Button(intent: ReaderChoiceIntent(token, command)) {
-            HStack(spacing: 3) {
-                Text(verbatim: title).font(accessible ? .body.weight(.medium) : .system(size: 13, weight: .medium))
-                    .lineLimit(accessible ? nil : 1).minimumScaleFactor(accessible ? 1 : 0.8)
+            HStack(spacing: 2) {
+                Text(verbatim: title).font(accessible ? .body.weight(.medium) : .system(size: 16, weight: .medium))
+                    .lineLimit(accessible ? nil : 1).minimumScaleFactor(accessible ? 1 : 0.72)
                     .fixedSize(horizontal: false, vertical: true)
                 if let expanded {
                     Path { path in
@@ -226,15 +272,10 @@ struct ReaderSnippet: View {
                         .frame(width: 9, height: 5).rotationEffect(.degrees(expanded ? 180 : 0))
                 }
             }
-            .padding(.horizontal, 6).frame(minWidth: 44, minHeight: 29)
-            .foregroundStyle(active ? Color(uiColor: UIColor(rgb: paper)) : ink)
-            .background(active ? ink : ink.opacity(0.09), in: Capsule())
-            .overlay(alignment: .topTrailing) {
-                if command == "more" && lowConfidence != nil {
-                    Circle().fill(.orange).frame(width: 6, height: 6)
-                }
-            }
-            .frame(minHeight: 44).contentShape(Rectangle())
+            .padding(.horizontal, 4).frame(maxWidth: .infinity, minHeight: 44)
+            .foregroundStyle(active ? toolPaper : toolInk)
+            .modifier(ToolSurface(ink: toolInk, paper: toolPaper, active: active, highlighted: highlighted))
+            .contentShape(Rectangle())
         }
         .accessibilityLabel(Text(verbatim: label))
         .accessibilityValue(expanded.map { $0 ? "已展开" : "已收起" } ?? (active ? "已开启" : "已关闭"))
@@ -259,28 +300,57 @@ struct ReaderSnippet: View {
                 Spacer(minLength: 6)
                 Text(verbatim: engine).fontWeight(.medium).multilineTextAlignment(.trailing)
             }.font(.footnote).fixedSize(horizontal: false, vertical: true)
-            HStack(spacing: 6) {
-                copyButton("复制原文", "copy-original").disabled(!canCopySource)
-                copyButton("复制译文", "copy-translated").disabled(!canCopyTranslation)
+            // 3.0.0 (52): at most five actions in one row, so the translation
+            // below stays in view while the panel is open.
+            if typeSize.isAccessibilitySize {
+                VStack(spacing: 6) { actions }
+            } else {
+                HStack(alignment: .top, spacing: 6) { actions }
             }
             if let notice = feedback?.notice { Text(notice).font(.caption) }
-            if japanese { choice(reader.showJapaneseFurigana ? "收起注音" : "日语注音", "ruby") }
-            if supportsImage {
-                HStack {
-                    if picture == nil || comparingPicture { choice("原图直译", "picture") }
-                    if !comparingPicture { choice("原图对照", "compare-picture") }
-                    if picture != nil { choice("返回阅读", "read") }
-                }
-            }
-            if let lowConfidence { Text(lowConfidence).font(.caption) }
             if let timing { Text(verbatim: timing).font(.caption).monospacedDigit().foregroundStyle(.secondary) }
+            if let lowConfidence {
+                Text(verbatim: lowConfidence).font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
         .padding(8).background(ink.opacity(0.05), in: RoundedRectangle(cornerRadius: 12))
     }
 
-    private func copyButton(_ title: String, _ command: String) -> some View {
-        let status = feedback?.succeeded == true ? "已复制" : "复制失败"
-        return choice(feedback?.command == command ? status : title, command)
+    @ViewBuilder private var actions: some View {
+        copyButton("复制原文", "copy-original", image: "doc.on.doc").disabled(!canCopySource)
+        copyButton("复制译文", "copy-translated", image: "doc.on.doc.fill").disabled(!canCopyTranslation)
+        if japanese {
+            action(reader.showJapaneseFurigana ? "收起注音" : "日语注音", "ruby", image: "textformat.superscript")
+        }
+        if supportsImage {
+            if picture == nil || comparingPicture { action("原图直译", "picture", image: "text.below.photo") }
+            if !comparingPicture { action("原图对照", "compare-picture", image: "photo") }
+            if picture != nil { action("返回阅读", "read", image: "text.alignleft") }
+        }
+    }
+
+    private func copyButton(_ title: String, _ command: String, image: String) -> some View {
+        guard feedback?.command == command else { return action(title, command, image: image) }
+        let copied = feedback?.succeeded == true
+        return action(copied ? "已复制" : "复制失败", command, image: copied ? "checkmark" : "exclamationmark.triangle")
+    }
+
+    private func action(_ title: String, _ command: String, image: String) -> some View {
+        let accessible = typeSize.isAccessibilitySize
+        let layout = accessible ? AnyLayout(HStackLayout(spacing: 8)) : AnyLayout(VStackLayout(spacing: 3))
+        return Button(intent: ReaderChoiceIntent(token, command)) {
+            layout {
+                Image(systemName: image).font(accessible ? .body : .system(size: 15)).frame(height: accessible ? nil : 18)
+                    .accessibilityHidden(true)
+                Text(verbatim: title).font(accessible ? .footnote : .system(size: 11, weight: .medium))
+                    .lineLimit(accessible ? nil : 1).minimumScaleFactor(accessible ? 1 : 0.75)
+            }
+            .foregroundStyle(ink).padding(.horizontal, 2)
+            .frame(maxWidth: .infinity, minHeight: 46)
+            .background(ink.opacity(0.07), in: RoundedRectangle(cornerRadius: 10))
+            .contentShape(Rectangle())
+        }.accessibilityLabel(Text(verbatim: title))
     }
 
     private func choice(_ title: String, _ command: String, selected: Bool = false) -> some View {
@@ -298,9 +368,57 @@ struct ReaderSnippet: View {
     }
 }
 
-/// Shortcuts scrolls a single rendered layer. On some devices even the buttons
-/// disappear if the layer exceeds 8192 pixels. Reserve space for the controls,
-/// and measure at the actual card width before tightening any typography.
+/// The popup's four buttons, clear on the popup's own Liquid Glass and lit
+/// along the edge as glass is. They cannot be glass themselves: with
+/// `glassEffect` anywhere in it the system fails to encode the whole card
+/// (“Failed to encode Snippet View archive”) and shows none of it, and a
+/// material turns black. Solid with 降低透明度 or 增强对比度.
+@available(iOS 26, *)
+private struct ToolSurface: ViewModifier {
+    @Environment(\.readerReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.colorScheme) private var scheme
+    let ink: Color, paper: Color
+    let active: Bool
+    var highlighted: Bool = false
+
+    private static var scanLine: Color { AppTheme().scanLine }
+
+    /// Light caught at the upper left and the lower right.
+    private var rim: LinearGradient {
+        let light = scheme == .dark ? 0.45 : 0.95
+        return LinearGradient(colors: [.white.opacity(light), .white.opacity(light * 0.15), .white.opacity(light * 0.12), .white.opacity(light * 0.65)],
+                              startPoint: .topLeading, endPoint: .bottomTrailing)
+    }
+
+    func body(content: Content) -> some View {
+        let base: AnyView = if reduceTransparency || contrast == .increased || !LiquidGlass.isActive {
+            AnyView(
+                content.background(active ? ink : ink.opacity(0.09), in: Capsule()).background(paper, in: Capsule())
+                    .overlay { if contrast == .increased { Capsule().strokeBorder(ink, lineWidth: 1) } }
+            )
+        } else {
+            AnyView(
+                content.background { Capsule().fill(active ? ink : paper.opacity(scheme == .dark ? 0.35 : 0.45)).shadow(color: .black.opacity(0.12), radius: 3, y: 1) }
+                    .overlay { Capsule().strokeBorder(rim, lineWidth: 1) }
+            )
+        }
+        return base.overlay(alignment: .bottom) {
+            if highlighted {
+                Capsule()
+                    .fill(Self.scanLine)
+                    .frame(height: 2)
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 4)
+            }
+        }
+    }
+}
+
+/// Shortcuts scrolls a single rendered layer, and on some devices even the
+/// buttons disappear if the layer exceeds 8192 pixels. The text keeps the
+/// reader's size (3.0.0 (54)): what does not fit under that height is left
+/// for 「查看详情」, never set smaller.
 @available(iOS 26, *)
 struct ReaderCardBody: View {
     let layout: CardReadingLayout
@@ -309,75 +427,77 @@ struct ReaderCardBody: View {
     var japanese = false
     var expanded = false
     var hasNotices = false
-    @Environment(\.dynamicTypeSize) private var typeSize
+    var accent: Color = .accentColor
+    var maxCardWidth: CGFloat? = nil
     @Environment(\.displayScale) private var displayScale
     @ScaledMetric(relativeTo: .body) private var scale = 1.0
 
     var body: some View {
+        // Reserve space for the controls above and the system's below.
         let reserve: CGFloat = 360.0 + (expanded ? 260 : 0) + (hasNotices ? 150 : 0)
         let available = 8192 / max(1, displayScale) - reserve
-        // A hard line break or an independent row costs at least 12 pt, even
-        // before wrapping. Avoid laying out thousands of unreachable lines.
-        let limit = Int(available / 12)
-        let tooLong = layout.rows.count > limit || layout.rows.contains { row in
-            row.blocks.contains { $0.text.lazy.filter(\.isNewline).prefix(limit).count == limit }
-        }
-        return CardHeightProposal(height: available) {
-            if tooLong { excerpt }
-            else {
-                ViewThatFits(in: .vertical) {
-                    rows(reader, scale: scale)
-                    if !typeSize.isAccessibilitySize {
-                        rows(relaxed, scale: min(scale, 1))
-                        rows(compact, scale: min(scale, 1))
-                    }
-                    excerpt
+        let points = reader.cardPoints(dynamic: scale)
+        // The card is 330 points wide or a little more; what is certainly too
+        // long need not be laid out to find that out.
+        let line = points.translation * (layout.screen == nil ? 1.7 : 1.45)
+        let layoutWidth = Double(maxCardWidth ?? 330)
+        let fitting = layout.letters(filling: available, width: layoutWidth, em: points.translation, line: line, paired: paired)
+        let whole = layout.letters(filling: available * 1.35, width: layoutWidth, em: points.translation, line: line, paired: paired)
+        CardHeightProposal(height: available, maxWidth: maxCardWidth) {
+            ViewThatFits(in: .vertical) {
+                if whole >= layout.length { rows(layout) }
+                ForEach([1.2, 1.05, 0.92, 0.8, 0.65, 0.45, 0.25, 0.1, 0.03], id: \.self) { share in
+                    beginning(max(1, Int(Double(fitting) * share)))
                 }
             }
         }
     }
 
-    private func rows(_ style: ReaderPreferences, scale: Double) -> some View {
-        let points = style.cardPoints(dynamic: scale)
-        return ReaderCardRows(layout: layout, reader: style, paired: paired, scale: points.translation / style.fontSize,
-                       sourceScale: points.original / style.fontSize,
-                       furigana: japanese && style.showJapaneseFurigana)
-    }
-
-    // A single extra glyph can double every line in a long screenshot. Try
-    // one small adjustment with paragraph and line spacing intact first.
-    private var relaxed: ReaderPreferences {
-        var style = reader
-        style.customFontSize = min(reader.fontSize, 19)
-        return style
-    }
-
-    private var compact: ReaderPreferences {
-        var style = reader
-        style.customFontSize = min(reader.fontSize, 16)
-        style.customLineSpacing = 0
-        style.customParagraphSpacing = min(reader.paragraphSpacing, 8)
-        return style
-    }
-
-    // A very long clipboard or document can exceed even the compact layout.
-    // Always show actual content and leave the complete result in the session.
-    private var excerpt: some View {
-        let large = typeSize.isAccessibilitySize
-        let points = compact.cardPoints(dynamic: scale)
-        let lines = layout.rows.lazy.flatMap(\.blocks).flatMap { layout.lines(for: $0, paired: paired) }.prefix(large ? 1 : 3)
-        return VStack(alignment: .leading, spacing: 8) {
-            Text("内容较长，以下为开头。点「查看详情」阅读全文。").font(.footnote)
-            ForEach(Array(lines.enumerated()), id: \.offset) { _, pair in
-                VStack(alignment: .leading, spacing: 1) {
-                    if let source = pair.original {
-                        Text(verbatim: String(source.prefix(200))).font(compact.displayFont(scale: points.original / compact.fontSize))
-                            .foregroundStyle(.secondary).lineLimit(large ? 2 : 3)
-                    }
-                    Text(verbatim: String(pair.translation.prefix(600))).font(compact.displayFont(scale: points.translation / compact.fontSize)).lineLimit(large ? 3 : 6)
-                }
-            }
+    private func beginning(_ letters: Int) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            rows(layout.prefix(letters: letters))
+            Divider()
+            Text("内容较长，以上为开头。点「查看详情」阅读全文。").font(.footnote).foregroundStyle(.secondary)
         }
+    }
+
+    private func rows(_ layout: CardReadingLayout) -> some View {
+        let points = reader.cardPoints(dynamic: scale)
+        return ReaderCardRows(layout: layout, reader: reader, paired: paired, scale: points.translation / reader.fontSize,
+                              sourceScale: points.original / reader.fontSize,
+                              furigana: japanese && reader.showJapaneseFurigana, accent: accent)
+    }
+}
+
+/// Caps the snippet's proposed width to `min(proposed, maxWidth)` and centers the content
+/// horizontally without introducing any glass or animations (archive-safe for App Intents).
+@available(iOS 26, *)
+private struct SnippetWidthCapLayout: Layout {
+    let maxWidth: CGFloat
+
+    private func cappedWidth(for proposal: ProposedViewSize) -> CGFloat {
+        if let proposed = proposal.width, proposed.isFinite, proposed > 0 {
+            return min(proposed, maxWidth)
+        }
+        return maxWidth
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let child = subviews.first else { return .zero }
+        let width = cappedWidth(for: proposal)
+        let fitted = child.sizeThatFits(ProposedViewSize(width: width, height: proposal.height))
+        return CGSize(width: width, height: fitted.height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let child = subviews.first else { return }
+        let width = min(bounds.width, maxWidth)
+        let x = bounds.minX + max(0, (bounds.width - width) / 2)
+        child.place(
+            at: CGPoint(x: x, y: bounds.minY),
+            anchor: .topLeading,
+            proposal: ProposedViewSize(width: width, height: bounds.height)
+        )
     }
 }
 
@@ -385,13 +505,23 @@ struct ReaderCardBody: View {
 /// a finite proposal without making a short card occupy that much space.
 private struct CardHeightProposal: Layout {
     let height: CGFloat
+    var maxWidth: CGFloat? = nil
+
+    private func effectiveWidth(_ proposed: CGFloat?) -> CGFloat? {
+        guard let maxWidth else { return proposed }
+        if let proposed, proposed.isFinite, proposed > 0 {
+            return min(proposed, maxWidth)
+        }
+        return maxWidth
+    }
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        subviews[0].sizeThatFits(.init(width: proposal.width, height: height))
+        subviews[0].sizeThatFits(.init(width: effectiveWidth(proposal.width), height: height))
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        subviews[0].place(at: bounds.origin, anchor: .topLeading, proposal: .init(width: bounds.width, height: height))
+        let width = effectiveWidth(proposal.width) ?? bounds.width
+        subviews[0].place(at: bounds.origin, anchor: .topLeading, proposal: .init(width: min(bounds.width, width), height: height))
     }
 }
 
@@ -403,21 +533,68 @@ private struct ReaderCardRows: View {
     let scale: Double
     let sourceScale: Double
     let furigana: Bool
-    @Environment(\.dynamicTypeSize) private var typeSize
+    var accent: Color = .accentColor
     private var em: Double { reader.fontSize * scale }
-    // Keep custom line spacing, paragraph spacing and accessibility sizes intact.
-    private var compactLeading: Bool {
-        reader.cardScale < 1 && reader.spacing == .standard && reader.customLineSpacing == nil
-            && !typeSize.isAccessibilitySize
+    /// The user's custom line spacing is already additional leading in points.
+    private var leading: Double {
+        let lineHeight = max(1.25, reader.htmlLineHeight - (layout.screen != nil ? ScreenLayout.lineHeightReduction : 0))
+        return (reader.customLineSpacing ?? reader.fontSize * (lineHeight - 1.2)) * scale
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            ForEach(Array(layout.rows.enumerated()), id: \.offset) { index, row in
-                content(row)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.top, index == 0 ? 0 : layout.compact
-                             ? row.topPadding(reader: reader, scale: scale) : reader.paragraphSpacing * scale)
+        Group {
+            if let screen = layout.screen {
+                ScreenFlowView(layout: screen, em: em, leading: leading, spacingScale: reader.spacingScale, paired: paired, accent: accent) { _, piece in
+                    let showOrig = piece.showsOriginal(paired: paired)
+                    let quiet = piece.rendersQuiet(paired: paired)
+                    if let list = piece.pairedListParts(paired: paired) {
+                        let hasListOrig = list.originalBody != nil
+                        let stepMark = piece.isStepNumber
+                        HStack(alignment: hasListOrig ? .top : .firstTextBaseline, spacing: hasListOrig ? 8 : 6) {
+                            Text(verbatim: list.marker)
+                                .font(pieceFont(piece))
+                                .fontWeight(stepMark || piece.isBold ? .semibold : (reader.emphasized ? .medium : .regular))
+                                .monospacedDigit()
+                                .foregroundStyle(stepMark || piece.isAccent ? AnyShapeStyle(accent) : (quiet ? AnyShapeStyle(.secondary) : AnyShapeStyle(.primary)))
+                                .frame(minWidth: em * (stepMark && list.marker.count > 2 ? 2.6 : 1.15), alignment: .leading)
+                            VStack(alignment: .leading, spacing: 2) {
+                                if let srcBody = list.originalBody { original(srcBody) }
+                                pieceText(list.translatedBody, piece: piece, quiet: quiet)
+                                    .overlay(alignment: .leading) {
+                                        if hasListOrig {
+                                            RoundedRectangle(cornerRadius: 1)
+                                                .fill(accent.opacity(0.35))
+                                                .frame(width: 2)
+                                                .padding(.vertical, 2)
+                                                .offset(x: -5)
+                                        }
+                                    }
+                            }
+                        }
+                    } else {
+                        VStack(alignment: piece.edge.horizontal, spacing: 2) {
+                            if showOrig, let source = piece.original { original(source) }
+                            pieceText(piece.text, piece: piece, quiet: quiet)
+                                .padding(.leading, showOrig ? 8 : 0)
+                                .overlay(alignment: .leading) {
+                                    if showOrig {
+                                        RoundedRectangle(cornerRadius: 1)
+                                            .fill(accent.opacity(0.35))
+                                            .frame(width: 2)
+                                            .padding(.vertical, 2)
+                                    }
+                                }
+                        }
+                    }
+                }
+            } else {
+                VStack(alignment: .leading, spacing: reader.paragraphSpacing * scale) {
+                    ForEach(Array(layout.rows.enumerated()), id: \.offset) { _, row in
+                        Group {
+                            if row.isTable { table(row.blocks) } else { block(row.blocks[0]) }
+                        }.frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
             }
         }
         .lineLimit(nil)
@@ -425,52 +602,53 @@ private struct ReaderCardRows: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    @ViewBuilder private func content(_ row: ScreenLayout.Row) -> some View {
-        switch row.kind {
-        case .table:
-            table(row.blocks)
-        case .grid(let columns):
-            EvenColumnsLayout(columns: columns, spacing: em * 0.9) {
-                ForEach(row.blocks) { block in piece(block) }
+    @ViewBuilder private func block(_ block: ReadingBlock) -> some View {
+        let checks = block.checkAmount == true
+        if let field = block.fieldParts {
+            VStack(alignment: .leading, spacing: 1) {
+                if paired, let source = OriginalPairing.original(of: block) { original(source) }
+                HStack(alignment: .firstTextBaseline, spacing: em * 0.6) {
+                    translated(field.label)
+                    Spacer(minLength: 0)
+                    translated(field.value, checks: checks).monospacedDigit().multilineTextAlignment(.trailing).layoutPriority(1)
+                }
             }
-        case .line:
-            if row.blocks.count == 1, let block = row.blocks.first {
-                piece(block, wide: true)
-            } else {
-                WrappingRowLayout(spacing: em * 1.15) {
-                    ForEach(row.blocks) { block in piece(block) }
+        } else {
+            let pairs = layout.lines(for: block, paired: paired)
+            let bullet = block.kind == .listItem && !block.hasVisibleListMarker && pairs.count == 1
+            VStack(alignment: .leading, spacing: 1) {
+                ForEach(Array(pairs.enumerated()), id: \.offset) { index, pair in
+                    VStack(alignment: .leading, spacing: 1) {
+                        if let source = pair.original { original(source) }
+                        if bullet {
+                            HStack(alignment: .firstTextBaseline, spacing: em * 0.4) {
+                                translated("•")
+                                translated(block.listText, checks: checks)
+                            }
+                        } else { translated(pair.translation, heading: block.kind == .heading, checks: checks && index == pairs.count - 1) }
+                    }.padding(.top, index == 0 ? 0 : reader.lineSpacing * scale)
                 }
             }
         }
     }
 
-    private func piece(_ block: ReadingBlock, wide: Bool = false) -> some View {
-        let heading = !layout.compact && block.kind == .heading
-        return VStack(alignment: .leading, spacing: 1) {
-            if block.checkAmount == true { amountWarning }
-            if let field = block.fieldParts {
-                if paired, let source = OriginalPairing.original(of: block) { original(source) }
-                HStack(alignment: .firstTextBaseline, spacing: em * 0.6) {
-                    translated(field.label)
-                    if wide { Spacer(minLength: 0) }
-                    translated(field.value).monospacedDigit().multilineTextAlignment(.trailing).layoutPriority(1)
-                }
-            } else {
-                let pairs = layout.lines(for: block, paired: paired)
-                let bullet = !layout.compact && block.kind == .listItem && !block.hasVisibleListMarker && pairs.count == 1
-                ForEach(Array(pairs.enumerated()), id: \.offset) { index, pair in
-                    VStack(alignment: .leading, spacing: 1) {
-                        if let source = pair.original { original(source) }
-                        if bullet && index == 0 {
-                            HStack(alignment: .firstTextBaseline, spacing: em * 0.4) {
-                                translated("•")
-                                translated(block.listText)
-                            }
-                        } else { translated(pair.translation, heading: heading) }
-                    }.padding(.top, index == 0 ? 0 : (compactLeading ? 3 : reader.lineSpacing) * scale)
-                }
-            }
+    private func pieceFont(_ piece: ScreenLayout.Piece) -> Font {
+        let size = reader.fontSize * scale
+        if piece.isMonospaced && !piece.isPrice {
+            return .system(size: size, weight: piece.isBold ? .semibold : .regular, design: .monospaced)
         }
+        return reader.displayFont(scale: scale, heading: false)
+    }
+
+    private func pieceText(_ text: String, piece: ScreenLayout.Piece, quiet: Bool) -> some View {
+        let display = piece.isMonospaced && !piece.isPrice ? text : (furigana ? JapaneseFurigana.inlineReading(text) : text)
+        return AmountSign.text(display, checks: piece.checksAmount)
+            .font(pieceFont(piece))
+            .fontWeight(piece.isBold ? .semibold : (reader.emphasized ? .medium : .regular))
+            .monospacedDigit()
+            .foregroundStyle(piece.isAccent ? AnyShapeStyle(accent) : (quiet ? AnyShapeStyle(.secondary) : AnyShapeStyle(.primary)))
+            .lineSpacing(leading)
+            .fixedSize(horizontal: false, vertical: true)
     }
 
     private func original(_ text: String) -> some View {
@@ -478,19 +656,11 @@ private struct ReaderCardRows: View {
             .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
     }
 
-    private func translated(_ text: String, heading: Bool = false) -> some View {
-        // The user's custom line spacing is already additional leading in points.
-        let reduction = layout.compact ? 0.15 : (compactLeading ? 0.10 : 0)
-        let lineHeight = max(1.25, reader.htmlLineHeight - reduction)
-        let leading = reader.customLineSpacing ?? (reader.fontSize * (lineHeight - 1.2))
-        return Text(verbatim: furigana ? JapaneseFurigana.inlineReading(text) : text)
+    private func translated(_ text: String, heading: Bool = false, quiet: Bool = false, checks: Bool = false) -> some View {
+        AmountSign.text(furigana ? JapaneseFurigana.inlineReading(text) : text, checks: checks)
             .font(reader.displayFont(scale: scale, heading: heading))
-            .lineSpacing(leading * scale).fixedSize(horizontal: false, vertical: true)
-    }
-
-    private var amountWarning: some View {
-        Label("请核对本行金额", systemImage: "exclamationmark.triangle")
-            .font(.caption).foregroundStyle(.orange)
+            .foregroundStyle(quiet ? AnyShapeStyle(.secondary) : AnyShapeStyle(.primary))
+            .lineSpacing(leading).fixedSize(horizontal: false, vertical: true)
     }
 
     private func table(_ blocks: [ReadingBlock]) -> some View {
@@ -499,25 +669,24 @@ private struct ReaderCardRows: View {
             ForEach(Array(blocks.enumerated()), id: \.offset) { index, block in
                 if index > 0 { Divider() }
                 VStack(alignment: .leading, spacing: 3) {
-                    if block.checkAmount == true { amountWarning }
                     if paired, OriginalPairing.original(of: block) != nil, let source = block.original {
                         cells(source.components(separatedBy: "\t"), count: columns, source: true)
                     }
-                    cells(block.tableCells ?? [], count: columns, source: false)
+                    cells(block.tableCells ?? [], count: columns, source: false, checks: block.checkAmount == true)
                         .fontWeight(block.kind == .tableHeader ? .semibold : nil)
                 }.padding(.vertical, 7)
             }
         }.monospacedDigit()
     }
 
-    private func cells(_ values: [String], count: Int, source: Bool) -> some View {
+    private func cells(_ values: [String], count: Int, source: Bool, checks: Bool = false) -> some View {
         HStack(alignment: .top, spacing: 8) {
             ForEach(0..<count, id: \.self) { index in
                 let text = values.indices.contains(index) ? values[index] : ""
                 let trailing = index == count - 1 || ReadingBlock.numericCell(text)
                 Group {
                     if source { original(text) }
-                    else { translated(text) }
+                    else { translated(text, checks: checks && index == count - 1) }
                 }
                 .multilineTextAlignment(trailing ? .trailing : .leading)
                 .frame(maxWidth: .infinity, alignment: trailing ? .trailing : .leading)

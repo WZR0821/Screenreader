@@ -31,7 +31,10 @@ final class TranslationViewModel: ObservableObject {
     @Published private(set) var imageRevision = 0
     @Published var text = "" {
         didSet {
-            guard text != oldValue, !busy, !applyingBlockReview else { return }
+            guard text != oldValue, !installingText else { return }
+            // An edit supersedes the job even after its first streamed words.
+            // Revoke its ID before a queued partial or completion can run.
+            if busy { cancel() }
             lastVisual = false; enableSuggestion = nil
             textCameFromOCR = false
             recognizedOCR = nil
@@ -63,7 +66,8 @@ final class TranslationViewModel: ObservableObject {
     private var job: Task<Void, Never>?
     private var jobID = UUID()
     private var textCameFromOCR = false
-    private var applyingBlockReview = false
+    private var installingText = false
+    private var languageChanges: AnyCancellable?
     private var reviewedSourceBlocks: [ReadingBlock]?
     private var lastOverlayAttempt: UUID?
     @Published private(set) var recognizedOCR: OCRResult?
@@ -78,6 +82,24 @@ final class TranslationViewModel: ObservableObject {
     init(store: SettingsStore, pipeline: TranslationPipeline = TranslationPipeline()) {
         self.store = store
         self.pipeline = pipeline
+        // Settings are published synchronously on the main actor. Invalidate
+        // here, before SwiftUI's later onChange and before accepting a reply.
+        // The picker owns restarting; a settings change alone sends nothing.
+        languageChanges = store.$settings.removeDuplicates {
+            $0.source == $1.source && $0.target == $1.target && $0.smartTarget == $1.smartTarget
+                && $0.languagePriority == $1.languagePriority && $0.enabledLanguages == $1.enabledLanguages
+        }.dropFirst().sink { [weak self] _ in
+            guard let self, self.isTranslating else { return }
+            self.invalidateTranslation()
+        }
+    }
+
+    /// OCR, proofreading and restoring a saved result supply their own
+    /// provenance. Only those synchronous assignments bypass the editor.
+    private func installText(_ value: String) {
+        installingText = true
+        defer { installingText = false }
+        text = value
     }
 
     func loadPhoto(_ item: PhotosPickerItem) {
@@ -110,7 +132,7 @@ final class TranslationViewModel: ObservableObject {
                     lastVisual = false; enableSuggestion = nil
                     imageData = nil; preview = nil; recognizedOCR = nil; textCameFromOCR = false
                     reviewedSourceBlocks = nil
-                    ocrWarning = nil; text = value
+                    ocrWarning = nil; installText(value)
                 }
             } catch is CancellationError {} catch { if id == jobID { self.error = error.localizedDescription } }
             if id == jobID { phase = .idle }
@@ -134,7 +156,7 @@ final class TranslationViewModel: ObservableObject {
         preview = UIImage(cgImage: image)
         imageData = data; imageRevision &+= 1; enableSuggestion = nil
         result = nil
-        text = ""
+        installText("")
         ocrWarning = nil
         error = nil
     }
@@ -161,7 +183,7 @@ final class TranslationViewModel: ObservableObject {
                 #endif
                 try Task.checkCancellation()
                 guard id == jobID else { return }
-                text = recognized.text
+                installText(recognized.text)
                 textCameFromOCR = true; recognizedOCR = recognized
                 ocrWarning = recognized.lowConfidence ? "部分文字可能识别不准确，请核对后翻译。" : nil
                 showReview = !recognized.reviewItems.isEmpty
@@ -228,7 +250,7 @@ final class TranslationViewModel: ObservableObject {
                     let recognitionSeconds = Date().timeIntervalSince(started)
                     try Task.checkCancellation()
                     guard id == jobID else { return }
-                    text = recognized.text
+                    installText(recognized.text)
                     recognizedOCR = recognized
                     textCameFromOCR = true
                     phase = .translating
@@ -239,7 +261,7 @@ final class TranslationViewModel: ObservableObject {
                     translated = done.result
                     try Task.checkCancellation()
                     guard id == jobID else { return }
-                    if done.reading.text != recognized.text { text = done.reading.text; recognizedOCR = done.reading }
+                    if done.reading.text != recognized.text { installText(done.reading.text); recognizedOCR = done.reading }
                     ocrWarning = done.reading.lowConfidence && translated.proofreadSeconds == nil ? "部分文字需要复核。" : nil
                     translated.recognitionSeconds = recognitionSeconds
                     translated.refinementSeconds = recognized.refinementSeconds
@@ -298,6 +320,21 @@ final class TranslationViewModel: ObservableObject {
         text = ""; imageData = nil; preview = nil; result = nil; error = nil; ocrWarning = nil; lastVisual = false; enableSuggestion = nil
     }
 
+    /// Restores a saved plain-text translation from 最近翻译 directly into the split screen.
+    /// Pass `preserveImage: true` when expanding a quick result that has an attached photo (fix #15).
+    func adoptResult(_ saved: TranslationResult, preserveImage: Bool = false) {
+        cancel()
+        lastVisual = false; enableSuggestion = nil
+        if !preserveImage {
+            reviewedSourceBlocks = nil
+            imageData = nil; preview = nil; recognizedOCR = nil; textCameFromOCR = false
+            ocrWarning = nil
+        }
+        error = nil
+        installText(saved.original)
+        result = saved
+    }
+
     /// The text and picture of this page, handed to another part: 快速 → AI keeps both.
     func adopt(text value: String, image: Data?) {
         cancel()
@@ -324,7 +361,7 @@ final class TranslationViewModel: ObservableObject {
                 try Task.checkCancellation()
                 guard id == jobID else { return }
                 guard !recognized.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw TranslationError.noText }
-                text = recognized.text
+                installText(recognized.text)
                 textCameFromOCR = true; recognizedOCR = recognized
                 ocrWarning = recognized.lowConfidence ? "部分文字可能识别不准确，可以核对，或用 AI 翻译。" : nil
             } catch is CancellationError {} catch {
@@ -399,9 +436,7 @@ final class TranslationViewModel: ObservableObject {
     }
 
     private func installReviewedResult(_ updated: TranslationResult) {
-        applyingBlockReview = true
-        text = updated.original
-        applyingBlockReview = false
+        installText(updated.original)
         reviewedSourceBlocks = updated.preservesReaderText ? TranslationReview.sourceBlocks(in: updated) : nil
         // Flat OCR lines no longer describe the edited source. Keep the corrected
         // blocks as the source of the next request, including their image bounds.

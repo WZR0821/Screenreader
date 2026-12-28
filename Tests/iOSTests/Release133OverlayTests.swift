@@ -118,11 +118,21 @@ import CoreText
         XCTAssertEqual(shrunk.first?.midX ?? 0, local.text.midX, accuracy: 1.9)
     }
 
+    private static func findTiles(in view: UIView) -> [ImageTranslationTile] {
+        ((view as? ImageTranslationTile).map { [$0] } ?? []) + view.subviews.flatMap(findTiles(in:))
+    }
+
+    private static func displayAll(_ view: UIView) {
+        view.setNeedsDisplay(); view.layer.displayIfNeeded()
+        view.subviews.forEach(displayAll)
+    }
+
     /// The canvas, picture and translation together, over one tile's frame.
     private static func composite(_ canvas: UIView, _ tile: UIView) -> UIView {
-        canvas.subviews.forEach { $0.setNeedsDisplay(); $0.layer.displayIfNeeded() }
-        let image = UIGraphicsImageRenderer(bounds: tile.frame).image { canvas.layer.render(in: $0.cgContext) }
-        let view = UIImageView(image: image); view.frame = CGRect(origin: .zero, size: tile.frame.size)
+        displayAll(canvas)
+        let rect = tile.convert(tile.bounds, to: canvas)
+        let image = UIGraphicsImageRenderer(bounds: rect).image { canvas.layer.render(in: $0.cgContext) }
+        let view = UIImageView(image: image); view.frame = CGRect(origin: .zero, size: rect.size)
         return view
     }
 
@@ -139,7 +149,7 @@ import CoreText
         let items = ImageTranslationLayout.items(in: result)
         canvas.configure(image: image, pixels: pixels, items: items, original: false, reader: .init(), target: "中文", enabled: true) { _ in }
         canvas.layoutIfNeeded()
-        let tiles = canvas.subviews.compactMap { $0 as? ImageTranslationTile }
+        let tiles = Self.findTiles(in: canvas)
         XCTAssertEqual(tiles.count, 2)
         for tile in tiles {
             let palette = try XCTUnwrap(tile.palette, tile.item.id)
@@ -157,14 +167,14 @@ import CoreText
         attachment.name = "2.3-识图抹字取色与行位"; attachment.lifetime = .keepAlways; add(attachment)
         // The white source strokes are gone where no translation was drawn:
         // the paragraph's third source line runs past its shorter translation.
-        canvas.subviews.compactMap { $0 as? ImageTranslationTile }.forEach { $0.isHidden = true }
+        Self.findTiles(in: canvas).forEach { $0.isHidden = true }
         let bare = UIGraphicsImageRenderer(bounds: CGRect(x: 30, y: 195, width: 300, height: 30)).image { canvas.layer.render(in: $0.cgContext) }
         let shares = Self.shares(UIImageView(image: bare).sized(CGSize(width: 300, height: 30)))
         XCTAssertGreaterThan(shares.navy, 0.97, "No ghost of the source text is left")
 
         // Until the screenshot has been read, labels use the system colours.
         canvas.configure(image: image, pixels: nil, items: items, original: false, reader: .init(), target: "中文", enabled: true) { _ in }
-        let unread = canvas.subviews.compactMap { $0 as? ImageTranslationTile }
+        let unread = Self.findTiles(in: canvas)
         XCTAssertEqual(unread.count, 2)
         XCTAssertTrue(unread.allSatisfy { $0.palette == nil && !$0.erased })
     }

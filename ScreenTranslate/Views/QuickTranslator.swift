@@ -41,6 +41,16 @@ final class QuickTranslator: ObservableObject {
 
     init(store: SettingsStore) { self.store = store }
 
+    /// Only a completed result for the current input can replace the editor.
+    /// A retry can still have an old result, and a failed download can leave
+    /// preview text without a result.
+    func canSwap(source: String) -> Bool {
+        guard status != .translating else { return false }
+        guard let result else { return output.isEmpty }
+        return status == .done && !result.incomplete && !output.isEmpty && output == result.translated
+            && job?.text == source.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     /// Translates `text` once typing pauses; the page calls it after a short delay.
     func request(_ text: String, settings: AppSettings, origin: LanguageGuess.Origin) {
         let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -88,7 +98,22 @@ final class QuickTranslator: ObservableObject {
             return
         }
         #if DEBUG
-        if DebugFixtures.enabled { complete(next, translated: DebugFixtures.quickTranslation(clean, target: snapshot.target), seconds: 0.1); return }
+        if DebugFixtures.enabled {
+            if DebugFixtures.batchedQuick {
+                Task { [weak self] in
+                    do {
+                        let reply = try await DebugFixtures.quickBatch(next, progress: self?.preview(next) ?? { _, _ in })
+                        self?.complete(next, translated: reply.text, seconds: 0.1, blocks: reply.blocks, notice: reply.warning)
+                    } catch {
+                        guard self?.job?.id == next.id else { return }
+                        self?.finish(notice: error.localizedDescription)
+                    }
+                }
+            } else {
+                complete(next, translated: DebugFixtures.quickTranslation(clean, target: snapshot.target), seconds: 0.1)
+            }
+            return
+        }
         #endif
         #if targetEnvironment(simulator)
         finish(notice: "模拟器里不能使用系统翻译，请在 iPhone 上试快速翻译。")
@@ -113,6 +138,32 @@ final class QuickTranslator: ObservableObject {
         output = ""; result = nil; status = .idle; enableSuggestion = nil
     }
 
+    /// Displays a previously saved result from 最近翻译 verbatim without re-translating
+    /// or writing a duplicate history entry (fix #5).
+    func adoptSaved(_ saved: TranslationResult, settings: AppSettings) {
+        let clean = saved.original.trimmingCharacters(in: .whitespacesAndNewlines)
+        let origin: LanguageGuess.Origin = .keyboard
+        let resolution = settings.resolvingTarget(for: clean, origin: origin)
+        let target = saved.resolvedTarget ?? resolution.settings.target
+        let source = saved.detectedSource ?? settings.source.targetLanguage
+            ?? LanguageIdentification.quickSource(clean, enabled: settings.enabledLanguages, origin: origin)
+        configuration = nil
+        allowDownload = false
+        enableSuggestion = nil
+        recordedID = saved.id
+        job = Job(
+            text: clean,
+            source: source,
+            target: target,
+            targetNote: saved.targetNote,
+            settings: settings,
+            origin: origin
+        )
+        output = saved.translated
+        result = saved
+        status = .done
+    }
+
     func retryMissing() {
         guard let result, result.hasMissingRows, var next = job, configuration != nil, status == .done else { return }
         next.id = UUID()
@@ -122,17 +173,22 @@ final class QuickTranslator: ObservableObject {
         configuration?.invalidate()
     }
 
+    private func preview(_ job: Job) -> @MainActor (Int, [Int: String]) -> Void {
+        let plan = LocalTranslationPlan(job.text)
+        return { [weak self] _, answers in
+            guard let self, self.job?.id == job.id, self.status == .translating, job.previous == nil else { return }
+            self.output = plan.requests.compactMap { answers[$0.index] }.joined(separator: "\n\n")
+        }
+    }
+
     func run(_ session: TranslationSession) async {
         guard let job, status == .translating, !Task.isCancelled else { return }
         let request = SystemTranslationRequest(id: job.id, text: job.text, settings: job.settings, started: Date(),
             warning: nil, recognitionSeconds: nil, origin: job.origin, route: .app, previous: job.previous)
-        let plan = LocalTranslationPlan(job.text)
+        let update = preview(job)
         do {
             let reply = try await LocalSystem.translate(request, session: session, prepare: allowDownload,
-                progress: { [weak self] _, _, answers in
-                    guard let self, self.job?.id == job.id, job.previous == nil else { return }
-                    self.output = plan.requests.compactMap { answers[$0.index] }.joined(separator: "\n\n")
-                })
+                progress: { count, _, answers in update(count, answers) })
             try Task.checkCancellation()
             complete(job, translated: reply.text, seconds: reply.translationSeconds, blocks: reply.blocks,
                      notice: reply.warning, recovery: reply.recovery)

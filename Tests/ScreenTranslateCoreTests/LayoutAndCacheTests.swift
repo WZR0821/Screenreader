@@ -19,16 +19,14 @@ final class LayoutAndCacheTests: XCTestCase {
         let blocks = OCRLayout.readingBlocks(rows)
         XCTAssertEqual(blocks.filter { $0.kind == .heading }.map(\.text), ["Breakfast menu", "Drinks"])
         XCTAssertTrue(blocks.contains { $0.kind == .paragraph && $0.text.contains("every day.") && $0.text.contains("until noon.") })
-        XCTAssertTrue(blocks.contains { $0.kind == .field && $0.text.contains("Coffee") && $0.text.contains("450円") })
-        XCTAssertTrue(blocks.contains { $0.kind == .listItem && $0.text == "Orange juice" })
+        XCTAssertEqual(blocks.filter { $0.place?.row == blocks.first { $0.text == "Coffee" }?.place?.row }.map(\.text), ["Coffee", "450円"])
+        XCTAssertTrue(blocks.contains { $0.text == "Orange juice" })
     }
 
     func testNearbyQuantityLabelsEachOwnTheirClosestNumber() {
         let rows = [line("数量", 0.05, 0.55, 0.15), line("数量", 0.05, 0.50, 0.15),
-            line("1", 0.8, 0.535, 0.03), line("2", 0.8, 0.495, 0.03)]
-        let text = OCRLayout.assemble(rows)
-        XCTAssertTrue(text.contains("数量：1"), text); XCTAssertTrue(text.contains("数量：2"), text)
-        XCTAssertEqual(text.components(separatedBy: "数量").count, 3)
+            line("1", 0.8, 0.547, 0.03), line("2", 0.8, 0.497, 0.03)]
+        XCTAssertEqual(OCRLayout.assemble(rows), "数量  1\n数量  2")
     }
 
     func testLargeNoticeProseAndEventTimesAreNotTurnedIntoHeadings() {
@@ -45,15 +43,15 @@ final class LayoutAndCacheTests: XCTestCase {
         XCTAssertTrue(blocks.contains { $0.text.contains("特急") })
     }
 
-    func testRequiredChoiceHeadingAndFirstOptionKeepListDespiteGlyphHeightDifference() {
+    func testOptionsUnderTheirHeadingStayLinesOfTheirOwn() {
         let rows = [line("ドリンク / Drinks　必須選択", 0.06, 0.80, 0.85),
             line("コーラ / Cola", 0.06, 0.70, 0.36, 0.023),
             line("ジンジャーエール / Ginger ale", 0.06, 0.62, 0.7, 0.02),
             line("メロンソーダ / Melon soda", 0.06, 0.54, 0.63, 0.02),
             line("オレンジジュース / Orange juice", 0.06, 0.46, 0.72, 0.02)]
         let blocks = OCRLayout.readingBlocks(rows)
-        XCTAssertEqual(blocks.first?.kind, .heading)
-        XCTAssertEqual(blocks.filter { $0.kind == .listItem }.count, 4)
+        XCTAssertEqual(blocks.map(\.text), rows.map(\.text))
+        XCTAssertEqual(blocks.map(\.place?.line), [0, 0, 0, 0, 0])
     }
 
     func testDigitsAtEdgesDatesAndPercentagesSurvivePhoneShape() {

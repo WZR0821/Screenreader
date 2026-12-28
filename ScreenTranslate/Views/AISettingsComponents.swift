@@ -59,7 +59,9 @@ struct TagLabel: View {
     @Environment(\.appTheme) private var theme
     var text: String
     var body: some View {
-        Text(text).font(.caption2.weight(.semibold)).foregroundStyle(theme.accent)
+        Text(text)
+            .scaledFont(size: 12, weight: .semibold, relativeTo: .caption2, maxSize: 15)
+            .foregroundStyle(theme.accent)
             .padding(.horizontal, 7).padding(.vertical, 2.5)
             .background(theme.accent.opacity(0.14), in: Capsule())
             .fixedSize()
@@ -68,6 +70,7 @@ struct TagLabel: View {
 
 /// Icon, name and one line of detail: the row used for providers.
 struct ProviderRowLabel: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     var provider: AIProvider
     var name: String?
     var title: String
@@ -79,12 +82,28 @@ struct ProviderRowLabel: View {
     var body: some View {
         HStack(spacing: 13) {
             ProviderIcon(provider: provider, name: name, size: iconSize)
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 7) {
-                    Text(title).foregroundStyle(Color.primary).lineLimit(1)
-                    if let tag { TagLabel(text: tag) }
+            VStack(alignment: .leading, spacing: 3) {
+                if typeSize.isAccessibilitySize {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(title)
+                            .scaledFont(size: 18, relativeTo: .body, maxSize: 23)
+                            .foregroundStyle(Color.primary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        if let tag { TagLabel(text: tag) }
+                    }
+                } else {
+                    HStack(spacing: 7) {
+                        Text(title)
+                            .scaledFont(size: 18, relativeTo: .body, maxSize: 23)
+                            .foregroundStyle(Color.primary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        if let tag { TagLabel(text: tag) }
+                    }
                 }
-                Text(detail).font(.footnote).foregroundStyle(detailColor).lineLimit(2)
+                Text(detail)
+                    .scaledFont(size: 14, relativeTo: .footnote, maxSize: 18)
+                    .foregroundStyle(detailColor)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
         }
@@ -94,18 +113,37 @@ struct ProviderRowLabel: View {
 
 /// A model id with one line of detail under it.
 struct ModelLabel: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     var id: String
     var detail: String?
     var dimmed = false
     var tag: String? = nil
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            HStack(spacing: 7) {
-                Text(id).foregroundStyle(dimmed ? Color.secondary : Color.primary).lineLimit(1)
-                if let tag { TagLabel(text: tag) }
+        VStack(alignment: .leading, spacing: 3) {
+            if typeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(id)
+                        .scaledFont(size: 17, relativeTo: .body, maxSize: 22)
+                        .foregroundStyle(dimmed ? Color.secondary : Color.primary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if let tag { TagLabel(text: tag) }
+                }
+            } else {
+                HStack(spacing: 7) {
+                    Text(id)
+                        .scaledFont(size: 17, relativeTo: .body, maxSize: 22)
+                        .foregroundStyle(dimmed ? Color.secondary : Color.primary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if let tag { TagLabel(text: tag) }
+                }
             }
-            if let detail { Text(detail).font(.footnote).foregroundStyle(Color.secondary).lineLimit(1) }
+            if let detail {
+                Text(detail)
+                    .scaledFont(size: 14, relativeTo: .footnote, maxSize: 18)
+                    .foregroundStyle(Color.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
         .padding(.vertical, ListMetrics.twoLinePadding)
     }
@@ -119,9 +157,15 @@ struct ValueRow: View {
 
     var body: some View {
         HStack {
-            Text(title).foregroundStyle(Color.primary)
+            Text(title)
+                .scaledFont(size: 17, relativeTo: .body, maxSize: 22)
+                .foregroundStyle(Color.primary)
             Spacer()
-            Text(value).lineLimit(1).foregroundStyle(warn ? Color.orange : Color.secondary)
+            Text(value)
+                .scaledFont(size: 16, relativeTo: .subheadline, maxSize: 21)
+                .lineLimit(2)
+                .multilineTextAlignment(.trailing)
+                .foregroundStyle(warn ? Color.orange : Color.secondary)
             Image(systemName: "chevron.right").font(.footnote.weight(.semibold))
                 .foregroundStyle(Color(uiColor: .tertiaryLabel)).accessibilityHidden(true)
         }
@@ -180,9 +224,18 @@ struct ProviderHeader: View {
         HStack(spacing: 15) {
             ProviderIcon(provider: provider, name: name, size: 48)
             VStack(alignment: .leading, spacing: 3) {
-                if let caption { Text(caption).font(.footnote).foregroundStyle(.secondary) }
-                Text(title).font(.title3.weight(.bold)).lineLimit(2).minimumScaleFactor(0.7)
-                Text(detail).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                if let caption {
+                    Text(caption)
+                        .scaledFont(size: 13, relativeTo: .footnote, maxSize: 17)
+                        .foregroundStyle(.secondary)
+                }
+                Text(title)
+                    .scaledFont(size: 20, weight: .bold, relativeTo: .title3, maxSize: 25)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(detail)
+                    .scaledFont(size: 15, relativeTo: .subheadline, maxSize: 19)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 0)
         }

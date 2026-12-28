@@ -83,8 +83,13 @@ final class Release150IntegrationTests: XCTestCase {
           details: document.querySelectorAll('details').length,
           counts: [...document.querySelectorAll('main .row')].filter(r => r.children.length >= 4)
             .map(r => [...r.children].map(c => Math.round(c.getBoundingClientRect().top))),
-          lefts: [...new Set([...document.querySelectorAll('main > .row, main > .grid')]
+          posts: [...new Set([...document.querySelectorAll('main .row')].filter(r => r.children.length === 1 && r.innerText.length > 30)
             .map(r => Math.round(r.firstElementChild.getBoundingClientRect().left)))],
+          sides: [...document.querySelectorAll('main .bubble')].map(e => { const b = e.getBoundingClientRect(), m = document.querySelector('main').getBoundingClientRect();
+            return Math.abs(b.left - m.left) < 2 ? 'l' : Math.abs(b.right - m.right) < 2 ? 'r' : '-'; }).join(''),
+          clashes: [...document.querySelectorAll('main .row')].filter(r => [...r.children].some((c, i) => i > 0
+            && c.getBoundingClientRect().left < r.children[i - 1].getBoundingClientRect().right - 1
+            && c.getBoundingClientRect().top < r.children[i - 1].getBoundingClientRect().bottom - 1)).length,
           styled: document.querySelectorAll('main [style*="text-align"], main [style*="font-size"]').length}))()
         """) as! [String: Any]
         let image = try await view.takeSnapshot(configuration: nil)
@@ -111,8 +116,9 @@ final class Release150IntegrationTests: XCTestCase {
         let counts = plain["counts"] as! [[Double]]
         XCTAssertGreaterThanOrEqual(counts.count, 3)
         for row in counts { XCTAssertEqual(Set(row).count, 1, "\(row)") }
-        // 1.5.1: one left edge and one size for the whole page.
-        XCTAssertEqual((plain["lefts"] as! [Double]).count, 1, "\(plain["lefts"]!)")
+        // One size for the whole page, and the posts on one edge.
+        XCTAssertEqual((plain["posts"] as! [Double]).count, 1, "\(plain["posts"]!)")
+        XCTAssertEqual(plain["clashes"] as? Int, 0)
         XCTAssertEqual(plain["styled"] as? Int, 0)
         // 1.5.2: the sources are on the page behind 对照原文, which starts off.
         XCTAssertEqual(plain["toggle"] as? Int, 1)
@@ -129,18 +135,17 @@ final class Release150IntegrationTests: XCTestCase {
         XCTAssertLessThan(paired["height"] as! Double, 932 * 1.6)
     }
 
-    func testTheChatPageIsOneColumnAndPairsEachMessage() async throws {
+    func testTheChatPageKeepsItsSidesAndPairsEachMessage() async throws {
         let (store, pipeline, _) = try context()
         let (result, _) = try await IntentTranslationWork.image(try screenshot("ja-chat-zh-ui"), store: store, pipeline: pipeline)
         let layout = try XCTUnwrap(ScreenLayout.make(try XCTUnwrap(result.blocks)))
-        // 1.5.1: no centring or right alignment; every message starts at the left edge.
-        XCTAssertTrue(layout.rows.allSatisfy { $0.kind == .line })
+        XCTAssertEqual(layout.page, .chat)
         let plain = try await measure(TranslationDocument.html(result, settings: store.settings), name: "1.5.1-聊天-仅译文")
-        XCTAssertEqual((plain["lefts"] as! [Double]).count, 1, "\(plain["lefts"]!)")
+        XCTAssertEqual(plain["sides"] as? String, "lrlrl", "Theirs on the left, mine on the right")
         XCTAssertEqual(plain["styled"] as? Int, 0)
         var settings = store.settings; settings.reader.showOriginal = true
         let paired = try await measure(TranslationDocument.html(result, settings: settings), name: "1.5.0-聊天-逐行对照")
-        XCTAssertGreaterThanOrEqual(paired["sources"] as! Int, 4)
+        XCTAssertGreaterThanOrEqual(paired["sources"] as! Int, 4); XCTAssertEqual(paired["sides"] as? String, "lrlrl"); XCTAssertEqual(paired["clashes"] as? Int, 0)
         XCTAssertLessThanOrEqual(paired["height"] as! Double, 932)
     }
 

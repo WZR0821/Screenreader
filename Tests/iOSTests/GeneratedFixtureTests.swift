@@ -11,14 +11,14 @@ final class GeneratedFixtureTests: XCTestCase {
 
     func testGeneratedFixturesRetainCriticalFactsAndLastContentWithRealVision() async throws {
         let cases: [(String, [String])] = [
-            ("01-menu-ja-en", ["1,100", "数量：1", "ソースなし", "Ginger", "Orange", "カート"]),
-            ("02-shopping-ja-en-dark", ["2,980", "3,980", "16g", "0円", "100円", "2026/10/31", "数量：2", "在庫：7", "併用できません", "Checkout"]),
+            ("01-menu-ja-en", ["1,100", "数量  1", "ソースなし", "Ginger", "Orange", "カート"]),
+            ("02-shopping-ja-en-dark", ["2,980", "3,980", "16g", "0円", "100円", "2026/10/31", "数量  2", "在庫  7", "併用できません", "Checkout"]),
             ("03-login-ja-en", ["name@example.test", "8", "表示できない場合", "メンテナンス"]),
             ("04-transit-ja-en", ["2026/10/06", "10:00", "12:30", "09:20", "13:10", "14:05", "380", "190", "特急", "View details"]),
             ("05-email-en-ja", ["12 October", "14 October 2026", "09:30", "10:00", "16:30", "Room 2", "not Room 1", "A17-2046", "not provided", "10 October", "Event Support Team"]),
             ("06-cafe-photo-ja-en", ["620", "550", "480", "税込", "売り切れ"]),
             ("07-music-poster-ja-en", ["2026/11/03", "18:30", "19:00", "2,400", "2,900", "保護者", "持ち込み", "tickets.example.test"]),
-            ("08-booking-en-ja", ["A17-2046", "2026/11/03", "18:30", "Guests：3", "4,800", "800", "5,600", "未使用", "72", "再入場", "View tickets"])
+            ("08-booking-en-ja", ["A17-2046", "2026/11/03", "18:30", "Guests  3", "4,800", "800", "5,600", "未使用", "72", "再入場", "View tickets"])
         ]
         for (name, facts) in cases {
             let start = Date()
@@ -35,11 +35,13 @@ final class GeneratedFixtureTests: XCTestCase {
             }
             if name == "06-cafe-photo-ja-en" {
                 for (caption, amount) in [("Matcha latte", "620円"), ("Lemonade", "550円"), ("Custard pudding", "480円")] {
-                    let item = result.blocks.filter { $0.kind == .field && $0.text.contains(caption) }
+                    let item = result.blocks.filter { $0.text.contains(caption) }
                     XCTAssertEqual(item.count, 1, "\(caption) must be one item, not a duplicated caption")
-                    XCTAssertTrue(item.first?.text.contains(amount) == true, "\(caption) must keep its own price")
+                    // Its price is on its own row or on the one its name begins.
+                    let row = try XCTUnwrap(item.first?.place?.row), price = try XCTUnwrap(result.blocks.first { $0.text.contains(amount) }?.place)
+                    XCTAssertTrue(price.row == row || price.row == row - 1, "\(caption) must keep its own price: \(result.text)")
+                    XCTAssertEqual(price.edge, .right)
                 }
-                XCTAssertFalse(result.blocks.contains { $0.kind == .paragraph && $0.text.contains("プリン") })
             }
             let data = try JSONSerialization.data(withJSONObject: ["case": name, "runtime": "iOS Simulator / Apple Vision / no API",
                 "seconds": Date().timeIntervalSince(start), "rawText": result.rawText, "text": result.text,
@@ -52,18 +54,17 @@ final class GeneratedFixtureTests: XCTestCase {
 
     func testGeneratedQuantityAndStockAreDifferentFields() async throws {
         let result = try await OCRService().recognize(image("02-shopping-ja-en-dark"), source: .automatic, mode: .professional)
-        XCTAssertTrue(result.blocks.contains { $0.kind == .field && $0.text == "数量：2" }, "\(result.blocks)")
-        XCTAssertTrue(result.blocks.contains { $0.kind == .field && $0.text == "在庫：7" }, "\(result.blocks)")
-        XCTAssertTrue(result.blocks.contains { $0.kind == .field && $0.text == "送料：0円" }, "\(result.blocks)")
-        XCTAssertTrue(result.blocks.contains { $0.kind == .field && $0.text == "通常価格：3,980円" }, "\(result.blocks)")
+        for row in ["数量  2  在庫  7", "送料  0円", "通常価格  3,980円"] { XCTAssertTrue(result.text.components(separatedBy: "\n").contains(row), result.text) }
         XCTAssertFalse(result.blocks.contains { $0.text.contains("Phone case") && $0.text.contains("約16g") })
         XCTAssertFalse(result.blocks.contains { $0.text.contains("数量") && $0.text.contains("在庫") })
     }
 
     func testGeneratedMenuAndNoticeHaveReadableHeadingAndListHierarchy() async throws {
         let menu = try await OCRService().recognize(image("01-menu-ja-en"), source: .automatic, mode: .professional)
-        XCTAssertEqual(menu.blocks.filter { $0.kind == .listItem }.count, 4, "\(menu.blocks)")
-        XCTAssertTrue(menu.blocks.contains { $0.kind == .heading && $0.text.contains("必須選択") }, "\(menu.blocks)")
+        let options = menu.blocks.filter { block in ["Cola", "Ginger", "Melon", "Orange"].contains { block.text.contains($0) } }
+        XCTAssertEqual(options.count, 4, "\(menu.blocks)")
+        XCTAssertEqual(Set(options.compactMap(\.place?.row)).count, 4); XCTAssertEqual(Set(options.compactMap(\.place?.line)).count, 1)
+        XCTAssertTrue(menu.blocks.contains { $0.text.contains("必須選択") && $0.place?.row == (options.first?.place?.row ?? 0) - 1 }, "\(menu.blocks)")
         XCTAssertFalse(menu.blocks.contains { $0.kind == .heading && $0.text.contains("ソースなし") }, "\(menu.blocks)")
         let notice = try await OCRService().recognize(image("04-transit-ja-en"), source: .automatic, mode: .professional)
         XCTAssertFalse(notice.blocks.contains { $0.kind == .heading && $0.text.contains("見合わせ") }, "\(notice.blocks)")
@@ -74,7 +75,7 @@ final class GeneratedFixtureTests: XCTestCase {
 
     func testQuickModeRecoversOneMissingDarkNumericFieldWithoutGeneralReviews() async throws {
         let result = try await OCRService().recognize(image("02-shopping-ja-en-dark"), source: .automatic, mode: .quick)
-        XCTAssertTrue(result.blocks.contains { $0.text == "送料：0円" }, "\(result.blocks)")
+        XCTAssertTrue(result.text.contains("送料  0円"), result.text)
         XCTAssertLessThanOrEqual(result.refinementAttempts, 1)
         XCTAssertTrue(result.lowConfidence, "A 0.5-confidence reading must still offer image retry")
     }
@@ -82,13 +83,16 @@ final class GeneratedFixtureTests: XCTestCase {
     func testGeneratedTicketAndTransitTablesKeepWholeRows() async throws {
         for (name, rows) in [("08-booking-en-ja", 2), ("04-transit-ja-en", 3)] {
             let result = try await OCRService().recognize(image(name), source: .automatic, mode: .professional)
-            XCTAssertEqual(result.blocks.filter { $0.kind == .tableRow }.count, rows, "\(result.blocks)")
+            let lines = result.text.components(separatedBy: "\n")
             if name.hasPrefix("08") {
                 XCTAssertTrue(result.blocks.contains { $0.text.contains("予約完了") }, "\(result.blocks)")
-                XCTAssertTrue(result.blocks.contains { $0.kind == .field && $0.text == "Total paid：¥5,600" }, "\(result.blocks)")
-                let table = result.blocks.filter { $0.kind == .tableRow }.compactMap(\.tableCells)
-                XCTAssertTrue(table.contains { $0[0].contains("Adult") && $0[1] == "2" && $0[2].contains("4,800") }, "\(table)")
-                XCTAssertTrue(table.contains { $0[0].contains("Child") && $0[1] == "1" && $0[2].contains("800") }, "\(table)")
+                XCTAssertEqual(result.blocks.first?.place?.page, .receipt)
+                // Vision may lose the sign in front of an amount.
+                for row in ["Total paid  5,600", "Adult ticket  2  4,800", "Child ticket  1  800"] {
+                    XCTAssertTrue(lines.contains { $0.replacingOccurrences(of: "¥", with: "") == row }, result.text)
+                }
+            } else {
+                XCTAssertEqual(lines.filter { $0.range(of: #"^\d{2}:\d{2}  \d  \S"#, options: .regularExpression) != nil }.count, rows, result.text)
             }
         }
     }

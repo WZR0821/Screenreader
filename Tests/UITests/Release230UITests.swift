@@ -62,11 +62,8 @@ final class Release230UITests: XCTestCase {
     @MainActor func testImageLiftsTheTextOffEverySurface() {
         launch(["--fixture-image", "--fixture-layout", "--fixture-scene", "--fixture-reader-collapsed", "--fixture-delayed",
                 "--fixture-overlay-metrics"])
-        app.tabBars.buttons["翻译"].tap()
-        app.segmentedControls["translationModePicker"].buttons["识图"].tap()
-        let open = app.buttons["openCurrentImage"]
-        XCTAssertTrue(open.waitForExistence(timeout: 5))
-        open.tap()
+        app.selectTab("翻译")
+        app.switchTranslationMode("image")
         // While the answer is on its way the recognised lines are marked.
         let progress = app.descendants(matching: .any)["imageModuleProgress"].firstMatch
         XCTAssertTrue(progress.waitForExistence(timeout: 10))

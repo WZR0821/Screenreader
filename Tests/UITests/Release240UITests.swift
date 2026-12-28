@@ -40,23 +40,20 @@ final class Release240UITests: XCTestCase {
     @MainActor private func search(_ word: String) {
         let field = app.textFields["dictionarySearchField"]
         field.tap()
-        let clear = app.buttons["清除输入"]
+        let clear = app.buttons["clearDictionarySearch"].firstMatch
         if clear.exists { clear.tap() }
+        else if app.buttons["清除输入"].exists { app.buttons["清除输入"].tap() }
         field.typeText(word)
     }
 
-    /// Searches `word`, opens the first result and waits for the entry.
+    /// Searches `word`, opens the entry (waiting for single-hit hoist first per D1).
     @MainActor private func openEntry(_ word: String) {
-        search(word)
-        let result = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'dictionaryResult-'")).firstMatch
-        XCTAssertTrue(result.waitForExistence(timeout: 10), word)
-        result.tap()
-        XCTAssertTrue(app.staticTexts["dictionaryHeadword"].firstMatch.waitForExistence(timeout: 10), word)
+        app.openDictionaryEntry(word)
         XCTAssertTrue(app.descendants(matching: .any)["dictionarySenses"].firstMatch.waitForExistence(timeout: 10), word)
     }
 
     @MainActor private func back() {
-        app.navigationBars.buttons.element(boundBy: 0).tap()
+        app.returnToDictionaryHome()
         XCTAssertTrue(app.textFields["dictionarySearchField"].waitForExistence(timeout: 5))
     }
 
@@ -284,11 +281,11 @@ final class Release240UITests: XCTestCase {
         let editor = app.textViews["sourceEditor"]
         XCTAssertTrue(editor.waitForExistence(timeout: 10))
         editor.tap(); editor.typeText("The children were running home.")
-        let done = app.buttons["完成"].firstMatch
-        if done.waitForExistence(timeout: 2) { done.tap() }
-        app.buttons["translateButton"].tap()
+        app.dismissKeyboard()
+        app.buttons["translateButton"].firstMatch.tap()
+        app.openExpandedTranslationReader(timeout: 30)
         let lookUp = app.buttons["lookUpWords"]
-        XCTAssertTrue(lookUp.waitForExistence(timeout: 30))
+        XCTAssertTrue(lookUp.waitForExistence(timeout: 10))
         lookUp.tap()
         let token = app.descendants(matching: .any).matching(identifier: "dictionaryToken-4").firstMatch
         XCTAssertTrue(token.waitForExistence(timeout: 5))
@@ -334,7 +331,7 @@ final class Release240UITests: XCTestCase {
                       app.staticTexts["dictionaryTextStepTitle"].label)
         attach("240-词典字号设置-大")
 
-        app.navigationBars.buttons.element(boundBy: 0).tap()
+        app.goBack()
         XCTAssertEqual(settingsRowTitle(), "大")
 
         // Back to 标准 from the same page.
@@ -342,7 +339,7 @@ final class Release240UITests: XCTestCase {
         XCTAssertTrue(smaller.waitForExistence(timeout: 5))
         smaller.tap()
         XCTAssertTrue(waitUntil { abs(preview.frame.height - standard) < 2 }, "the preview is back: \(preview.frame.height)")
-        app.navigationBars.buttons.element(boundBy: 0).tap()
+        app.goBack()
         XCTAssertEqual(settingsRowTitle(), "标准")
     }
 
@@ -355,13 +352,14 @@ final class Release240UITests: XCTestCase {
         XCTAssertTrue(app.buttons["dictionaryTextSize"].firstMatch.exists, "the 字号 button is left of the star")
         XCTAssertTrue(app.buttons["openWordbook"].exists)
         let sizeButton = app.buttons["dictionaryTextSize"].firstMatch.frame, star = app.buttons["openWordbook"].frame
-        XCTAssertLessThan(sizeButton.maxX, star.minX + 1, "the 字号 button is on the left of 生词本")
+        XCTAssertLessThan(sizeButton.maxX, star.minX + 1, "the 字号 button is on the left of 收藏")
         attach("240-01-词典首页")
 
         // 最近查过: look two words up.
         for word in ["went", "食べる"] { openEntry(word); back() }
-        let clear = app.buttons["清除输入"]
+        let clear = app.buttons["clearDictionarySearch"].firstMatch
         if clear.exists { clear.tap() }
+        else if app.buttons["清除输入"].exists { app.buttons["清除输入"].tap() }
         if app.buttons["dictionaryHistory-go"].waitForExistence(timeout: 5) { attach("240-02-词典首页-最近查过") }
 
         // The entry at 标准, the bubble, and the tiles.
@@ -384,7 +382,7 @@ final class Release240UITests: XCTestCase {
             if app.staticTexts["dictionaryAIText"].firstMatch.waitForExistence(timeout: 20) { attach("240-06-词条页-详解") }
         }
 
-        // 生词本: save both words, then the list and the cards.
+        // 收藏: save both words, then verify list and 字号 button.
         let save = app.buttons["dictionarySaveWord"].firstMatch
         for _ in 0..<4 where !save.isHittable { app.swipeDown() }
         save.tap()
@@ -394,64 +392,47 @@ final class Release240UITests: XCTestCase {
         for _ in 0..<4 where !saveSecond.isHittable { app.swipeDown() }
         saveSecond.tap()
         back()
-        app.buttons["openWordbook"].tap()
-        let review = app.buttons["wordbookReview"]
-        if review.waitForExistence(timeout: 8) {
-            XCTAssertTrue(app.buttons["dictionaryTextSize"].firstMatch.exists, "the 生词本 page has the 字号 button")
-            attach("240-07-生词本")
-            review.tap()
-            let card = app.descendants(matching: .any)["reviewCard"].firstMatch
-            if card.waitForExistence(timeout: 5) {
-                attach("240-08-复习-正面")
-                card.tap()
-                sleep(1)
-                attach("240-09-复习-背面")
-                for _ in 0..<2 where app.buttons["reviewRemembered"].exists {
-                    app.buttons["reviewRemembered"].tap(); sleep(1)
-                }
-                if app.staticTexts["复习完了"].waitForExistence(timeout: 5) { attach("240-10-复习-完成") }
-            }
-            // The review covers the whole screen; 完成 or 关闭 closes it.
-            if app.buttons["完成"].exists { app.buttons["完成"].tap() }
-            else if app.buttons["关闭"].exists { app.buttons["关闭"].tap() }
+        app.buttons["openWordbook"].firstMatch.tap()
+        if app.staticTexts["收藏"].firstMatch.waitForExistence(timeout: 5) {
+            XCTAssertTrue(app.buttons["dictionaryTextSize"].firstMatch.exists, "the 收藏 page has the 字号 button")
+            attach("240-07-收藏")
+            app.buttons["favoritesBack"].firstMatch.tap()
         }
-        // (If the word book could not be reached with this launch, its pages are skipped.)
 
         // 查词 sheet: from a translation result, which starts on the 翻译 page.
         app.terminate()
         launch(dictionary: false)
-        if app.segmentedControls["translationModePicker"].waitForExistence(timeout: 10) { attach("240-11-翻译页") }
+        if app.buttons["translateButton"].firstMatch.waitForExistence(timeout: 10) { attach("240-11-翻译页") }
         let editor = app.textViews["sourceEditor"]
         if editor.waitForExistence(timeout: 5) {
             editor.tap(); editor.typeText("The children were running home.")
-            let done = app.buttons["完成"].firstMatch
-            if done.waitForExistence(timeout: 2) { done.tap() }
-            let translate = app.buttons["translateButton"]
+            app.dismissKeyboard()
+            let translate = app.buttons["translateButton"].firstMatch
             if translate.waitForExistence(timeout: 5) {
                 attach("240-11a-翻译页-有输入")
                 translate.tap()
-                let lookUp = app.buttons["lookUpWords"]
-                if lookUp.waitForExistence(timeout: 30) {
-                    lookUp.tap()
-                    let token = app.descendants(matching: .any).matching(identifier: "dictionaryToken-4").firstMatch
-                    if token.waitForExistence(timeout: 5) {
-                        token.tap()
-                        if app.staticTexts["dictionaryHeadword"].firstMatch.waitForExistence(timeout: 8) {
-                            XCTAssertTrue(app.buttons["dictionaryTextSize"].firstMatch.exists, "the 查词 sheet has the 字号 button")
-                            attach("240-12-查词弹窗")
+                if app.buttons["expandTranslationReader"].firstMatch.waitForExistence(timeout: 30) {
+                    app.buttons["expandTranslationReader"].firstMatch.tap()
+                    let lookUp = app.buttons["lookUpWords"]
+                    if lookUp.waitForExistence(timeout: 10) {
+                        lookUp.tap()
+                        let token = app.descendants(matching: .any).matching(identifier: "dictionaryToken-4").firstMatch
+                        if token.waitForExistence(timeout: 5) {
+                            token.tap()
+                            if app.staticTexts["dictionaryHeadword"].firstMatch.waitForExistence(timeout: 8) {
+                                XCTAssertTrue(app.buttons["dictionaryTextSize"].firstMatch.exists, "the 查词 sheet has the 字号 button")
+                                attach("240-12-查词弹窗")
+                            }
+                            let sheetDone = app.buttons["完成"].firstMatch
+                            if sheetDone.waitForExistence(timeout: 3) { sheetDone.tap() }
                         }
-                        // The sheet covers the tab bar: 完成 closes it, then back from 译文.
-                        let sheetDone = app.buttons["完成"].firstMatch
-                        if sheetDone.waitForExistence(timeout: 3) { sheetDone.tap() }
-                    }
-                    if app.navigationBars["译文"].waitForExistence(timeout: 3) {
                         attach("240-11b-译文页")
-                        app.navigationBars["译文"].buttons.element(boundBy: 0).tap()
+                        app.closeExpandedReaderIfOpen()
                     }
                 }
             }
         }
-        if app.segmentedControls["translationModePicker"].waitForExistence(timeout: 5) { attach("240-11c-翻译页-有记录") }
+        if app.buttons["translateButton"].firstMatch.waitForExistence(timeout: 5) { attach("240-11c-翻译页-有记录") }
 
         // The other tabs.
         app.tabBars.buttons["设置"].tap()
@@ -463,7 +444,7 @@ final class Release240UITests: XCTestCase {
         attach("240-14-外观与阅读")
         app.descendants(matching: .any)["dictionaryTextSizeSettingsLink"].firstMatch.tap()
         if app.descendants(matching: .any)["dictionaryTextPreview"].firstMatch.waitForExistence(timeout: 5) { attach("240-15-词典字号设置") }
-        app.navigationBars.buttons.element(boundBy: 0).tap()
+        app.goBack()
         let appearance = app.descendants(matching: .any)["appearanceSettingsLink"].firstMatch
         if appearance.waitForExistence(timeout: 5) {
             appearance.tap()
@@ -471,23 +452,19 @@ final class Release240UITests: XCTestCase {
             attach("240-16-外观与颜色")
         }
 
-        // 识图: its bar floats over the bottom of the picture.
+        // 识图: inline inside 翻译 with floating glass bar over the bottom of the picture.
         app.terminate()
         launch(["--fixture-image", "--fixture-layout", "--fixture-scene", "--fixture-reader-collapsed", "--fixture-delayed"],
                dictionary: false)
-        app.tabBars.buttons["翻译"].tap()
-        app.segmentedControls["translationModePicker"].buttons["识图"].tap()
-        let open = app.buttons["openCurrentImage"]
-        if open.waitForExistence(timeout: 5) {
-            open.tap()
-            if app.descendants(matching: .any)["imageModuleProgress"].firstMatch.waitForExistence(timeout: 10) {
-                Thread.sleep(forTimeInterval: 1.0)
-                attach("240-17-识图-识别中")
-            }
-            if app.buttons["imageModuleRead"].waitForExistence(timeout: 60) {
-                Thread.sleep(forTimeInterval: 1.5)
-                attach("240-18-识图-结果")
-            }
+        app.selectTab("翻译")
+        app.switchTranslationMode("image")
+        if app.descendants(matching: .any)["imageModuleProgress"].firstMatch.waitForExistence(timeout: 10) {
+            Thread.sleep(forTimeInterval: 1.0)
+            attach("240-17-识图-识别中")
+        }
+        if app.buttons["imageModuleRead"].waitForExistence(timeout: 60) {
+            Thread.sleep(forTimeInterval: 1.5)
+            attach("240-18-识图-结果")
         }
     }
 }

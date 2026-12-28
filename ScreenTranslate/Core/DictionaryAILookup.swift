@@ -179,19 +179,69 @@ enum DictionaryAILookup {
 }
 
 /// One row of 最近查过: enough to show the word without looking it up again.
+/// Backward-compatible with older records that omitted `date` or `partOfSpeech`.
 struct DictionaryHistoryItem: Codable, Identifiable, Equatable, Sendable {
     /// The entry's id ("ai:…" for AI 查词).
     var id: String
     var headword: String
     var reading: String?
+    var partOfSpeech: String?
     var meaning: String
     var viaAI: Bool
-    var date: Date
+    /// `nil` for legacy entries recorded before timestamps existed (UI hides timestamp when nil).
+    var date: Date?
 
-    init(_ entry: DictionaryEntry, date: Date = Date()) {
-        id = entry.id; headword = entry.headword; reading = entry.reading
-        meaning = entry.senses.prefix(2).map { $0.text.isEmpty ? $0.english.prefix(2).joined(separator: "; ") : $0.text }
-            .filter { !$0.isEmpty }.joined(separator: "；")
-        viaAI = entry.isAIEntry; self.date = date
+    private enum CodingKeys: String, CodingKey {
+        case id, headword, reading, partOfSpeech, meaning, viaAI, date
+    }
+
+    init(
+        id: String,
+        headword: String,
+        reading: String? = nil,
+        partOfSpeech: String? = nil,
+        meaning: String,
+        viaAI: Bool = false,
+        date: Date? = Date()
+    ) {
+        self.id = id
+        self.headword = headword
+        self.reading = reading
+        self.partOfSpeech = partOfSpeech
+        self.meaning = meaning
+        self.viaAI = viaAI
+        self.date = date
+    }
+
+    init(_ entry: DictionaryEntry, date: Date? = Date()) {
+        id = entry.id
+        headword = entry.headword
+        reading = entry.reading
+        let firstPOS = entry.senses.first?.pos.trimmingCharacters(in: .whitespacesAndNewlines)
+        partOfSpeech = (firstPOS?.isEmpty == false) ? firstPOS : nil
+        let rawPieces = entry.senses.prefix(3).flatMap { sense -> [String] in
+            if !sense.text.isEmpty {
+                return sense.text
+                    .components(separatedBy: "；")
+                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .filter { !$0.isEmpty }
+            }
+            let joined = sense.english.prefix(2).joined(separator: "; ")
+            return joined.isEmpty ? [] : [joined]
+        }
+        meaning = rawPieces.prefix(3).joined(separator: "；")
+        viaAI = entry.isAIEntry
+        self.date = date
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        headword = try c.decode(String.self, forKey: .headword)
+        reading = try c.decodeIfPresent(String.self, forKey: .reading)
+        partOfSpeech = try c.decodeIfPresent(String.self, forKey: .partOfSpeech)
+        meaning = try c.decodeIfPresent(String.self, forKey: .meaning) ?? ""
+        viaAI = try c.decodeIfPresent(Bool.self, forKey: .viaAI) ?? false
+        date = try c.decodeIfPresent(Date.self, forKey: .date)
     }
 }

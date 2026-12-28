@@ -160,12 +160,10 @@ struct TranslationBlockReviewView: View {
                                 editing = nil; model.retranslate(using: store, commit: commit)
                             } label: {
                                 Text(model.isTable ? "仅重译这一行" : "仅重译这一段")
-                                    .font(.body.weight(.semibold)).foregroundStyle(theme.onAccent)
-                                    .frame(maxWidth: .infinity, minHeight: 28)
-                            }.buttonStyle(.borderedProminent).controlSize(.large)
-                                .buttonBorderShape(.roundedRectangle(radius: 16))
-                                .disabled(model.correctedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                                .accessibilityIdentifier("retranslateBlock").transition(.lift)
+                            }
+                            .buttonStyle(LinePrimaryButtonStyle(height: 58, cornerRadius: 20, fontSize: 19, variant: .primary, fullWidth: true))
+                            .disabled(model.correctedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            .accessibilityIdentifier("retranslateBlock").transition(.lift)
                         }
                     }.padding(.horizontal, 20).padding(.vertical, 12).frame(maxWidth: .infinity).floatingBar()
                         .motion(Motion.standard, value: model.busy)

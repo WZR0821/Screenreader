@@ -87,10 +87,9 @@ final class JapaneseTests: XCTestCase {
             .init(text: "紅茶", x: 0.06, y: 0.5, width: 0.12, height: 0.02, confidence: 1),
             .init(text: "400円（税抜）", x: 0.66, y: 0.5, width: 0.28, height: 0.02, confidence: 1)]
         let blocks = OCRLayout.readingBlocks(rows)
-        XCTAssertEqual(blocks.count, 2)
-        XCTAssertTrue(blocks[0].text.contains("コーヒー") && blocks[0].text.contains("450円（税込）"))
-        XCTAssertTrue(blocks[1].text.contains("紅茶") && blocks[1].text.contains("400円（税抜）"))
-        XCTAssertFalse(blocks[0].text.contains("400")); XCTAssertFalse(blocks[1].text.contains("450"))
+        XCTAssertEqual(blocks.map(\.text), ["コーヒー", "450円（税込）", "紅茶", "400円（税抜）"])
+        XCTAssertEqual(blocks.map(\.place?.row), [0, 0, 1, 1])
+        XCTAssertEqual(blocks[1].place?.line, blocks[3].place?.line)
     }
 
     func testDateReviewRequiresExplicitContextTwoMatchingReadingsAndValidCalendarDate() {

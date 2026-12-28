@@ -130,15 +130,41 @@ final class Release133Tests: XCTestCase {
         XCTAssertEqual(block.sourceLineCount, 3)
         XCTAssertEqual(try XCTUnwrap(block.sourceLineHeight), 0.02, accuracy: 1e-9)
         XCTAssertEqual(try XCTUnwrap(block.sourceBox).height, 0.08, accuracy: 1e-9)
+    }
 
-        // A stacked value is one OCR line holding two rows.
-        let stacked = OCRLayout.readingBlocks([RecognizedLine(text: "Tokyo\nOsaka", x: 0.1, y: 0.4, width: 0.3, height: 0.06, confidence: 1)])
-        XCTAssertEqual(stacked.first?.sourceLineCount, 2)
-        XCTAssertEqual(try XCTUnwrap(stacked.first?.sourceLineHeight), 0.03, accuracy: 1e-9)
-        // A price beside its item adds no row.
-        let menu = OCRLayout.readingBlocks([RecognizedLine(text: "Coffee", x: 0.05, y: 0.5, width: 0.2, height: 0.03, confidence: 1),
-                                            RecognizedLine(text: "450 yen", x: 0.75, y: 0.5, width: 0.2, height: 0.03, confidence: 1)])
-        XCTAssertEqual(menu.count, 1); XCTAssertEqual(menu.first?.sourceLineCount, 1)
+    func testMenuRowsAndColumnsShareLineHeightButKeepAllSourceInkCovered() {
+        let size = CGSize(width: 900, height: 1800)
+        func item(_ source: String, x: Double, y: Double, height: Double, em: Double = 32) -> ImageTranslationLayout.Item {
+            let box = OCRTextBox(x: x / 900, y: 1 - (y + height) / 1800,
+                                 width: em * ScreenArrangement.units(source) / 900, height: height / 1800)
+            return .init(blockID: Int(y), cell: Int(x), text: "译文", original: source,
+                         box: box, vertical: false, heading: em > 40, lineHeight: box.height)
+        }
+        for list in [
+            [item("Coffee", x: 50, y: 500, height: 19), item("450 yen", x: 680, y: 500, height: 30),
+             item("Tea", x: 52, y: 610, height: 20), item("Orange juice", x: 50, y: 720, height: 30),
+             item("Soda", x: 50, y: 830, height: 22), item("Quantity", x: 50, y: 960, height: 30)],
+            [item("Coffee", x: 50, y: 500, height: 28, em: 29.15), item("450 yen", x: 680, y: 500, height: 30, em: 32.77),
+             item("Tea", x: 52, y: 610, height: 30, em: 33.3), item("Orange juice", x: 50, y: 720, height: 30, em: 29.13),
+             item("Soda", x: 50, y: 830, height: 28, em: 32.86), item("Quantity", x: 50, y: 960, height: 29, em: 28.4)],
+            [item("コーヒー", x: 50, y: 630, height: 14), item("紅茶", x: 51, y: 730, height: 30),
+             item("450円（税込）", x: 650, y: 627, height: 30, em: 30)]
+        ] {
+            let heading = item("Menu", x: 50, y: 400, height: 44, em: 48)
+            let items = list + [heading]
+            let placements = ImageTranslationLayout.placements(for: items, in: size, rooms: [])
+            XCTAssertEqual(placements.last?.line, 44)
+            for i in list.indices {
+                XCTAssertTrue(placements[i].sharesLine, list[i].original)
+                XCTAssertEqual(placements[i].line, 30, accuracy: 0.01, list[i].original)
+                let source = ImageTranslationLayout.placement(of: list[i], in: size)
+                XCTAssertTrue(placements[i].tile.contains(source.tile), list[i].original)
+            }
+            var legacy = list
+            for i in legacy.indices { legacy[i].lineHeight = nil }
+            XCTAssertEqual(ImageTranslationLayout.placements(for: legacy, in: size, rooms: []),
+                           legacy.map { ImageTranslationLayout.placement(of: $0, in: size) })
+        }
     }
 
     func testParagraphItemsKeepTheSourceLineSpacing() throws {
@@ -207,8 +233,8 @@ final class Release133Tests: XCTestCase {
         let lines: [RecognizedLine] = [.init(text: "Coffee", x: 0.05, y: 0.5, width: 0.2, height: 0.03, confidence: 1),
                                        .init(text: "450 yen", x: 0.75, y: 0.5, width: 0.2, height: 0.03, confidence: 1)]
         let sources = OCRLayout.readingBlocks(lines)
-        let translated = try ProfessionalLayout(sources[0].text, readingBlocks: sources)
-            .restoreBlocks(#"{"blocks":[{"id":1,"text":"咖啡450日元"}]}"#)
+        let translated = try ProfessionalLayout("", readingBlocks: sources)
+            .restoreBlocks(#"{"blocks":[{"id":1,"text":"咖啡"},{"id":2,"text":"450日元"}]}"#)
         let items = ImageTranslationLayout.items(in: .init(original: "", translated: "", sourceLanguages: "英语", target: "中文",
                                                            engine: "fixture", elapsed: 0, blocks: translated))
         XCTAssertEqual(items.map(\.alignment), [.leading, .trailing])

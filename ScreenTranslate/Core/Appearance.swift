@@ -10,11 +10,11 @@ enum AccentTheme: String, Codable, CaseIterable, Identifiable {
     case graphite, blue, terracotta, olive, rose, custom
     var id: String { rawValue }
     var title: String {
-        switch self { case .graphite: return "石墨"; case .blue: return "海蓝"; case .terracotta: return "陶土";
+        switch self { case .graphite: return "石墨"; case .blue: return "深蓝"; case .terracotta: return "陶土";
         case .olive: return "橄榄"; case .rose: return "莓红"; case .custom: return "自定义" }
     }
     var color: ThemeRGB {
-        switch self { case .graphite: return .hex(0x343432); case .blue: return .hex(0x007AFF)
+        switch self { case .graphite: return .hex(0x343432); case .blue: return .hex(0x294A63)
         case .terracotta: return .hex(0x975439); case .olive: return .hex(0x596645)
         case .rose: return .hex(0x944E64); case .custom: return .hex(0x28465E) }
     }
@@ -25,6 +25,8 @@ struct ThemeRGB: Codable, Equatable {
     static func hex(_ value: Int) -> Self {
         .init(red: Double((value >> 16) & 255) / 255, green: Double((value >> 8) & 255) / 255, blue: Double(value & 255) / 255)
     }
+    static let splitScanLine = ThemeRGB.hex(0xEDA03A)
+    static let splitUpperText = ThemeRGB.hex(0xF6F2EA)
     var normalized: Self {
         func clamp(_ v: Double) -> Double { v.isFinite ? min(1, max(0, v)) : 0 }
         return .init(red: clamp(red), green: clamp(green), blue: clamp(blue))
@@ -36,6 +38,26 @@ struct ThemeRGB: Codable, Equatable {
     }
     func contrast(with other: Self) -> Double {
         (max(luminance, other.luminance) + 0.05) / (min(luminance, other.luminance) + 0.05)
+    }
+    /// Contrast of `#F6F2EA` at 70% opacity composited over this background.
+    var upperSecondaryContrast: Double {
+        let ink = Self.hex(0xF6F2EA)
+        let bg = normalized
+        let blended = Self(
+            red: ink.red * 0.7 + bg.red * 0.3,
+            green: ink.green * 0.7 + bg.green * 0.3,
+            blue: ink.blue * 0.7 + bg.blue * 0.3
+        )
+        return blended.contrast(with: bg)
+    }
+    /// Darkens bright theme colours until secondary upper text (`#F6F2EA` at 70%)
+    /// reaches at least 4.5:1 contrast, preserving hue.
+    var upperSurface: Self {
+        var value = normalized
+        for _ in 0..<80 where value.upperSecondaryContrast < 4.5 {
+            value = Self(red: value.red * 0.92, green: value.green * 0.92, blue: value.blue * 0.92)
+        }
+        return value
     }
     func accessible(on background: Self) -> Self {
         var value = normalized
@@ -99,7 +121,7 @@ enum WebFonts {
 
     /// Han, kana, CJK punctuation and full-width forms. General punctuation
     /// (“ ” …) is left to the system font, as before.
-    private static let han = "U+2E80-2FDF, U+3000-30FF, U+3100-312F, U+3190-31FF, U+3200-33FF, U+3400-4DBF, U+4E00-9FFF, U+F900-FAFF, U+FE30-FE4F, U+FF00-FFEF, U+20000-2FA1F"
+    private static let han = "U+203B, U+2E80-2FDF, U+3000-30FF, U+3100-312F, U+3190-31FF, U+3200-33FF, U+3400-4DBF, U+4E00-9FFF, U+F900-FAFF, U+FE30-FE4F, U+FF00-FFEF, U+20000-2FA1F"
     private static let hangul = "U+1100-11FF, U+3130-318F, U+A960-A97F, U+AC00-D7AF, U+D7B0-D7FF"
 
     /// The sans-serif CJK families with a comma after them, to start a font list.
@@ -160,7 +182,9 @@ struct ReaderPreferences: Codable, Equatable {
     var showOriginal = false
     var showJapaneseFurigana = false
     var cardCompactScale: Bool?
-    var cardScale: Double { cardCompactScale == false ? 1 : 0.95 }
+    /// 3.0.0 (53): 95% still read large in the popup; 88% is 15 pt at the standard size.
+    static let compactCardScale = 0.88
+    var cardScale: Double { cardCompactScale == false ? 1 : Self.compactCardScale }
 
     // Each fallback starts from the chosen base, never the previous scaled size.
     func cardPoints(dynamic: Double, cap: Double? = nil) -> (translation: Double, original: Double) {
@@ -168,6 +192,9 @@ struct ReaderPreferences: Codable, Equatable {
         let points = max(12, base * cardScale * dynamic)
         return (points, max(11, points * 0.82))
     }
+
+    /// The reader's own choice of paragraph spacing, 1 as designed.
+    var spacingScale: Double { min(1.8, max(0.5, paragraphSpacing / 14)) }
     var font: ReaderFont = .system
     var emphasized = false
     var customFontSize: Double?

@@ -7,11 +7,12 @@ final class FuriganaUITests: XCTestCase {
         app.launch()
         let toggle = app.buttons["translationFuriganaToggle"]
         XCTAssertFalse(toggle.exists)
-        app.buttons["targetLanguagePicker"].tap(); app.buttons["日语"].tap()
+        app.pickLanguages(targetCode: "ja")
         let editor = app.textViews["sourceEditor"]
         editor.tap(); editor.typeText("Hello, world. This is a translation.")
-        app.buttons["完成"].tap()
+        app.dismissKeyboard()
         app.buttons["translateButton"].tap()
+        app.openExpandedTranslationReader(timeout: 15)
         let result = app.staticTexts["translationResult"]
         XCTAssertTrue(result.waitForExistence(timeout: 15))
         let plain = result.label
@@ -32,7 +33,7 @@ final class FuriganaUITests: XCTestCase {
         let plainHeight = result.frame.height
         app.selectTab("设置")
         changeFurigana(app, from: "0", to: "1")
-        let sizePreset = app.segmentedControls["readerTextSizePicker"]
+        let sizePreset = app.descendants(matching: .any)["readerTextSizePicker"].firstMatch
         revealSetting(app, sizePreset, towardTop: true)
         sizePreset.buttons["较大"].tap()
         capture(app, "日语注音-设置与预览")
@@ -41,7 +42,7 @@ final class FuriganaUITests: XCTestCase {
         expectation(for: NSPredicate(format: "value == '假名注音已开启'"), evaluatedWith: result)
         waitForExpectations(timeout: 10)
         XCTAssertGreaterThan(result.frame.height, plainHeight, "Saved text size applies immediately to the reading page")
-        app.navigationBars["译文"].buttons.element(boundBy: 0).tap()
+        app.closeExpandedReaderIfOpen()
         app.openTranslationHistory()
         let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'historyRow-'"))
         XCTAssertEqual(rows.count, 1, "Changing a reading preference must not create another translation")
@@ -95,7 +96,9 @@ final class FuriganaUITests: XCTestCase {
             var dragDown = towardTop
             if element.exists {
                 let frame = element.frame
-                let top = app.navigationBars.firstMatch.frame.maxY + 8
+                let splitLine = app.descendants(matching: .any)["splitOrangeLine"].firstMatch
+                let navBar = app.navigationBars.firstMatch
+                let top = (splitLine.exists ? splitLine.frame.maxY : (navBar.exists ? navBar.frame.maxY : 120)) + 8
                 let bottom = app.tabBars.firstMatch.frame.minY - 8
                 if frame.minY >= top && frame.maxY <= bottom && element.isHittable { return }
                 if !frame.isEmpty { dragDown = frame.minY < top }

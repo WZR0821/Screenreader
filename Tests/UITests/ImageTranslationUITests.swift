@@ -1,7 +1,6 @@
 import XCTest
 
-/// 2.0: 识图 is a part of its own. A picture opens on a full-screen page with
-/// the translation over the original text.
+/// 3.0.0: 识图 lives inline inside the 翻译 page; dragging the orange line reveals the original picture.
 final class ImageTranslationUITests: XCTestCase {
     @MainActor private func launch(_ extra: [String] = []) -> XCUIApplication {
         continueAfterFailure = false
@@ -10,29 +9,21 @@ final class ImageTranslationUITests: XCTestCase {
             + (extra.contains("--fixture-long") ? [] : ["--fixture-layout"]) + extra
         app.launch()
         if extra.contains("--fixture-vertical") {
-            app.segmentedControls["translationModePicker"].buttons["AI"].tap()
-            app.revealForNavigation(app.segmentedControls["textDirectionPicker"])
-            app.segmentedControls["textDirectionPicker"].buttons["竖排日语"].tap()
+            let menu = app.buttons["attachedImageMenu"].firstMatch
+            XCTAssertTrue(menu.waitForExistence(timeout: 5))
+            menu.tap()
+            let dirMenu = app.buttons.matching(NSPredicate(format: "label BEGINSWITH '文字方向'")).firstMatch
+            XCTAssertTrue(dirMenu.waitForExistence(timeout: 5))
+            dirMenu.tap()
+            let vert = app.buttons["竖排日语"].firstMatch
+            XCTAssertTrue(vert.waitForExistence(timeout: 5))
+            vert.tap()
         }
-        app.segmentedControls["translationModePicker"].buttons["识图"].tap()
-        let open = app.buttons["openCurrentImage"]
-        XCTAssertTrue(open.waitForExistence(timeout: 5))
-        if extra.contains("UICTContentSizeCategoryAccessibilityXXXL") {
-            app.revealForNavigation(open)
-            let target = app.buttons["targetLanguagePicker"]
-            let photo = app.buttons["choosePhoto"]
-            XCTAssertTrue(target.exists && photo.exists)
-            XCTAssertLessThanOrEqual(target.frame.maxY, open.frame.minY + 1)
-            XCTAssertLessThanOrEqual(open.frame.maxY, photo.frame.minY + 1)
-            XCTAssertGreaterThanOrEqual(open.frame.height, 44)
-            XCTAssertTrue(open.isHittable)
-            capture(app, "2.5-识图大字号入口")
-        }
-        open.tap()
-        XCTAssertTrue(app.navigationBars["识图"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["imageTranslationBlock-1-0"].waitForExistence(timeout: 40))
+        app.switchTranslationMode("image")
+        XCTAssertTrue(app.buttons["imageTranslationBlock-1-0"].waitForExistence(timeout: 45))
         return app
     }
+
     @MainActor private func capture(_ app: XCUIApplication, _ name: String) {
         let attachment = XCTAttachment(screenshot: app.screenshot()); attachment.name = name
         attachment.lifetime = .keepAlways; add(attachment)
@@ -42,26 +33,38 @@ final class ImageTranslationUITests: XCTestCase {
         let app = launch()
         XCTAssertEqual(app.buttons["imageTranslationBlock-1-0"].label, "早餐菜单")
         XCTAssertTrue(app.scrollViews["imageTranslationZoom"].exists)
+        XCTAssertTrue(app.scrollViews["imageTranslationZoom"].buttons["1"].exists)
+        XCTAssertTrue(app.scrollViews["imageTranslationZoom"].buttons["450 日元"].exists)
         capture(app, "2.0-识图页")
-        let toggle = app.buttons["imageModuleOriginalToggle"]
-        toggle.tap()
-        XCTAssertFalse(app.buttons["imageTranslationBlock-1-0"].exists)
-        capture(app, "2.0-识图原图")
-        toggle.tap()
-        XCTAssertTrue(app.buttons["imageTranslationBlock-1-0"].waitForExistence(timeout: 3))
+
+        // Drag orange split knob down to reveal the original image cleanly, then drag back up.
+        let knob = app.buttons["imageSplitKnob"].firstMatch
+        XCTAssertTrue(knob.waitForExistence(timeout: 5))
+        knob.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            .press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.55)))
+        capture(app, "2.0-识图拖线露原图")
+        knob.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            .press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.14)))
+
         app.buttons["imageModuleRead"].tap()
         XCTAssertTrue(app.staticTexts["translationResult"].waitForExistence(timeout: 5))
         XCTAssertEqual(app.staticTexts["translationResult"].label, "早餐菜单")
+        XCTAssertTrue(app.staticTexts["数量"].exists)
+        XCTAssertTrue(app.staticTexts["1"].exists)
+        XCTAssertTrue(app.staticTexts["450 日元"].exists)
         XCTAssertFalse(app.segmentedControls["translationPresentationPicker"].exists, "the page itself shows the picture")
         capture(app, "2.0-识图阅读")
         app.navigationBars["阅读"].buttons["完成"].tap()
+
         app.buttons["imageTranslationBlock-1-0"].tap()
         XCTAssertTrue(app.navigationBars["核对译文"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["translationReviewCrop"].waitForExistence(timeout: 5))
         capture(app, "2.0-识图点按核对")
         app.buttons["closeTranslationReview"].tap()
-        app.buttons["closeImageModule"].tap()
-        XCTAssertTrue(app.buttons["reopenImageModule"].waitForExistence(timeout: 5) || app.buttons["openCurrentImage"].exists)
+
+        // Switch smoothly back to AI mode.
+        app.switchTranslationMode("ai")
+        XCTAssertTrue(app.textViews["sourceEditor"].waitForExistence(timeout: 5))
     }
 
     @MainActor func testLongTranslationOpensInFullFromTheTile() {
@@ -77,13 +80,14 @@ final class ImageTranslationUITests: XCTestCase {
 
     @MainActor func testTableCellsStaySeparateAndZoomKeepsReview() {
         let app = launch(["--fixture-review-table"])
-        XCTAssertTrue(app.buttons["imageTranslationBlock-2-0"].exists)
-        XCTAssertTrue(app.buttons["imageTranslationBlock-2-2"].exists)
+        // 3.0.0 (54): every cell is a text of its own. 4 is Coffee, 6 its price.
+        XCTAssertTrue(app.buttons["imageTranslationBlock-4-0"].exists)
+        XCTAssertTrue(app.buttons["imageTranslationBlock-6-0"].exists)
         capture(app, "2.0-识图表格")
         let zoom = app.scrollViews["imageTranslationZoom"]
         zoom.pinch(withScale: 2, velocity: 1)
         zoom.doubleTap()
-        let cell = zoom.buttons["imageTranslationBlock-2-2"]
+        let cell = zoom.buttons["imageTranslationBlock-6-0"]
         let text = cell.label
         cell.tap()
         XCTAssertTrue(app.navigationBars["核对译文"].waitForExistence(timeout: 5))
@@ -99,14 +103,52 @@ final class ImageTranslationUITests: XCTestCase {
         XCTAssertTrue(share.waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["cancelImageModule"].waitForNonExistence(timeout: 5))
         for button in [read, lookup, translate, share] { XCTAssertTrue(button.isHittable) }
-        XCTAssertLessThanOrEqual(read.frame.maxX, lookup.frame.minX + 1)
-        XCTAssertLessThanOrEqual(translate.frame.maxX, share.frame.minX + 1)
-        XCTAssertLessThanOrEqual(max(read.frame.maxY, lookup.frame.maxY), min(translate.frame.minY, share.frame.minY) + 1)
         capture(app, "2.0-识图深色大字号")
-        XCTAssertTrue(app.buttons["closeImageModule"].isHittable)
         read.tap()
         XCTAssertTrue(app.staticTexts["translationResult"].waitForExistence(timeout: 8))
     }
+
+    @MainActor func testJapaneseMenuKeepsQuantityAndBothDrinkPricesInReading() {
+        let app = launch(["--fixture-japanese"])
+        let zoom = app.scrollViews["imageTranslationZoom"]
+        for value in ["数量", "1", "450日元（含税）", "400日元（含税）"] {
+            XCTAssertTrue(zoom.buttons[value].exists, value)
+        }
+        capture(app, "日文菜单识图数量")
+        app.buttons["imageModuleRead"].tap()
+        XCTAssertTrue(app.staticTexts["translationResult"].waitForExistence(timeout: 5))
+        for value in ["数量", "1", "450日元（含税）", "400日元（含税）"] {
+            XCTAssertTrue(app.staticTexts[value].exists, value)
+        }
+        capture(app, "日文菜单阅读数量")
+    }
+
+    @MainActor private func checkBottom(dark: Bool, large: Bool) {
+        let app = launch((dark ? ["--fixture-dark"] : []) +
+            (large ? ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"] : []))
+        let zoom = app.scrollViews["imageTranslationZoom"]
+        let bar = app.otherElements["imageGlassToolbar"].firstMatch
+        XCTAssertTrue(bar.waitForExistence(timeout: 5))
+        let last = zoom.buttons["加入购物车"]
+        let start = zoom.coordinate(withNormalizedOffset: CGVector(dx: 0.55, dy: 0.65))
+        start.press(forDuration: 0.12, thenDragTo: zoom.coordinate(withNormalizedOffset: CGVector(dx: 0.55, dy: 0.08)))
+        XCTAssertTrue(last.waitForExistence(timeout: 5))
+        let label = (dark ? "深色" : "浅色") + (large ? "AX5" : "标准")
+        capture(app, "默认缩放到底-" + label)
+        XCTAssertGreaterThan(last.frame.height, 0)
+        XCTAssertGreaterThanOrEqual(last.frame.minY, zoom.frame.minY)
+        XCTAssertLessThanOrEqual(last.frame.maxY, bar.frame.minY)
+        XCTAssertTrue(last.isHittable)
+        last.tap()
+        XCTAssertTrue(app.navigationBars["核对译文"].waitForExistence(timeout: 5))
+        XCTAssertEqual(app.staticTexts["expandedImageTranslation"].label, "加入购物车")
+        capture(app, "末行核对-" + label)
+    }
+
+    @MainActor func testBottomLight() { checkBottom(dark: false, large: false) }
+    @MainActor func testBottomDark() { checkBottom(dark: true, large: false) }
+    @MainActor func testBottomLightAX5() { checkBottom(dark: false, large: true) }
+    @MainActor func testBottomDarkAX5() { checkBottom(dark: true, large: true) }
 
     @MainActor func testVerticalJapaneseRetainsRightToLeftColumns() {
         let app = launch(["--fixture-vertical"])

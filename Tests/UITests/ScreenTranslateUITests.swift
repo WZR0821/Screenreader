@@ -8,17 +8,19 @@ final class ScreenTranslateUITests: XCTestCase {
         app.launchArguments = ["--ui-test"] + (error ? ["--fixture-error"] : []) + extra
         app.launch()
     }
-    @MainActor private func translate(_ text: String) {
+
+    @MainActor private func translate(_ text: String, openReader: Bool = true) {
         let editor = app.textViews["sourceEditor"]
         XCTAssertTrue(editor.waitForExistence(timeout: 10))
-        if !editor.isHittable { app.swipeUp() }
         editor.tap(); editor.typeText(text)
-        if app.keyboards.buttons["完成"].exists { app.keyboards.buttons["完成"].tap() }
-        else if app.buttons["完成"].exists { app.buttons["完成"].tap() }
-        app.swipeUp()
-        let button = app.buttons["translateButton"]
+        app.dismissKeyboard()
+        let button = app.buttons["translateButton"].firstMatch
         XCTAssertTrue(button.waitForExistence(timeout: 5)); button.tap()
+        if openReader {
+            app.openExpandedTranslationReader(timeout: 20)
+        }
     }
+
     @MainActor func testTextTranslationShowsResultAndRecentResult() {
         launch()
         translate("Hello, world!")
@@ -27,18 +29,21 @@ final class ScreenTranslateUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["translationResult"].isHittable, "Translation should scroll into view automatically")
         attach("译文界面")
         app.openTranslationHistory()
-        XCTAssertTrue(app.navigationBars["翻译记录"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.waitForPage("翻译记录", timeout: 5))
         app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'historyRow-'")).firstMatch.tap()
-        XCTAssertTrue(app.staticTexts["translationResult"].exists)
+        XCTAssertTrue(app.staticTexts["translationResult"].waitForExistence(timeout: 5))
     }
 
     @MainActor func testProfessionalScreenshotHasTypedLayoutAndRequestsFreshRetranslation() {
         launch(extra: ["--fixture-image", "--fixture-layout"])
-        app.buttons["translateButton"].tap()
+        app.buttons["translateButton"].firstMatch.tap()
+        app.openExpandedTranslationReader(timeout: 25)
         app.showReadingPresentation()
         XCTAssertTrue(app.staticTexts["translationResult"].waitForExistence(timeout: 25))
         XCTAssertEqual(app.staticTexts["translationResult"].label, "早餐菜单")
         XCTAssertTrue(app.staticTexts["说明"].exists)
+        XCTAssertTrue(app.staticTexts["数量"].exists)
+        XCTAssertTrue(app.staticTexts["1"].exists)
         XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "450")).firstMatch.exists)
         attach("专业排版首屏-1.8")
         let last = app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "加入购物车")).firstMatch
@@ -61,10 +66,14 @@ final class ScreenTranslateUITests: XCTestCase {
 
     @MainActor func testJapaneseMenuShowsItemPricesConditionsAndLastButton() {
         launch(extra: ["--fixture-image", "--fixture-japanese"])
-        app.buttons["translateButton"].tap()
+        app.buttons["translateButton"].firstMatch.tap()
+        app.openExpandedTranslationReader(timeout: 30)
         app.showReadingPresentation()
         XCTAssertTrue(app.staticTexts["translationResult"].waitForExistence(timeout: 30))
         XCTAssertEqual(app.staticTexts["translationResult"].label, "午餐菜单")
+        XCTAssertTrue(app.staticTexts["数量"].exists)
+        XCTAssertTrue(app.staticTexts["1"].exists)
+        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "400日元")).firstMatch.exists)
         XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "不加酱汁")).firstMatch.exists)
         XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "450日元")).firstMatch.exists)
         attach("日语菜单App首屏-1.9")
@@ -77,15 +86,19 @@ final class ScreenTranslateUITests: XCTestCase {
 
     @MainActor func testJapaneseVisualMenuHasSectionsAndReadableOriginal() {
         launch(extra: ["--fixture-image", "--fixture-japanese"])
-        // 2.0: 看图讲解 is 让 AI 看图 in the AI part.
-        app.revealForNavigation(app.buttons["retryVisualMode"]); app.buttons["retryVisualMode"].tap()
+        // 3.0: 看图讲解 lives in the attached image context menu.
+        let menu = app.buttons["attachedImageMenu"].firstMatch
+        XCTAssertTrue(menu.waitForExistence(timeout: 5))
+        menu.tap()
+        let look = app.buttons["发图给 AI 讲解"].firstMatch
+        XCTAssertTrue(look.waitForExistence(timeout: 5))
+        look.tap()
         XCTAssertTrue(app.staticTexts["translationResult"].waitForExistence(timeout: 30))
         XCTAssertEqual(app.staticTexts["translationResult"].label, "文字大意")
         attach("日语识图App首屏-1.9")
         let heading = app.staticTexts["画面大意"]
         for _ in 0..<8 where !heading.isHittable { app.swipeUp() }
         XCTAssertTrue(heading.isHittable)
-        // The header's 原文 button (对照原文) shows the source.
         let original = app.buttons["originalPairsToggle"]
         for _ in 0..<5 where !original.isHittable { app.swipeDown() }
         XCTAssertTrue(original.isHittable); original.tap()
@@ -97,7 +110,8 @@ final class ScreenTranslateUITests: XCTestCase {
 
     @MainActor func testUncertainOCRCanRetryInVisualMode() {
         launch(extra: ["--fixture-image", "--fixture-uncertain"])
-        app.buttons["translateButton"].tap()
+        app.buttons["translateButton"].firstMatch.tap()
+        app.openExpandedTranslationReader(timeout: 25)
         app.showReadingPresentation()
         XCTAssertTrue(app.staticTexts["translationResult"].waitForExistence(timeout: 20))
         let retry = app.buttons["retryVisualMode"]
@@ -107,16 +121,20 @@ final class ScreenTranslateUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "蓝色杯子")).firstMatch.waitForExistence(timeout: 15))
         XCTAssertFalse(app.textViews["sourceEditor"].exists)
         app.buttons["editTranslationSource"].tap()
-        XCTAssertTrue(app.segmentedControls["translationModePicker"].buttons["AI"].isSelected)
+        XCTAssertTrue(app.buttons["translateButton"].firstMatch.label.contains("AI"))
         attach("识图重试结果-1.8")
     }
+
     @MainActor func testAuthenticationFailureIsVisibleAndRetryRemainsAvailable() {
         launch(error: true)
-        translate("Hello!")
-        XCTAssertTrue(app.otherElements["errorBanner"].waitForExistence(timeout: 10) || app.staticTexts.containing(NSPredicate(format: "label CONTAINS '401'")).firstMatch.waitForExistence(timeout: 3))
+        translate("Hello!", openReader: false)
+        XCTAssertTrue(app.otherElements["errorBanner"].waitForExistence(timeout: 10)
+                      || app.staticTexts["errorBanner"].waitForExistence(timeout: 3)
+                      || app.staticTexts.containing(NSPredicate(format: "label CONTAINS '401'")).firstMatch.waitForExistence(timeout: 3))
         XCTAssertTrue(app.buttons["retryTranslation"].exists)
         attach("接口错误提示")
     }
+
     @MainActor func testProviderKeyAddressAndModelsAreAvailable() {
         launch()
         app.tabBars.buttons["设置"].tap()
@@ -132,7 +150,7 @@ final class ScreenTranslateUITests: XCTestCase {
         app.buttons["addModelButton"].tap()
         XCTAssertTrue(app.textFields["modelField"].waitForExistence(timeout: 5))
         app.buttons["fetchModelsButton"].tap()
-        XCTAssertTrue(app.navigationBars["选择模型"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.waitForPage("选择模型", timeout: 5))
         XCTAssertTrue(app.buttons["model-ui-test-model"].exists)
         attach("设置界面")
     }
@@ -146,10 +164,10 @@ final class ScreenTranslateUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'Jerry Wong'")).firstMatch.exists)
         attach("新版设置总览")
         openSettings("usageGuideLink")
-        XCTAssertTrue(app.navigationBars["使用说明"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.waitForPage("使用说明", timeout: 5))
         for _ in 0..<3 where !app.buttons["actionButtonInstructionsLink"].isHittable { app.swipeUp() }
         app.buttons["actionButtonInstructionsLink"].tap()
-        XCTAssertTrue(app.navigationBars["操作按钮"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.waitForPage("操作按钮", timeout: 5))
         attach("操作按钮教程首页")
         for _ in 0..<5 { app.swipeUp() }
         attach("操作按钮教程后半部分")
@@ -160,15 +178,13 @@ final class ScreenTranslateUITests: XCTestCase {
 
     @MainActor func testLanguageSelectionTranslationAndSettingsRemainConsistent() {
         launch()
-        XCTAssertFalse(app.buttons["swapLanguagesButton"].isEnabled)
-        selectLanguage("sourceLanguagePicker", title: "英语")
-        selectLanguage("targetLanguagePicker", title: "日语")
-        XCTAssertTrue(app.buttons["swapLanguagesButton"].isEnabled)
+        app.pickLanguages(sourceCode: "en", targetCode: "ja", autoDetect: false)
         attach("中英日语言选择")
         translate("Hello, world!")
         XCTAssertTrue(app.staticTexts["translationResult"].waitForExistence(timeout: 10))
         XCTAssertTrue(app.staticTexts["translationResult"].label.contains("こんにちは"))
         attach("英语翻译日语")
+        app.closeExpandedReaderIfOpen()
         app.tabBars.buttons["设置"].tap()
         openSettings("basicSettingsLink")
         XCTAssertTrue(app.buttons["settingsSourceLanguagePicker"].label.contains("英语"))
@@ -177,12 +193,11 @@ final class ScreenTranslateUITests: XCTestCase {
         selectLanguage("settingsTargetLanguagePicker", title: "英语")
         attach("基础设置语言")
         app.tabBars.buttons["翻译"].tap()
-        for _ in 0..<4 where !app.buttons["swapLanguagesButton"].isHittable { app.swipeDown() }
-        XCTAssertTrue(app.buttons["sourceLanguagePicker"].label.contains("日语"))
-        XCTAssertTrue(app.buttons["targetLanguagePicker"].label.contains("英语"))
-        app.buttons["swapLanguagesButton"].tap()
-        XCTAssertTrue(app.buttons["sourceLanguagePicker"].label.contains("英语"))
-        XCTAssertTrue(app.buttons["targetLanguagePicker"].label.contains("日语"))
+        XCTAssertEqual(app.buttons["sourceLanguageButton"].firstMatch.value as? String, "日语")
+        XCTAssertEqual(app.buttons["targetLanguageButton"].firstMatch.value as? String, "英语")
+        app.buttons["swapLanguagesButton"].firstMatch.tap()
+        XCTAssertEqual(app.buttons["sourceLanguageButton"].firstMatch.value as? String, "英语")
+        XCTAssertEqual(app.buttons["targetLanguageButton"].firstMatch.value as? String, "日语")
     }
 
     @MainActor private func selectLanguage(_ identifier: String, title: String) {
@@ -193,6 +208,7 @@ final class ScreenTranslateUITests: XCTestCase {
         XCTAssertTrue(options.firstMatch.waitForExistence(timeout: 5))
         options.element(boundBy: options.count - 1).tap()
     }
+
     @MainActor func testProviderPresetSelectionAndPromptSaveRemainSeparate() {
         launch()
         app.tabBars.buttons["设置"].tap()
@@ -211,7 +227,7 @@ final class ScreenTranslateUITests: XCTestCase {
         expectation(for: NSPredicate(format: "label CONTAINS 'deepseek-v4-pro'"), evaluatedWith: card)
         waitForExpectations(timeout: 5)
         attach("主流AI预设")
-        app.navigationBars.buttons["设置"].tap()
+        app.goBack()
         openSettings("promptSettingsLink")
         let editor = app.textViews["customPromptEditor"]
         XCTAssertTrue(editor.waitForExistence(timeout: 5))
@@ -219,68 +235,61 @@ final class ScreenTranslateUITests: XCTestCase {
         app.buttons["savePromptButton"].tap()
         XCTAssertTrue(app.staticTexts["promptSavedNotice"].waitForExistence(timeout: 5))
         attach("自定义提示词")
-        app.navigationBars.buttons["设置"].tap()
+        app.goBack()
         openSettings("apiSettingsLink")
         XCTAssertTrue(card.waitForExistence(timeout: 5))
         XCTAssertTrue(card.label.contains("deepseek-v4-pro"), card.label)
-        app.navigationBars.buttons["设置"].tap()
+        app.goBack()
         openSettings("promptSettingsLink")
         XCTAssertTrue(app.textViews["customPromptEditor"].value as? String == "Keep names. {target_language}")
     }
+
     @MainActor func testMinimalHomeAndClearInputKeepsActionsAvailable() {
         launch()
         XCTAssertFalse(app.buttons["shortcutGuide"].exists)
         XCTAssertFalse(app.staticTexts["设置操作按钮"].exists)
-        XCTAssertFalse(app.buttons["translateButton"].isEnabled)
         XCTAssertTrue(app.buttons["choosePhoto"].exists)
         XCTAssertFalse(app.buttons["chooseFile"].exists)
         XCTAssertTrue(app.buttons["takePhoto"].exists)
-        XCTAssertTrue(app.buttons["pasteInput"].exists)
+        XCTAssertTrue(app.buttons["recentTranslationsButton"].exists)
         attach("极简翻译首页")
         let editor = app.textViews["sourceEditor"]
         editor.tap(); editor.typeText("Hello")
-        XCTAssertTrue(app.buttons["translateButton"].isEnabled)
-        app.buttons["clearInputButton"].tap()
+        XCTAssertTrue(app.buttons["translateButton"].firstMatch.isEnabled)
+        app.buttons["clearInput"].firstMatch.tap()
         XCTAssertEqual(editor.value as? String, "")
-        XCTAssertFalse(app.buttons["translateButton"].isEnabled)
+        XCTAssertFalse(app.buttons["clearInput"].exists)
         editor.tap(); editor.typeText("   ")
-        XCTAssertFalse(app.buttons["translateButton"].isEnabled)
-        XCTAssertTrue(app.buttons["clearInputButton"].exists)
-        app.buttons["clearInputButton"].tap()
+        XCTAssertTrue(app.buttons["clearInput"].firstMatch.exists)
+        app.buttons["clearInput"].firstMatch.tap()
         XCTAssertEqual(editor.value as? String, "")
         app.tabBars.buttons["设置"].tap()
         XCTAssertFalse(app.buttons["simulatorActionButtonLink"].exists)
         XCTAssertFalse(app.staticTexts["模拟操作按钮"].exists)
     }
+
     @MainActor func testEditingSourceClearsStaleTranslation() {
         launch()
         translate("Hello!")
         XCTAssertTrue(app.staticTexts["translationResult"].waitForExistence(timeout: 10))
-        // The result opens on its own reading page; "编辑" returns to the source.
         app.buttons["editTranslationSource"].tap()
-        let translate = app.buttons["translateButton"]
-        XCTAssertTrue(translate.waitForExistence(timeout: 5))
-        XCTAssertTrue(translate.label.contains("查看译文"), "Before editing, the kept result can be reopened")
         let editor = app.textViews["sourceEditor"]
-        for _ in 0..<4 where !editor.isHittable {
-            app.coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.3))
-                .press(forDuration: 0.01, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.7)))
+        XCTAssertTrue(editor.waitForExistence(timeout: 5))
+        if !app.keyboards.firstMatch.waitForExistence(timeout: 2) {
+            editor.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.8)).tap()
         }
-        editor.tap(); editor.typeText(" Updated.")
-        if app.buttons["完成"].exists { app.buttons["完成"].tap() }
-        // Editing drops the stale result: the button translates again instead of reopening it.
-        XCTAssertTrue(translate.isEnabled)
-        XCTAssertFalse(translate.label.contains("查看译文"))
-        XCTAssertTrue(translate.label.contains("翻译"))
-        XCTAssertFalse(app.staticTexts["translationResult"].exists)
+        editor.typeText(" Updated.")
+        app.dismissKeyboard()
+        XCTAssertFalse(app.textViews["quickOutput"].exists)
     }
+
     @MainActor func testLongResultScrollsToLastParagraphInRecentResult() {
         launch(extra: ["--fixture-long"])
         translate("A long screen of text")
         XCTAssertTrue(app.staticTexts["translationResult"].waitForExistence(timeout: 10))
         attach("紧凑长译文首段")
         app.openTranslationHistory()
-        XCTAssertTrue(app.navigationBars["翻译记录"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.waitForPage("翻译记录", timeout: 5))
         app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'historyRow-'")).firstMatch.tap()
         let scroll = app.scrollViews["recentResultScroll"]
         XCTAssertTrue(scroll.waitForExistence(timeout: 5))
@@ -298,14 +307,18 @@ final class ScreenTranslateUITests: XCTestCase {
 
     @MainActor func testVisualModeShowsDisclosureAndProducesSeparateOverview() {
         launch(extra: ["--fixture-image"])
-        let look = app.buttons["retryVisualMode"]
+        let menu = app.buttons["attachedImageMenu"].firstMatch
+        XCTAssertTrue(menu.waitForExistence(timeout: 5))
+        attach("让AI看图入口-3.0")
+        menu.tap()
+        let look = app.buttons["发图给 AI 讲解"].firstMatch
         XCTAssertTrue(look.waitForExistence(timeout: 5))
-        attach("让AI看图入口-2.0")
-        app.revealForNavigation(look); look.tap()
-        XCTAssertTrue(app.staticTexts["translationResult"].waitForExistence(timeout: 10))
+        look.tap()
+        XCTAssertTrue(app.staticTexts["translationResult"].waitForExistence(timeout: 15))
         XCTAssertTrue(app.staticTexts["translationParagraph-1"].label.contains("画面大意"))
         attach("看图理解结果")
     }
+
     @MainActor func testProfessionalModeKeepsBlocksAndSavedDefault() {
         launch(extra: ["--fixture-detailed"])
         translate("Title\n\nDescription\n\nPrice: 1200")
@@ -313,13 +326,14 @@ final class ScreenTranslateUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["translationResult"].label.contains("第1块"))
         XCTAssertTrue(app.staticTexts["translationParagraph-2"].label.contains("第3块"))
         attach("专业模式分段译文")
+        app.closeExpandedReaderIfOpen()
         app.tabBars.buttons["设置"].tap()
         openSettings("basicSettingsLink")
-        let layout = app.buttons["aiLayoutPicker"]
+        let layout = app.descendants(matching: .any)["aiLayoutPicker"].firstMatch
         for _ in 0..<4 where !layout.isHittable { app.swipeUp() }
-        XCTAssertTrue(layout.label.contains("总是精细"), layout.label)
+        let layoutShown = "\(layout.label) \(layout.value as? String ?? "")"
+        XCTAssertTrue(layoutShown.contains("总是精细"), layoutShown)
         let ask = app.switches["askModeInShortcutsToggle"]
-        // 2.3: the 操作按钮 switches sit above the AI section.
         for _ in 0..<4 where !ask.isHittable { app.swipeDown() }
         for _ in 0..<4 where !ask.isHittable { app.swipeUp() }
         ask.tap()
@@ -330,25 +344,25 @@ final class ScreenTranslateUITests: XCTestCase {
     /// AI service, so an API failure does not reach it.
     @MainActor func testQuickTranslatesOnThePhoneWithoutCallingTheAPI() {
         launch(error: true)
-        app.segmentedControls["translationModePicker"].buttons["快速"].tap()
+        app.switchTranslationMode("quick")
         let editor = app.textViews["sourceEditor"]
         editor.tap(); editor.typeText("Hello")
-        let output = app.staticTexts["quickOutput"]
-        XCTAssertTrue(output.waitForExistence(timeout: 5))
-        XCTAssertTrue(output.label.contains("Hello"))
+        let output = app.textViews["quickOutput"].firstMatch
+        XCTAssertTrue(output.waitForExistence(timeout: 8))
+        let rendered = (output.value as? String) ?? output.label
+        XCTAssertTrue(rendered.contains("Hello"), rendered)
         XCTAssertFalse(app.staticTexts.containing(NSPredicate(format: "label CONTAINS '401'")).firstMatch.exists)
         attach("快速边输边出-2.0")
     }
 
     @MainActor func testVisualModeRequiresImageAndCanSwitchBack() {
         launch()
-        app.segmentedControls["translationModePicker"].buttons["识图"].tap()
-        XCTAssertFalse(app.buttons["translateButton"].exists)
+        app.switchTranslationMode("image")
         XCTAssertFalse(app.textViews["sourceEditor"].exists)
         XCTAssertTrue(app.buttons["choosePhoto"].exists)
         attach("识图模块首页")
-        app.segmentedControls["translationModePicker"].buttons["快速"].tap()
-        XCTAssertTrue(app.textViews["sourceEditor"].exists)
+        app.switchTranslationMode("quick")
+        XCTAssertTrue(app.textViews["sourceEditor"].waitForExistence(timeout: 5))
         attach("快速模块首页")
     }
 
@@ -356,24 +370,24 @@ final class ScreenTranslateUITests: XCTestCase {
         launch()
         app.tabBars.buttons["设置"].tap()
         openSettings("basicSettingsLink")
-        XCTAssertTrue(app.buttons["defaultModulePicker"].waitForExistence(timeout: 5))
-        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["defaultModulePicker"].firstMatch.waitForExistence(timeout: 5))
+        app.goBack()
         openSettings("appearanceSettingsLink")
-        app.segmentedControls["appearancePicker"].buttons["浅色"].tap()
+        app.descendants(matching: .any)["appearancePicker"].firstMatch.buttons["浅色"].tap()
         app.buttons["accent-terracotta"].tap()
         XCTAssertEqual(app.buttons["accent-terracotta"].value as? String, "已选")
         attach("纸白陶土配色")
         app.tabBars.buttons["翻译"].tap()
-        XCTAssertTrue(app.segmentedControls["translationModePicker"].buttons["AI"].exists)
+        XCTAssertTrue(app.buttons["translateButton"].firstMatch.exists)
         let editor = app.textViews["sourceEditor"]
         editor.tap(); editor.typeText("A quiet place to read.")
-        if app.buttons["完成"].exists { app.buttons["完成"].tap() }
+        app.dismissKeyboard()
         attach("纸白翻译首页")
         app.tabBars.buttons["设置"].tap()
         XCTAssertEqual(app.buttons["accent-terracotta"].value as? String, "已选")
-        app.segmentedControls["appearancePicker"].buttons["深色"].tap()
+        app.descendants(matching: .any)["appearancePicker"].firstMatch.buttons["深色"].tap()
         app.buttons["accent-blue"].tap()
-        attach("深色海蓝配色")
+        attach("深色深蓝配色")
         app.buttons["accent-custom"].tap()
         let color = app.descendants(matching: .any).matching(identifier: "customColorPicker").firstMatch
         for _ in 0..<3 where !color.isHittable { app.swipeUp() }
@@ -385,22 +399,25 @@ final class ScreenTranslateUITests: XCTestCase {
     @MainActor func testHistorySearchDeleteAndFullDetail() {
         launch(extra: ["--fixture-history"])
         app.openTranslationHistory()
-        XCTAssertTrue(app.navigationBars["翻译记录"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.waitForPage("翻译记录", timeout: 5))
         let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'historyRow-'"))
         XCTAssertEqual(rows.count, 3)
         attach("多条翻译记录")
-        let search = app.searchFields.firstMatch
+        let search = app.textFields["historySearchField"].firstMatch.exists
+            ? app.textFields["historySearchField"].firstMatch
+            : app.searchFields.firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout: 5))
         search.tap(); search.typeText("coffee")
         XCTAssertEqual(rows.count, 1)
         rows.firstMatch.tap()
         XCTAssertTrue(app.staticTexts["translationResult"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["translationResult"].label.contains("咖啡"))
-        app.navigationBars.buttons.firstMatch.tap()
-        let cancel = app.buttons["取消"]
-        if cancel.exists { cancel.tap() }
+        app.closeExpandedReaderIfOpen()
+        let clearSearch = app.buttons["清除搜索"].firstMatch
+        let cancel = app.buttons["取消"].firstMatch
+        if clearSearch.exists { clearSearch.tap() }
+        else if cancel.exists { cancel.tap() }
         else {
-            // iOS 26 puts the search at the bottom and closes it with an × (“关闭”);
-            // 清空 comes back once the search is closed.
             XCTAssertTrue(app.buttons["关闭"].exists); app.buttons["关闭"].tap()
         }
         let removed = rows.firstMatch.identifier
@@ -408,12 +425,22 @@ final class ScreenTranslateUITests: XCTestCase {
         app.buttons["删除"].tap()
         XCTAssertTrue(app.buttons[removed].waitForNonExistence(timeout: 8))
         XCTAssertEqual(rows.count, 2)
-        app.navigationBars["翻译记录"].buttons["完成"].tap()
+        app.goBack()
         app.openTranslationHistory()
         XCTAssertEqual(rows.count, 2)
         XCTAssertFalse(app.buttons[removed].exists)
-        app.buttons["清空"].tap()
-        app.buttons["清空记录"].tap()
+        let clearAll = app.buttons["clearAllHistoryButton"].firstMatch
+        if clearAll.waitForExistence(timeout: 3) { clearAll.tap() } else { app.buttons["清空"].tap() }
+        let undo = app.buttons["undoClearHistory"].firstMatch
+        XCTAssertTrue(undo.waitForExistence(timeout: 3))
+        XCTAssertFalse(app.buttons["confirmClearHistory"].exists)
+        XCTAssertEqual(rows.count, 0)
+        undo.tap()
+        XCTAssertTrue(clearAll.waitForExistence(timeout: 3))
+        XCTAssertEqual(rows.count, 2)
+        XCTAssertFalse(app.buttons[removed].exists)
+        clearAll.tap()
+        XCTAssertTrue(undo.waitForExistence(timeout: 3))
         XCTAssertTrue(app.staticTexts["还没有翻译记录"].waitForExistence(timeout: 5))
     }
 
@@ -421,14 +448,17 @@ final class ScreenTranslateUITests: XCTestCase {
         launch(extra: ["--fixture-history"])
         app.tabBars.buttons["设置"].tap()
         openSettings("readerSettingsLink")
-        for _ in 0..<5 where !app.segmentedControls["readerTextSizePicker"].isHittable { app.swipeUp() }
-        app.segmentedControls["readerTextSizePicker"].buttons["较大"].tap()
-        for _ in 0..<5 where !app.segmentedControls["readerSpacingPicker"].isHittable { app.swipeUp() }
-        app.segmentedControls["readerSpacingPicker"].buttons["宽松"].tap()
+        // 默认对照原文 sits near the top card above the font size and spacing pickers.
         let toggle = app.switches["readerOriginalToggle"]
-        for _ in 0..<5 where !toggle.isHittable { app.swipeUp() }
+        for _ in 0..<4 where !toggle.isHittable { app.swipeUp() }
         toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
         XCTAssertEqual(toggle.value as? String, "1")
+        let sizePicker = app.descendants(matching: .any)["readerTextSizePicker"].firstMatch
+        for _ in 0..<5 where !sizePicker.isHittable { app.swipeUp() }
+        sizePicker.buttons["较大"].tap()
+        let spacingPicker = app.descendants(matching: .any)["readerSpacingPicker"].firstMatch
+        for _ in 0..<5 where !spacingPicker.isHittable { app.swipeUp() }
+        spacingPicker.buttons["宽松"].tap()
         attach("译文显示自定义")
         app.selectTab("翻译")
         app.openTranslationHistory()

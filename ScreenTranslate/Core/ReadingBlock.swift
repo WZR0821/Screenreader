@@ -20,9 +20,12 @@ struct ReadingBlock: Codable, Equatable, Identifiable, Sendable {
     var sourceLineHeight: Double? = nil
     var sourceLineCount: Int? = nil
     var checkAmount: Bool? = nil
+    var checkNumbers: Bool? = nil
     var untranslated: Bool? = nil
     /// Zero-based positions in the original OCR row. Plain text uses the part ID.
     var untranslatedCells: [Int]? = nil
+    /// Where it sits on its screen; results from before 3.0.0 (54) have none.
+    var place: ScreenPlace? = nil
 
     /// Geometry comes from local OCR only; translated and corrected blocks
     /// carry their source block's geometry unchanged.
@@ -30,6 +33,7 @@ struct ReadingBlock: Codable, Equatable, Identifiable, Sendable {
         sourceBox = source.sourceBox; sourceVertical = source.sourceVertical
         sourceCellBoxes = source.sourceCellBoxes
         sourceLineHeight = source.sourceLineHeight; sourceLineCount = source.sourceLineCount
+        place = source.place
     }
 
     static func numericCell(_ value: String) -> Bool {

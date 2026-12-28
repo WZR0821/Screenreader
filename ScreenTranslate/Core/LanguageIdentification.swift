@@ -311,6 +311,7 @@ enum AILayoutChooser {
         let prices = priceCount(text)
         if let blocks, !blocks.isEmpty {
             if blocks.contains(where: { $0.tableCells != nil }) { return true }
+            if let page = blocks.first?.place?.page, [.table, .fields, .receipt, .schedule, .menu].contains(page) { return true }
             if blocks.filter({ $0.kind == .field || $0.fieldParts != nil }).count >= 2 { return true }
             if prices >= 2 { return true }
             let paragraphs = blocks.filter { $0.text.count >= 80 }.count

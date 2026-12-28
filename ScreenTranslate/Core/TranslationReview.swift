@@ -55,7 +55,11 @@ enum TranslationReview {
     }
 
     static func replacing(in result: TranslationResult, blockID: Int, with replacement: ReadingBlock) throws -> TranslationResult {
-        guard let original = replacement.original else { throw TranslationError.incompleteLayout }
+        // A full document can display a failed row as its source. An explicit
+        // single-row edit must not commit that fallback over the saved answer.
+        guard replacement.untranslated != true, let original = replacement.original else {
+            throw TranslationError.incompleteLayout
+        }
         let source = try sourceBlock(in: result, blockID: blockID, correctedText: original)
         guard replacement.id == blockID, replacement.kind == source.kind,
               replacement.sourceBox == source.sourceBox, replacement.sourceVertical == source.sourceVertical,
@@ -72,7 +76,33 @@ enum TranslationReview {
         // when a caller built the replacement from the box alone.
         var stored = replacement
         stored.sourceLineHeight = source.sourceLineHeight; stored.sourceLineCount = source.sourceLineCount
+        stored.place = source.place
+        if let old = result.blocks?[index], old.original == stored.original, old.checkAmount == true {
+            stored.checkAmount = true
+        }
+        stored.checkNumbers = ProfessionalLayout.hasNumberMismatch(stored) ? true : nil
         updated.blocks?[index] = stored
+        let before = result.blocks ?? [], after = updated.blocks ?? []
+        let oldNumbers = ProfessionalLayout.numberMismatchWarning(for: before)
+        let oldFiles = ScreenFilenames.missingWarning(for: before)
+        // A failure before the first reply may have no marked rows. Editing
+        // one paragraph cannot resolve that failure for the whole document.
+        let completed = result.hasMissingRows && !updated.hasMissingRows
+        if completed { updated.localRecovery = nil }
+        func notes(_ text: String?) -> String? {
+            let lines = text?.components(separatedBy: "\n").compactMap { line -> String? in
+                if line == oldNumbers { return nil }
+                if line == oldFiles { return ScreenFilenames.missingWarning(for: after) }
+                if !updated.hasMissingRows && line == LocalWork.missingWarning { return nil }
+                if completed && line.hasPrefix(LocalWork.partialWarningPrefix) { return nil }
+                return line
+            }
+            return LanguageIdentification.joined(lines?.joined(separator: "\n"))
+        }
+        // QuickTranslator stores system notices beside the target choice.
+        updated.targetNote = notes(result.targetNote)
+        updated.warning = LanguageIdentification.joined(notes(result.warning),
+                                                        ProfessionalLayout.numberMismatchWarning(for: after))
         updated.translated = updated.blocks!.map(\.text).joined(separator: "\n\n")
         updated.original = sourceBlocks(in: updated).map(\.text).joined(separator: "\n\n")
         // A mixed result is no longer a cache hit for the original full document.
@@ -86,6 +116,9 @@ enum TranslationReview {
             guard let original = block.original else { return nil }
             var source = ReadingBlock(id: block.id, text: original, kind: block.kind)
             source.copyGeometry(from: block)
+            // A suspect reading belongs to the source, unlike a number
+            // mismatch, which must be checked again against the new reply.
+            source.checkAmount = block.checkAmount
             return source
         }
     }

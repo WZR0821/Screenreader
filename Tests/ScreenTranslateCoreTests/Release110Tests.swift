@@ -21,9 +21,11 @@ final class Release110Tests: XCTestCase {
         }
         lines.append(line("無糖", 0.05, 0.655))
         let blocks = OCRLayout.readingBlocks(lines)
-        XCTAssertEqual(blocks.map(\.kind), [.tableHeader, .tableRow, .tableRow])
-        XCTAssertEqual(blocks[1].tableCells, ["お茶 無糖", "2", "100円", "", "200円"])
-        XCTAssertEqual(blocks[2].tableCells?.count, 5)
+        XCTAssertEqual(blocks.first?.place?.page, .table)
+        let rows = Dictionary(grouping: blocks) { $0.place?.row ?? -1 }
+        XCTAssertEqual(rows[1]?.map(\.text), ["お茶", "2", "100円", "200円"])
+        XCTAssertEqual(rows[2]?.map(\.text), ["無糖"])
+        XCTAssertEqual(rows[1]?.last?.place?.line, rows[3]?.last?.place?.line, "The blank cell does not move the total")
     }
 
     func testVerticalColumnsReadRightToLeftAndPreserveHorizontalHeading() {
@@ -31,6 +33,25 @@ final class Release110Tests: XCTestCase {
         let left = RecognizedLine(text: "次に左の列", x: 0.6, y: 0.35, width: 0.04, height: 0.5, confidence: 0.8, vertical: true)
         let blocks = OCRLayout.readingBlocks([left, line("見出し", 0.1, 0.94), right])
         XCTAssertEqual(blocks.map(\.text), ["見出し", "日本語の右列", "次に左の列"])
+    }
+
+    func testAutomaticColumnsDoNotReadDownTheMiddleOfHorizontalJapanese() {
+        let centers = [0.918, 0.872, 0.831, 0.791, 0.751, 0.710]
+        let notes = ["端末の操作メモ", "基本操作を覚える", "ファイル一覧を確認",
+                     "更新日時も表示", "五つの操作から開始", "作業時間を短縮"]
+        let rows = zip(notes, centers).map { line($0.0, 0.05, $0.1 - 0.012, width: 0.52) }
+        func crosses(_ x: Double, _ lines: [RecognizedLine]) -> Bool {
+            OCRLayout.crossesHorizontalRows(x: x, glyphCenters: centers, aspect: 2.17, lines: lines)
+        }
+        XCTAssertTrue(crosses(0.312, rows))
+        XCTAssertTrue(crosses(0.368, Array(rows.suffix(3))))
+        XCTAssertFalse(crosses(0.72, rows), "An adjacent column is independent")
+        XCTAssertFalse(crosses(0.312, [rows[0], rows[1], rows[0], rows[1]]))
+        XCTAssertFalse(crosses(0.312, centers.map { line("日", 0.29, $0 - 0.012, width: 0.04) }))
+        XCTAssertFalse(crosses(0.312, centers.map { line("日 本", 0.1, $0 - 0.012, width: 0.48) }))
+        XCTAssertFalse(crosses(0.312, centers.map { line("縦書きです", 0.28, $0 - 0.012, width: 0.06) }))
+        XCTAssertFalse(OCRLayout.crossesHorizontalRows(x: 0.312, glyphCenters: centers + [0.5, 0.4, 0.3, 0.2],
+                                                      aspect: 2.17, lines: Array(rows.prefix(3))))
     }
 
     func testReviewCoversSmallConfidentTextAndVerticalGlyphSize() {
@@ -59,8 +80,6 @@ final class Release110Tests: XCTestCase {
                         #"{"blocks":[{"id":1,"text":"\t\t2\t200日元\t"}]}"#] {
             XCTAssertThrowsError(try layout.restoreBlocks(invalid))
         }
-        var source = line(row.text, 0.1, 0.5, width: 0.8); source.readingKind = .tableRow
-        XCTAssertEqual(OCRLayout.readingBlocks([source])[0].tableCells?.count, 5)
     }
 
     func testLocalCacheIgnoresAPIOnlySettingsButKeepsLanguageDirection() throws {

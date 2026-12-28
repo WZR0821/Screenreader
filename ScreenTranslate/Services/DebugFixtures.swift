@@ -1,4 +1,5 @@
 #if DEBUG
+import notify
 import Foundation
 import Security
 import SwiftUI
@@ -34,6 +35,7 @@ enum DebugFixtures {
         let store = SettingsStore(defaults: defaults, directory: directory, keychain: keychain)
         var settings = AppSettings()
         settings.target = .simplifiedChinese // Keep deterministic fixture output in Chinese.
+        if ProcessInfo.processInfo.arguments.contains("--fixture-swap-stream") || batchedQuick { settings.source = .english }
         if ProcessInfo.processInfo.arguments.contains("--fixture-defaults") { return store }
         settings.provider = .custom
         settings.configuration.baseURL = "https://fixture.invalid/v1"
@@ -125,6 +127,61 @@ enum DebugFixtures {
     /// 快速 in UI tests: the simulator has no system translation.
     static func quickTranslation(_ text: String, target: TargetLanguage) -> String {
         "［\(target.title)］" + text
+    }
+
+    // Use the same batch reducer and preview as the system session. The
+    // test arms a single touch to release the outstanding responses, so a
+    // slow simulator cannot move completion outside the press.
+    static let batchedQuick = enabled && ProcessInfo.processInfo.arguments.contains("--fixture-quick-batch")
+    @MainActor private static var quickRequests = 0
+    @MainActor private static var releaseQuick: CheckedContinuation<Void, Never>?
+    @MainActor private static var quickToken: Int32 = -1
+
+    @MainActor static func quickDividerDown() {
+        guard let waiting = releaseQuick else { return }
+        var armed: Int32 = 0
+        guard notify_check(quickToken, &armed) == 0, armed != 0 else { return }
+        releaseQuick = nil
+        waiting.resume()
+    }
+
+    static func quickCompletedDuringPress() {
+        notify_post("com.raydon.ScreenTranslate.uitest.quick.held")
+    }
+
+    @MainActor static func quickBatch(_ job: QuickTranslator.Job,
+                                     progress: @escaping @MainActor (Int, [Int: String]) -> Void) async throws -> TranslationOutput {
+        quickRequests += 1
+        notify_post("com.raydon.ScreenTranslate.uitest.quick.request")
+        let forward = quickRequests == 1
+        let english = ["Red.", "Blue.", "Green."]
+        let chinese = ["红色。", "蓝色。", "绿色。"]
+        let input = forward ? english : chinese
+        let output = forward ? chinese : english
+        guard quickRequests <= 2, job.text == input.joined(separator: "\n"),
+              job.source == (forward ? .english : .simplifiedChinese),
+              job.target == (forward ? .simplifiedChinese : .english) else {
+            throw TranslationError.incompleteSystemTranslation
+        }
+        let work = LocalWork(job.text, blocks: nil)
+        guard work.requests.map(\.text) == input else { throw TranslationError.incompleteSystemTranslation }
+        let reply = try await work.run(progress: progress, batch: { rows, accept in
+            if forward {
+                var initial: Int32 = 0
+                guard notify_register_check("com.raydon.ScreenTranslate.uitest.quick.arm", &quickToken) == 0 else {
+                    throw TranslationError.incompleteSystemTranslation
+                }
+                defer { notify_cancel(quickToken); quickToken = -1 }
+                notify_check(quickToken, &initial)
+                accept(rows[0].index, output[0])
+                await withCheckedContinuation { releaseQuick = $0 }
+            } else {
+                accept(rows[0].index, output[0])
+            }
+            accept(rows[2].index, output[2])
+            accept(rows[1].index, output[1])
+        }, single: { _ in throw TranslationError.incompleteSystemTranslation })
+        return reply.output
     }
 
     /// 2.3: the breakfast menu on the surfaces a real screen has — a gradient
@@ -246,6 +303,42 @@ enum DebugFixtures {
         }
     }
 
+    @MainActor static func menuImage(japanese: Bool, quantity: String = "1") -> Data {
+        let format = UIGraphicsImageRendererFormat(); format.scale = 1
+        return UIGraphicsImageRenderer(size: CGSize(width: 900, height: 1800), format: format).pngData { context in
+            UIColor.white.setFill(); context.fill(CGRect(x: 0, y: 0, width: 900, height: 1800))
+            func text(_ value: String, _ x: Double, _ y: Double, _ size: Double) {
+                (value as NSString).draw(at: CGPoint(x: x, y: y), withAttributes: [.font: UIFont.systemFont(ofSize: size), .foregroundColor: UIColor.black])
+            }
+            if japanese {
+                text("ランチメニュー", 50, 100, 48)
+                text("いずれかを抜く場合、ソースなしになります。", 50, 200, 28)
+                text("あらかじめご了承ください。", 50, 242, 28)
+                text("税込価格", 50, 350, 32); text("1,100円", 650, 350, 32)
+                text("ドリンク（必須選択）", 50, 500, 42)
+                text("コーヒー / Coffee", 50, 630, 32); text("450円（税込）", 650, 630, 30)
+                text("紅茶 / Tea", 50, 730, 32); text("400円（税込）", 650, 730, 30)
+                text("数量", 50, 880, 32); text(quantity, 760, 880, 32)
+                text("ご利用条件", 50, 1050, 42)
+                text("会員のみ利用可能。", 50, 1150, 30)
+                text("クーポンは併用できません。", 50, 1192, 30)
+                text("カートに追加する", 50, 1510, 34)
+            } else {
+                text("Breakfast menu", 50, 100, 48)
+                text("Freshly made every morning.", 50, 200, 30)
+                text("Served until noon.", 50, 240, 30)
+                text("Drinks", 50, 380, 44)
+                text("Coffee", 50, 500, 32); text("450 yen", 680, 500, 32)
+                text("Tea", 50, 610, 32); text("Orange juice", 50, 720, 32); text("Soda", 50, 830, 32)
+                text("Quantity", 50, 960, 32); text(quantity, 760, 960, 32)
+                text("Information", 50, 1100, 44)
+                text("Order before 11:30.", 50, 1200, 30)
+                text("Offer ends on 2026/10/06.", 50, 1240, 30)
+                text("Add to cart", 50, 1520, 34)
+            }
+        }
+    }
+
     @MainActor static func image() -> Data {
         if ProcessInfo.processInfo.arguments.contains("--fixture-card-layout") {
             let format = UIGraphicsImageRendererFormat(); format.scale = 1
@@ -295,25 +388,7 @@ enum DebugFixtures {
             }
         }
         if ProcessInfo.processInfo.arguments.contains("--fixture-japanese") {
-            let format = UIGraphicsImageRendererFormat(); format.scale = 1
-            return UIGraphicsImageRenderer(size: CGSize(width: 900, height: 1800), format: format).pngData { context in
-                UIColor.white.setFill(); context.fill(CGRect(x: 0, y: 0, width: 900, height: 1800))
-                func text(_ value: String, _ x: Double, _ y: Double, _ size: Double) {
-                    (value as NSString).draw(at: CGPoint(x: x, y: y), withAttributes: [.font: UIFont.systemFont(ofSize: size), .foregroundColor: UIColor.black])
-                }
-                text("ランチメニュー", 50, 100, 48)
-                text("いずれかを抜く場合、ソースなしになります。", 50, 200, 28)
-                text("あらかじめご了承ください。", 50, 242, 28)
-                text("税込価格", 50, 350, 32); text("1,100円", 650, 350, 32)
-                text("ドリンク（必須選択）", 50, 500, 42)
-                text("コーヒー / Coffee", 50, 630, 32); text("450円（税込）", 650, 630, 30)
-                text("紅茶 / Tea", 50, 730, 32); text("400円（税込）", 650, 730, 30)
-                text("数量", 50, 880, 32); text("1", 760, 880, 32)
-                text("ご利用条件", 50, 1050, 42)
-                text("会員のみ利用可能。", 50, 1150, 30)
-                text("クーポンは併用できません。", 50, 1192, 30)
-                text("カートに追加する", 50, 1510, 34)
-            }
+            return menuImage(japanese: true)
         }
         if ProcessInfo.processInfo.arguments.contains("--fixture-chat") {
             // A chat screen: centred title and times, bubbles on both sides,
@@ -351,24 +426,7 @@ enum DebugFixtures {
         }
         if ProcessInfo.processInfo.arguments.contains("--fixture-scene") { return sceneImage() }
         if ProcessInfo.processInfo.arguments.contains("--fixture-layout") || ProcessInfo.processInfo.arguments.contains("--fixture-lines") {
-            let format = UIGraphicsImageRendererFormat(); format.scale = 1
-            return UIGraphicsImageRenderer(size: CGSize(width: 900, height: 1800), format: format).pngData { context in
-                UIColor.white.setFill(); context.fill(CGRect(x: 0, y: 0, width: 900, height: 1800))
-                func text(_ value: String, _ x: Double, _ y: Double, _ size: Double) {
-                    (value as NSString).draw(at: CGPoint(x: x, y: y), withAttributes: [.font: UIFont.systemFont(ofSize: size), .foregroundColor: UIColor.black])
-                }
-                text("Breakfast menu", 50, 100, 48)
-                text("Freshly made every morning.", 50, 200, 30)
-                text("Served until noon.", 50, 240, 30)
-                text("Drinks", 50, 380, 44)
-                text("Coffee", 50, 500, 32); text("450 yen", 680, 500, 32)
-                text("Tea", 50, 610, 32); text("Orange juice", 50, 720, 32); text("Soda", 50, 830, 32)
-                text("Quantity", 50, 960, 32); text("1", 760, 960, 32)
-                text("Information", 50, 1100, 44)
-                text("Order before 11:30.", 50, 1200, 30)
-                text("Offer ends on 2026/10/06.", 50, 1240, 30)
-                text("Add to cart", 50, 1520, 34)
-            }
+            return menuImage(japanese: false)
         }
         return UIGraphicsImageRenderer(size: CGSize(width: 600, height: 800)).pngData { context in
             UIColor.white.setFill(); context.fill(CGRect(x: 0, y: 0, width: 600, height: 800))
@@ -388,6 +446,8 @@ private final class DebugFixtureURLProtocol: URLProtocol, @unchecked Sendable {
     private static let requests = FixtureRequestCount()
     private static let dictionaryRequests = FixtureRequestCount()
     private var delivery: DispatchWorkItem?
+    private var preview: DispatchWorkItem?
+    private var finishToken: Int32 = -1
     override class func canInit(with request: URLRequest) -> Bool { request.url?.host == "fixture.invalid" }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
@@ -398,6 +458,37 @@ private final class DebugFixtureURLProtocol: URLProtocol, @unchecked Sendable {
             let count = Self.requests.next()
             if count > 1, ProcessInfo.processInfo.arguments.contains("--fixture-retry-error") { status = 503 }
             let body = requestBodyForFixture()
+            if ProcessInfo.processInfo.arguments.contains("--fixture-swap-stream") {
+                notify_post("com.raydon.ScreenTranslate.uitest.swap.request")
+                // Only the original request can receive the stream. A second
+                // request must reverse both the complete text and the pair.
+                let messages = body?["messages"] as? [[String: Any]]
+                let instruction = messages?.first?["content"] as? String ?? ""
+                let input = messages?.last?["content"] as? String
+                let first = count == 1
+                let pair = first ? "Simplified Chinese. The source language is English;"
+                                 : "English. The source language is Chinese;"
+                let expected = first ? "Two rivers meet in this town." : "小镇在两条河流交汇处，河边有一座老磨坊。"
+                if count > 2 || input != expected || !instruction.contains("Translate every part into " + pair)
+                    || body?["stream"] as? Bool != true {
+                    status = 400
+                } else if first {
+                    // XCTest releases the final delta after it has inspected
+                    // the drag. UI automation must not race a wall clock.
+                    sendStreamingTranslation(holdPreview: true)
+                    notify_register_dispatch("com.raydon.ScreenTranslate.uitest.swap.finish", &finishToken, .main) { [weak self] _ in
+                        self?.delivery?.perform()
+                    }
+                    return
+                }
+            }
+            let switching = ProcessInfo.processInfo.arguments.contains("--fixture-switch-stream")
+            if switching && count > 2 { status = 503 }
+            if ProcessInfo.processInfo.arguments.contains("--fixture-streaming") || (switching && count == 1),
+               body?["stream"] as? Bool == true, request.url?.path.hasSuffix("/chat/completions") == true {
+                sendStreamingTranslation(holdPreview: switching)
+                return
+            }
             let prompt = (body?["instructions"] as? String)
                 ?? ((body?["messages"] as? [[String: Any]])?.first?["content"] as? String ?? "")
             var translated = prompt.contains("Translate every part into Japanese") || prompt.contains("scene in Japanese") ? "こんにちは、世界。これは確認用の翻訳です。"
@@ -413,6 +504,15 @@ private final class DebugFixtureURLProtocol: URLProtocol, @unchecked Sendable {
                 let number = Self.dictionaryRequests.next()
                 if ProcessInfo.processInfo.arguments.contains("--fixture-dictionary-dot"), number == 1 { translated = "•" }
                 if ProcessInfo.processInfo.arguments.contains("--fixture-dictionary-fail") { status = 503 }
+            }
+            if prompt.contains("列出两段互译文字里词和词的对应") {
+                if ProcessInfo.processInfo.arguments.contains("--fixture-pair-fail") { status = 503 }
+                let input = (body?["input"] as? String)
+                    ?? ((body?["messages"] as? [[String: Any]])?.last?["content"] as? String ?? "")
+                let lines = input.components(separatedBy: "\n")
+                let left = lines.first(where: { $0.hasPrefix("左：") }).map { String($0.dropFirst(2)) } ?? ""
+                let right = lines.first(where: { $0.hasPrefix("右：") }).map { String($0.dropFirst(2)) } ?? ""
+                translated = Self.fixtureWordPairs(source: left, target: right)
             }
             if prompt.contains(DictionaryAILookup.marker) {
                 let input = (body?["input"] as? String)
@@ -475,7 +575,41 @@ private final class DebugFixtureURLProtocol: URLProtocol, @unchecked Sendable {
             DispatchQueue.global().asyncAfter(deadline: .now() + 8, execute: work)
         } else { send() }
     }
-    override func stopLoading() { delivery?.cancel(); delivery = nil }
+    // Exercise the interval between the first displayed token and completion.
+    // The ordinary delayed response has no cancellable preview.
+    private func sendStreamingTranslation(holdPreview: Bool) {
+        let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1",
+                                       headerFields: ["Content-Type": "text/event-stream"])!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        let first = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            // A long preview fills the scrollable target pane before Stop.
+            let text = ProcessInfo.processInfo.arguments.contains("--fixture-long")
+                ? String(repeating: "河边的老磨坊曾昼夜运转。", count: 20)
+                : "小镇在两条河流交汇处，"
+            let event = #"data: {"choices":[{"delta":{"content":"\#(text)"}}]}"#
+            self.client?.urlProtocol(self, didLoad: Data((event + "\n\n").utf8))
+        }
+        let last = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            let event = #"data: {"choices":[{"delta":{"content":"河边有一座老磨坊。"},"finish_reason":"stop"}]}"#
+            self.client?.urlProtocol(self, didLoad: Data((event + "\n\ndata: [DONE]\n\n").utf8))
+            self.client?.urlProtocolDidFinishLoading(self)
+        }
+        preview = first
+        delivery = last
+        let now = DispatchTime.now()
+        let queue = DispatchQueue(label: "ScreenTranslate.UITest.Stream")
+        queue.asyncAfter(deadline: now + 0.7, execute: first)
+        // The normal stop/retry stream is timed.
+        if !holdPreview { queue.asyncAfter(deadline: now + 6, execute: last) }
+    }
+
+    override func stopLoading() {
+        if finishToken >= 0 { notify_cancel(finishToken); finishToken = -1 }
+        preview?.cancel(); preview = nil
+        delivery?.cancel(); delivery = nil
+    }
 
     /// The fixture's answer for one numbered piece (professional JSON block or
     /// quick numbered line).
@@ -491,7 +625,8 @@ private final class DebugFixtureURLProtocol: URLProtocol, @unchecked Sendable {
                 text = "全文结束：最后一段可以读到。\n\(source)"
             } else {
                 text = "第\(id)段。\n"
-                    + String(repeating: "这段译文用于核验系统窗口能否滚动到底。\n", count: 4)
+                    + String(repeating: "这段译文用于核验系统窗口能否滚动到底。\n",
+                             count: ProcessInfo.processInfo.arguments.contains("--fixture-card-fits") ? 1 : 4)
                     + source
             }
         }
@@ -546,6 +681,40 @@ private final class DebugFixtureURLProtocol: URLProtocol, @unchecked Sendable {
                 .replacingOccurrences(of: "文字を確認します", with: "请核对文字内容")
         }
         return text
+    }
+
+    private static func fixtureWordPairs(source: String, target: String) -> String {
+        var pairs: [String] = []
+        let known: [(String, String)] = [
+            ("本日はご来店いただき", "感谢您今日光临本店"),
+            ("年末年始", "年末年始"),
+            ("12月31日", "12月31日"),
+            ("1月3日", "1月3日"),
+            ("休業いたします", "休息"),
+            ("Breakfast", "早餐"),
+            ("menu", "菜单"),
+            ("Coffee", "咖啡"),
+            ("Hello", "你好"),
+            ("world", "世界"),
+            ("こんにちは", "你好"),
+            ("世界", "世界"),
+            ("日本語", "日语")
+        ]
+        for (l, r) in known where source.contains(l) && target.contains(r) {
+            pairs.append("\(l)=\(r)")
+        }
+        if pairs.isEmpty {
+            let leftWords = WordPairs.words(in: source)
+            let rightWords = WordPairs.words(in: target)
+            let leftNS = source as NSString
+            let rightNS = target as NSString
+            for index in 0..<min(leftWords.count, rightWords.count, 8) {
+                let l = leftNS.substring(with: NSRange(leftWords[index]))
+                let r = rightNS.substring(with: NSRange(rightWords[index]))
+                if !l.isEmpty, !r.isEmpty { pairs.append("\(l)=\(r)") }
+            }
+        }
+        return pairs.joined(separator: "\n")
     }
 
     private func requestBodyForFixture() -> [String: Any]? {

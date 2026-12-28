@@ -41,7 +41,7 @@ final class Release132UITests: XCTestCase {
         let done = app.buttons["完成"].firstMatch
         if done.exists, done.isHittable { done.tap() }
     }
-    @MainActor private func back() { app.navigationBars.buttons.element(boundBy: 0).tap() }
+    @MainActor private func back() { app.goBack() }
     @MainActor private func addDeepSeek() {
         app.buttons["addProviderButton"].tap()
         let preset = app.buttons["preset-deepSeek"]
@@ -133,7 +133,7 @@ final class Release132UITests: XCTestCase {
     @MainActor func testAddingACustomServiceWithAFetchedModel() {
         launch(); openAIModels()
         app.buttons["addProviderButton"].tap()
-        let mode = app.segmentedControls["addProviderMode"]
+        let mode = app.descendants(matching: .any)["addProviderMode"].firstMatch
         XCTAssertTrue(mode.waitForExistence(timeout: 5)); mode.buttons["自定义"].tap()
         let add = app.buttons["confirmAddProviderButton"]
         XCTAssertTrue(add.waitForExistence(timeout: 5))
@@ -142,7 +142,7 @@ final class Release132UITests: XCTestCase {
         type("https://fixture.invalid/v1", into: app.textFields["apiURLField"])
         type("ui-test-key", into: app.secureTextFields["apiKeyField"])
         let fetch = app.buttons["fetchModelsButton"]; reveal(fetch); fetch.tap()
-        XCTAssertTrue(app.navigationBars["选择模型"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.waitForPage("选择模型", timeout: 8))
         app.buttons["model-ui-test-model"].tap()
         let model = app.textFields["modelField"]
         XCTAssertTrue(model.waitForExistence(timeout: 5))
@@ -248,7 +248,7 @@ final class Release132UITests: XCTestCase {
         type("Test Lab", into: app.textFields["providerNameField"])
         XCTAssertTrue(save.isEnabled); save.tap()
         XCTAssertTrue(any("settingsNotice", containing: "已保存").waitForExistence(timeout: 8))
-        XCTAssertTrue(app.navigationBars["Test Lab"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.waitForPage("Test Lab", timeout: 5))
         // iOS 26 asks whether to save the key in Passwords (保存密码？); a tap
         // elsewhere would only close that prompt.
         let later = app.buttons["以后"]
@@ -259,7 +259,7 @@ final class Release132UITests: XCTestCase {
             Thread.sleep(forTimeInterval: 2)
         }
         back()
-        XCTAssertTrue(app.navigationBars["AI 大模型"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.waitForPage("AI 大模型", timeout: 5))
         let link = app.buttons["apiSettingsLink"]
         // iOS 26 drops a tap on 返回 made while this page is still sliding in; tap again if it did.
         for _ in 0..<3 where !link.exists { back(); _ = link.waitForExistence(timeout: 2) }

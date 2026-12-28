@@ -33,7 +33,7 @@ final class StepOneHandoffUITests: XCTestCase {
         XCTAssertTrue((draft.value as? String)?.contains("draft") == true)
         app.buttons["closeTranslationReview"].tap()
         app.buttons["放弃修改"].tap()
-        XCTAssertTrue(app.buttons["closeImageModule"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.descendants(matching: .any)["imageGlassToolbar"].firstMatch.waitForExistence(timeout: 45))
     }
 
     func testDictionaryThenNestedReaderYieldsToNextImage() {
@@ -45,7 +45,7 @@ final class StepOneHandoffUITests: XCTestCase {
         read.tap()
         XCTAssertTrue(app.navigationBars["阅读"].waitForExistence(timeout: 8))
         newImage(app)
-        XCTAssertTrue(app.buttons["closeImageModule"].waitForExistence(timeout: 12))
+        XCTAssertTrue(app.descendants(matching: .any)["imageGlassToolbar"].firstMatch.waitForExistence(timeout: 20))
         XCTAssertFalse(app.navigationBars["阅读"].exists)
         XCTAssertTrue(read.waitForExistence(timeout: 45))
     }

@@ -87,7 +87,7 @@ final class StepThreeMigrationTests: XCTestCase {
                 let store = SettingsStore(defaults: defaults, directory: dir, keychain: keys)
                 let dictionary = DictionaryService(directory: dir, defaults: defaults)
                 XCTAssertEqual(store.settings, old.settings)
-                XCTAssertEqual(store.settings.reader.cardScale, 0.95)
+                XCTAssertEqual(store.settings.reader.cardScale, 0.88)
                 XCTAssertEqual(store.history.map(\.id), old.history.map(\.id))
                 XCTAssertTrue(store.history[0].preservesReaderText)
                 XCTAssertEqual(store.history[1].readerEngine, "未记录")

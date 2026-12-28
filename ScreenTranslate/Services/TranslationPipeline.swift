@@ -302,9 +302,9 @@ struct TranslationPipeline {
         if DebugFixtures.enabled && ProcessInfo.processInfo.arguments.contains("--fixture-uncertain") { uncertain = true }
         #endif
         let note: String?
-        if recognized.reviewTimedOut { note = "局部识字复核未完成，已保留首次识别结果，请对照原文核对。" }
+        if recognized.reviewTimedOut { note = TranslationResult.reviewTimedOutNote }
         else if let proofread, proofread > 0 { note = "部分文字不清晰，已让 AI 对照截图校正 \(proofread) 处，仍可核对原文。" }
-        else { note = uncertain ? "部分文字不清晰，请对照原文核对。" : nil }
+        else { note = uncertain ? TranslationResult.lowConfidenceNote : nil }
         var result = try await text(recognized.text, settings: settings, key: key,
             source: recognized.languages,
             initialWarning: note,

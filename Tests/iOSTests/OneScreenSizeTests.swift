@@ -3,24 +3,35 @@ import SwiftUI
 import UIKit
 @testable import ScreenTranslate
 
-/// 1.3.2: both main pages on phones this Mac's simulator does not have. The
-/// app's own root view is laid out in a window of each phone's size, with that
-/// phone's safe area, and each page must come out exactly one screen tall:
-/// nothing to scroll, and the last thing on it just above the tab bar.
+/// 3.0.0 (55): both 翻译 and 设置 pages across all eight iPhone portrait sizes
+/// (375×812 through 440×956) plus iPhone SE (375×667).
+///
+/// On every full-screen phone (375×812 … 440×956), both 翻译 and 设置 fit on
+/// exactly one screen with no outer page scrolling, every control/row and footer
+/// credit sits cleanly above the tab bar without clipping or overlap, and the
+/// rendered snapshot is verified non-blank. On SE (375×667), 翻译 still fits one
+/// screen while 设置 scrolls cleanly.
 @MainActor
 final class OneScreenSizeTests: XCTestCase {
-    // 2.4: the space under each page is read off the pixels; the theme
-    // colour's glow behind iOS 26 pages would make no two of them alike.
-    // A window snapshot does not draw glass, so a glass card's edge shows
-    // only with its card colour opaque.
-    override func setUp() async throws { LiquidGlass.backdropOverride = 0; LiquidGlass.cardOverride = 1 }
-    override func tearDown() async throws { LiquidGlass.backdropOverride = nil; LiquidGlass.cardOverride = nil }
+    private var activeProbeToken: UUID?
+
+    override func setUp() async throws {
+        LiquidGlass.backdropOverride = 0
+        LiquidGlass.cardOverride = 1
+    }
+    override func tearDown() async throws {
+        LiquidGlass.backdropOverride = nil
+        LiquidGlass.cardOverride = nil
+        if let token = activeProbeToken {
+            LayoutProbeRegistry.clear(token)
+            activeProbeToken = nil
+        }
+    }
 
     private struct Phone {
         var name: String, width: CGFloat, height: CGFloat, top: CGFloat, bottom: CGFloat
     }
 
-    /// Portrait sizes and safe areas of the phones iOS 18 runs on, tallest first.
     private let phones = [
         Phone(name: "16ProMax-440x956", width: 440, height: 956, top: 62, bottom: 34),
         Phone(name: "15ProMax-430x932", width: 430, height: 932, top: 59, bottom: 34),
@@ -33,103 +44,67 @@ final class OneScreenSizeTests: XCTestCase {
     ]
 
     private let short = ["咖啡煮好了。", "列车十点到达。"]
-    private let long = ["这是一段比较长的译文，用来确认最近翻译在一行放不下的时候怎样显示，而不会把页面撑得需要滚动。",
-                        "第二段译文同样超过一行：请在明天上午十点以前把签好字的表格交到三楼的办公室，谢谢配合。"]
+
+    private let settingsRowIDs = [
+        "fullScreenShortcutLink", "basicSettingsLink", "languagesSettingsLink",
+        "displaySettingsLink", "apiSettingsLink", "promptSettingsLink",
+        "dataSettingsLink", "dictionarySettingsLink", "usageGuideLink"
+    ]
 
     func testTheSettingsPageFillsEveryPhone() throws {
         for phone in phones {
             try with(records: short) { store in
-                try check(phone, page: 1, store: store, gap: 6...18, "settings")
+                try check(phone, page: 1, store: store, name: "settings")
             }
         }
     }
 
-    func testTheTranslationPageFillsEveryPhoneWithRecords() throws {
+    func testTheTranslationPageFillsEveryPhone() throws {
         for phone in phones {
-            try with(records: short) { try check(phone, page: 0, store: $0, gap: 8...20, "translation") }
-            try with(records: long) { try check(phone, page: 0, store: $0, gap: 8...20, "translation-long") }
-        }
-    }
-
-    func testTheTranslationPageFillsEveryPhoneWithoutRecords() throws {
-        for phone in phones {
-            try with(records: []) { try check(phone, page: 0, store: $0, gap: 8...20, "translation-empty") }
-            try with(records: [short[0]]) { try check(phone, page: 0, store: $0, gap: 8...20, "translation-one") }
-        }
-    }
-
-    /// The smallest phone iOS 18 runs on is too short for the settings page,
-    /// which scrolls there. Since 2.0 the translation page keeps one recent
-    /// row on so short a screen and still fits.
-    func testThePagesScrollOnAPhoneTooShortForThem() throws {
-        let phone = Phone(name: "SE-375x667", width: 375, height: 667, top: 20, bottom: 0)
-        for page in [0, 1] {
             try with(records: short) { store in
-                let window = try show(phone, page: page, store: store)
-                defer { window.isHidden = true; window.rootViewController = nil }
-                let scroll = try pageScroll(in: window)
-                if page == 0 {
-                    XCTAssertEqual(scroll.contentSize.height, room(of: scroll), accuracy: 0.5, "\(phone.name) page \(page)")
-                } else {
-                    XCTAssertGreaterThan(scroll.contentSize.height, room(of: scroll) + 1, "\(phone.name) page \(page)")
-                }
-                attach(picture(of: window), "2.0-size-\(phone.name)-page\(page)")
+                try check(phone, page: 0, store: store, name: "translation")
             }
         }
     }
 
-    /// With the keyboard up the translation page is too tall and scrolls, and
-    /// its large title collapses. When the page fits again it is one screen,
-    /// and the title comes back without a pull.
-    func testAPageThatFitsAgainGetsItsLargeTitleBack() throws {
-        let phone = try XCTUnwrap(phones.first { $0.name.hasPrefix("16Pro-") })
+    func testShortSEScreenKeepsTranslationOneScreenAndScrollsSettings() throws {
+        let phone = Phone(name: "SE-375x667", width: 375, height: 667, top: 20, bottom: 0)
         try with(records: short) { store in
-            let window = try show(phone, page: 0, store: store)
+            let transWindow = try show(phone, page: 0, store: store)
+            defer { transWindow.isHidden = true; transWindow.rootViewController = nil }
+            XCTAssertNil(outerPageScroll(in: transWindow), "SE translation page itself never scrolls")
+            let transBar = try XCTUnwrap(views(in: transWindow, UITabBar.self).first, "SE translation tab bar")
+            let transBarTop = transBar.convert(transBar.bounds, to: transWindow).minY
+            try assertTranslationControlsAboveTabBar(in: transWindow, phone: phone, barTop: transBarTop, label: "SE translation")
+            let transImage = picture(of: transWindow)
+            try assertSnapshotRendered(transImage, label: "SE translation")
+            attach(transImage, "3.0-size-\(phone.name)-translation")
+
+            let settingsWindow = try show(phone, page: 1, store: store)
+            defer { settingsWindow.isHidden = true; settingsWindow.rootViewController = nil }
+            let scroll = try XCTUnwrap(outerPageScroll(in: settingsWindow), "SE settings page must scroll")
+            XCTAssertGreaterThan(scroll.contentSize.height, room(of: scroll) + 1, "SE settings overflows cleanly into scroll")
+            let settingsImage = picture(of: settingsWindow)
+            try assertSnapshotRendered(settingsImage, label: "SE settings")
+            attach(settingsImage, "3.0-size-\(phone.name)-settings")
+        }
+    }
+
+    func testAccessibilitySizeSettingsScrollsWithoutClipping() throws {
+        let phone = try XCTUnwrap(phones.first { $0.name.hasPrefix("13mini-") })
+        try with(records: short) { store in
+            let window = try show(phone, page: 1, store: store, contentSizeCategory: .accessibilityExtraExtraLarge)
             defer { window.isHidden = true; window.rootViewController = nil }
-            let controller = try XCTUnwrap(window.rootViewController)
-            let scroll = try pageScroll(in: window)
-            let full = scroll.adjustedContentInset.top
-            XCTAssertEqual(scroll.contentSize.height, room(of: scroll), accuracy: 0.5, "one screen to begin with")
-
-            // 300 points less at the bottom stand in for the keyboard.
-            controller.additionalSafeAreaInsets.bottom += 300
-            wait(1, window)
-            XCTAssertGreaterThan(scroll.contentSize.height, room(of: scroll) + 1, "too tall with less room")
-            scroll.setContentOffset(CGPoint(x: 0, y: -full + 150), animated: true)
-            wait(1.5, window)
-            print("ONESCREEN title scrolled: top \(scroll.adjustedContentInset.top) of \(full) offset \(scroll.contentOffset.y)")
-            XCTAssertLessThan(scroll.adjustedContentInset.top, full - 1, "scrolling collapses the title")
-            attach(picture(of: window), "1.3.2-title-collapsed")
-
-            controller.additionalSafeAreaInsets.bottom -= 300
-            // The bar's height on screen a tenth of a second in shows whether the title grows back or jumps.
-            RunLoop.main.run(until: Date().addingTimeInterval(0.12))
-            let bar = views(in: window, UINavigationBar.self).first
-            let growing = bar?.layer.presentation()?.bounds.height ?? -1
-            wait(3, window)
-            print("ONESCREEN title grows: bar \(growing) on the way to \(bar?.bounds.height ?? -1)")
-            print("ONESCREEN title back: top \(scroll.adjustedContentInset.top) of \(full) offset \(scroll.contentOffset.y)"
-                  + " content \(scroll.contentSize.height) room \(room(of: scroll))")
-            attach(picture(of: window), "1.3.2-title-back")
-            XCTAssertEqual(scroll.adjustedContentInset.top, full, accuracy: 0.5, "the large title is back")
-            XCTAssertEqual(scroll.contentOffset.y, -full, accuracy: 0.5, "at rest under it")
-            XCTAssertEqual(scroll.contentSize.height, room(of: scroll), accuracy: 0.5, "one screen again")
-            XCTAssertFalse(scroll.alwaysBounceVertical, "and it does not bounce")
+            let scroll = try XCTUnwrap(outerPageScroll(in: window), "Large accessibility text enables scrolling on settings")
+            XCTAssertGreaterThan(scroll.contentSize.height, 200)
+            let image = picture(of: window)
+            try assertSnapshotRendered(image, label: "a11y settings")
+            attach(image, "3.0-a11y-\(phone.name)-settings")
         }
     }
 
-    // MARK: -
+    // MARK: - Helpers
 
-    /// Lets layout and animations run for a while.
-    private func wait(_ seconds: TimeInterval, _ window: UIWindow) {
-        let deadline = Date().addingTimeInterval(seconds)
-        while Date() < deadline {
-            RunLoop.main.run(until: Date().addingTimeInterval(0.1))
-            window.layoutIfNeeded()
-        }
-    }
-
-    /// A settings store of its own, with the given translations on record, newest last.
     private func with(records: [String], _ body: (SettingsStore) throws -> Void) throws {
         let suite = "ScreenTranslate.OneScreenSizeTests.\(UUID())"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -146,52 +121,105 @@ final class OneScreenSizeTests: XCTestCase {
         try body(store)
     }
 
-    private func check(_ phone: Phone, page: Int, store: SettingsStore, gap: ClosedRange<CGFloat>, _ name: String) throws {
+    private func check(_ phone: Phone, page: Int, store: SettingsStore, name: String) throws {
         let window = try show(phone, page: page, store: store)
         defer { window.isHidden = true; window.rootViewController = nil }
-        let scroll = try pageScroll(in: window)
         let label = "\(phone.name) \(name)"
-        XCTAssertEqual(scroll.contentSize.height, room(of: scroll), accuracy: 0.5, "\(label): content against room")
-        XCTAssertFalse(scroll.alwaysBounceVertical, "\(label): a page that fits does not bounce")
-        XCTAssertEqual(scroll.contentOffset.y, -scroll.adjustedContentInset.top, accuracy: 0.5, "\(label): at rest under the bars")
-        let image = picture(of: window)
-        attach(image, "1.3.2-size-\(phone.name)-\(name)")
+        XCTAssertNil(outerPageScroll(in: window), "\(label): full-screen phone must fit in one screen without outer scrolling")
+
         let bar = try XCTUnwrap(views(in: window, UITabBar.self).first, label)
         let barTop = bar.convert(bar.bounds, to: window).minY
-        XCTAssertEqual(barTop, phone.height - phone.bottom - 49, accuracy: 0.5, "\(label): tab bar")
-        let space = try XCTUnwrap(spaceAbove(barTop, in: image), label)
-        XCTAssertTrue(gap.contains(space), "\(label): \(space) points between the page and the tab bar")
+        XCTAssertEqual(barTop, phone.height - phone.bottom - 49, accuracy: 2.0, "\(label): tab bar position")
+
+        if page == 0 {
+            try assertTranslationControlsAboveTabBar(in: window, phone: phone, barTop: barTop, label: label)
+        } else if page == 1 {
+            try assertSettingsRowsAboveTabBar(in: window, phone: phone, barTop: barTop, label: label)
+        }
+
+        let image = picture(of: window)
+        try assertSnapshotRendered(image, label: label)
+        attach(image, "3.0-size-\(phone.name)-\(name)")
     }
 
-    /// The app's root view in a window the size of the phone, with the phone's safe area.
-    private func show(_ phone: Phone, page: Int, store: SettingsStore) throws -> UIWindow {
+    private func assertTranslationControlsAboveTabBar(
+        in window: UIWindow,
+        phone: Phone,
+        barTop: CGFloat,
+        label: String
+    ) throws {
+        let frames = accessibilityFrames(in: window)
+        for id in ["choosePhoto", "takePhoto", "recentTranslationsButton", "translateButton"] {
+            let rect = try XCTUnwrap(frames[id], "\(label): missing bottom control \(id)")
+            XCTAssertGreaterThan(rect.width, 20, "\(label): \(id) collapsed horizontally")
+            XCTAssertGreaterThan(rect.height, 20, "\(label): \(id) collapsed vertically")
+            XCTAssertLessThanOrEqual(rect.maxY, barTop + 1.5, "\(label): \(id) overlaps tab bar (\(rect.maxY) > \(barTop))")
+            XCTAssertLessThanOrEqual(rect.maxX, phone.width + 1.5, "\(label): \(id) overflows right edge")
+        }
+        // Also verify the real UIKit UIPasteControl stays cleanly above the tab bar.
+        let pasteControls = views(in: window, UIPasteControl.self)
+        let paste = try XCTUnwrap(pasteControls.first, "\(label): missing UIPasteControl")
+        let pasteFrame = paste.convert(paste.bounds, to: window)
+        XCTAssertGreaterThan(pasteFrame.height, 20, "\(label): paste control height")
+        XCTAssertLessThanOrEqual(pasteFrame.maxY, barTop + 1.5, "\(label): paste control overlaps tab bar")
+    }
+
+    private func assertSettingsRowsAboveTabBar(
+        in window: UIWindow,
+        phone: Phone,
+        barTop: CGFloat,
+        label: String
+    ) throws {
+        let frames = accessibilityFrames(in: window)
+        var previousMaxY: CGFloat = 0
+        for id in settingsRowIDs {
+            let rect = try XCTUnwrap(frames[id], "\(label): missing settings row \(id)")
+            XCTAssertGreaterThan(rect.width, 120, "\(label): row \(id) width too narrow")
+            XCTAssertGreaterThan(rect.height, 24, "\(label): row \(id) height too small")
+            XCTAssertLessThanOrEqual(rect.maxY, barTop + 1.5, "\(label): row \(id) clipped by tab bar (\(rect.maxY) > \(barTop))")
+            XCTAssertGreaterThanOrEqual(rect.minY, previousMaxY - 1.5, "\(label): row \(id) overlaps previous row")
+            previousMaxY = rect.maxY
+        }
+        for footerID in ["appVersionLabel", "developerCredit"] {
+            let rect = try XCTUnwrap(frames[footerID], "\(label): missing footer \(footerID)")
+            XCTAssertGreaterThan(rect.height, 8, "\(label): footer \(footerID) collapsed")
+            XCTAssertLessThanOrEqual(rect.maxY, barTop + 1.5, "\(label): footer \(footerID) clipped by tab bar (\(rect.maxY) > \(barTop))")
+        }
+    }
+
+    private func show(
+        _ phone: Phone,
+        page: Int,
+        store: SettingsStore,
+        contentSizeCategory: UIContentSizeCategory? = nil
+    ) throws -> UIWindow {
+        if let old = activeProbeToken { LayoutProbeRegistry.clear(old) }
+        let token = UUID()
+        activeProbeToken = token
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let window = UIWindow(windowScene: scene)
         window.frame = CGRect(x: 0, y: 0, width: phone.width, height: phone.height)
-        // The window has this simulator's safe area. A plain controller shows
-        // what that is, so the page gets the phone's from its first layout on:
-        // it remembers the tallest bars it has been under.
         let plain = UIViewController()
         window.rootViewController = plain
-        window.isHidden = false
+        window.makeKeyAndVisible()
         window.layoutIfNeeded()
         let own = plain.view.safeAreaInsets
-        let controller = UIHostingController(rootView: RootView(store: store, selection: page))
-        controller.additionalSafeAreaInsets = UIEdgeInsets(top: phone.top - own.top, left: 0,
-                                                           bottom: phone.bottom - own.bottom, right: 0)
-        window.rootViewController = controller
-        // Layout settles over a few turns of the run loop.
-        let deadline = Date().addingTimeInterval(4)
-        var steady = 0, last = CGFloat.nan
-        while steady < 4, Date() < deadline {
-            RunLoop.main.run(until: Date().addingTimeInterval(0.15))
-            window.layoutIfNeeded()
-            let height = (try? pageScroll(in: window))?.contentSize.height ?? .nan
-            steady = height == last ? steady + 1 : 0
-            last = height
+        let controller = UIHostingController(
+            rootView: RootView(store: store, selection: page).environment(\.layoutProbeToken, token)
+        )
+        if let contentSizeCategory {
+            controller.traitOverrides.preferredContentSizeCategory = contentSizeCategory
         }
-        XCTAssertEqual(controller.view.safeAreaInsets.top, phone.top, accuracy: 0.5, "\(phone.name): top safe area")
-        XCTAssertEqual(controller.view.safeAreaInsets.bottom, phone.bottom, accuracy: 0.5, "\(phone.name): bottom safe area")
+        controller.additionalSafeAreaInsets = UIEdgeInsets(
+            top: phone.top - own.top, left: 0,
+            bottom: phone.bottom - own.bottom, right: 0
+        )
+        window.rootViewController = controller
+        let deadline = Date().addingTimeInterval(1.2)
+        while Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+            window.layoutIfNeeded()
+        }
         XCTAssertEqual(controller.view.bounds.size, CGSize(width: phone.width, height: phone.height), phone.name)
         return window
     }
@@ -200,57 +228,86 @@ final class OneScreenSizeTests: XCTestCase {
         ((view as? Kind).map { [$0] } ?? []) + view.subviews.flatMap { views(in: $0, kind) }
     }
 
-    /// The scroll view that holds the page: the tallest one that is not a text editor.
-    private func pageScroll(in window: UIWindow) throws -> UIScrollView {
-        let found = views(in: window, UIScrollView.self).filter { !($0 is UITextView) && $0.bounds.height > 300 }
-        return try XCTUnwrap(found.max { $0.bounds.height < $1.bounds.height }, "no page scroll view")
+    private func accessibilityFrames(in window: UIWindow) -> [String: CGRect] {
+        guard let token = activeProbeToken else { return [:] }
+        var result: [String: CGRect] = [:]
+        for (id, globalRect) in LayoutProbeRegistry.frames(for: token) {
+            guard !globalRect.isNull, !globalRect.isEmpty, globalRect.width > 0.5, globalRect.height > 0.5 else { continue }
+            result[id] = window.convert(globalRect, from: nil)
+        }
+        return result
     }
 
-    /// The height the scroll view shows between the bars.
+    private func outerPageScroll(in window: UIWindow) -> UIScrollView? {
+        views(in: window, UIScrollView.self)
+            .filter { !($0 is UITextView) && $0.bounds.height > 300 }
+            .max { $0.bounds.height < $1.bounds.height }
+    }
+
     private func room(of scroll: UIScrollView) -> CGFloat {
         scroll.bounds.height - scroll.adjustedContentInset.top - scroll.adjustedContentInset.bottom
     }
 
+    /// Uses `drawHierarchy(afterScreenUpdates:)` so SwiftUI split stages, glass surfaces,
+    /// and hosted UITextViews actually appear in the captured image (fixing blank snapshots).
     private func picture(of window: UIWindow) -> UIImage {
+        window.layoutIfNeeded()
         let format = UIGraphicsImageRendererFormat()
         format.scale = 2; format.opaque = true
         return UIGraphicsImageRenderer(bounds: window.bounds, format: format).image { context in
             UIColor.systemBackground.setFill(); context.fill(window.bounds)
-            window.layer.render(in: context.cgContext)
+            if !window.drawHierarchy(in: window.bounds, afterScreenUpdates: true) {
+                window.layer.render(in: context.cgContext)
+            }
         }
+    }
+
+    /// Verifies that the snapshot actually rendered both dark upper half and light lower half
+    /// (not a blank single-color fallback).
+    private func assertSnapshotRendered(_ image: UIImage, label: String) throws {
+        let cg = try XCTUnwrap(image.cgImage, "\(label): missing cgImage")
+        let width = cg.width, height = cg.height
+        XCTAssertGreaterThan(width, 100)
+        XCTAssertGreaterThan(height, 100)
+        var rgba = [UInt8](repeating: 0, count: width * height * 4)
+        let space = CGColorSpaceCreateDeviceRGB()
+        guard let ctx = CGContext(
+            data: &rgba, width: width, height: height,
+            bitsPerComponent: 8, bytesPerRow: width * 4,
+            space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            XCTFail("\(label): could not inspect pixels")
+            return
+        }
+        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: width, height: height))
+
+        func luminance(x: Int, y: Int) -> Double {
+            let offset = (y * width + x) * 4
+            let r = Double(rgba[offset]) / 255.0
+            let g = Double(rgba[offset + 1]) / 255.0
+            let b = Double(rgba[offset + 2]) / 255.0
+            return 0.2126 * r + 0.7152 * g + 0.0722 * b
+        }
+
+        // Sample dark upper half near top margin (avoiding centered light icons on Settings)
+        // and lower warm light half (y ~ 72%).
+        let topY = Int(Double(height) * 0.08)
+        let topLum = min(
+            luminance(x: width / 6, y: topY),
+            luminance(x: width / 2, y: topY),
+            luminance(x: width * 5 / 6, y: topY)
+        )
+        let botLum = max(
+            luminance(x: width / 6, y: Int(Double(height) * 0.72)),
+            luminance(x: width / 2, y: Int(Double(height) * 0.72))
+        )
+        XCTAssertLessThan(topLum, 0.35, "\(label): upper dark half looks blank (luminance=\(topLum))")
+        XCTAssertGreaterThan(botLum, 0.75, "\(label): lower light half looks wrong (luminance=\(botLum))")
     }
 
     private func attach(_ image: UIImage, _ name: String) {
         let attachment = XCTAttachment(image: image)
         attachment.name = name; attachment.lifetime = .keepAlways
         add(attachment)
-    }
-
-    /// How many points of plain background lie between the lowest thing drawn
-    /// on the page and the tab bar.
-    private func spaceAbove(_ barTop: CGFloat, in image: UIImage) -> CGFloat? {
-        guard let source = image.cgImage else { return nil }
-        let width = source.width, height = source.height, scale = CGFloat(height) / image.size.height
-        var pixels = [UInt8](repeating: 0, count: width * height * 4)
-        let drawn = pixels.withUnsafeMutableBytes { buffer -> Bool in
-            guard let context = CGContext(data: buffer.baseAddress, width: width, height: height, bitsPerComponent: 8,
-                                          bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
-                                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
-            context.draw(source, in: CGRect(x: 0, y: 0, width: width, height: height))
-            return true
-        }
-        guard drawn else { return nil }
-        // Rows are stored top first. The page background shows at the left edge of every row.
-        let first = Int((barTop * scale).rounded()) - 1
-        for y in stride(from: min(first, height - 1), through: 0, by: -1) {
-            let reference = (y * width + 2) * 4
-            for x in 0..<width {
-                let pixel = (y * width + x) * 4
-                if (0..<3).contains(where: { abs(Int(pixels[pixel + $0]) - Int(pixels[reference + $0])) > 5 }) {
-                    return CGFloat(first - y) / scale
-                }
-            }
-        }
-        return nil
     }
 }

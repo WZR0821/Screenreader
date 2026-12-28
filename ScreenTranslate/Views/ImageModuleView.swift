@@ -11,7 +11,10 @@ final class ImageModuleModel: ObservableObject {
     @Published private(set) var image: UIImage?
     @Published private(set) var pixels: ImageOverlayPalette.Pixels?
     @Published private(set) var result: TranslationResult?
-    @Published private(set) var stage = Stage.idle
+    @Published private(set) var stage = Stage.idle {
+        didSet { if stage != oldValue { stageStartedAt = Date() } }
+    }
+    @Published private(set) var stageStartedAt = Date()
     @Published var error: String?
     /// Information, such as the switch to the system translation.
     @Published private(set) var notice: String?
@@ -27,7 +30,9 @@ final class ImageModuleModel: ObservableObject {
     /// 2.3: the lines found on the picture, marked on it until their
     /// translation arrives (a transition instead of a blank wait).
     @Published private(set) var recognizedBoxes: [OCRTextBox] = []
-    private var provisionalJob: (id: UUID, text: String, blocks: [ReadingBlock], settings: AppSettings, note: String?)?
+    /// 3.2: detected source language for StageWords upper-layer copy.
+    @Published private(set) var detectedSourceLanguage: TargetLanguage? = nil
+    private var provisionalJob: (id: UUID, recognition: OCRResult, settings: AppSettings, note: String?)?
     private var provisionalSeconds: TimeInterval?
     private var job: Task<Void, Never>?
     private var jobID = UUID()
@@ -43,6 +48,16 @@ final class ImageModuleModel: ObservableObject {
     }
 
     var busy: Bool { stage != .idle }
+
+    // The pipeline advances immediately. Only the scan and caption finish
+    // their pass, and neither can hold back a provisional or final result.
+    private var scan: OCRScan?
+    @Published private var finishingPass = false
+    var activeScan: OCRScan? { busy && !provisional ? scan : nil }
+
+    func showsReading(reduceMotion: Bool) -> Bool {
+        stage == .reading || (!reduceMotion && activeScan != nil && finishingPass)
+    }
 
     /// How the picture's text runs; the AI part's 文字方向 sets it.
     var direction = OCRTextDirection.automatic
@@ -81,6 +96,9 @@ final class ImageModuleModel: ObservableObject {
     }
 
     func cancel() {
+        scan = nil
+        finishingPass = false
+        recognizedBoxes = []
         job?.cancel(); jobID = UUID(); stage = .idle; systemRequest = nil
         provisionalJob = nil; provisionalConfiguration = nil
         provisionalSeconds = nil; upgraded = false
@@ -99,20 +117,37 @@ final class ImageModuleModel: ObservableObject {
         let key = try? store.credentials().1
         let useAI = settings.imageEngine == .ai && key != nil
         let id = jobID
-        started = Date(); stage = .reading
+        started = Date()
+        scan = OCRScan(start: started)
+        stageStartedAt = started
+        stage = .reading
         job = Task {
             do {
                 var reading = snapshot; reading.mode = .professional
                 if useAI { pipeline.warmUp(snapshot) }
                 let recognized = try await pipeline.recognize(data, settings: reading, direction: direction)
+                #if DEBUG
+                if DebugFixtures.enabled && ProcessInfo.processInfo.arguments.contains("--fixture-ocr-delay") {
+                    try await Task.sleep(for: .milliseconds(3200))
+                }
+                #endif
                 try await pipeline.probeLanguage(data, recognized: recognized, settings: snapshot)
                 try Task.checkCancellation()
                 guard id == jobID else { return }
                 guard !recognized.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw TranslationError.noText }
                 recognition = Date().timeIntervalSince(started)
+                detectedSourceLanguage = snapshot.source.targetLanguage
+                    ?? LanguageIdentification.quickSource(recognized.text, enabled: snapshot.enabledLanguages, origin: .external)
                 recognizedBoxes = recognized.lines.map { OCRTextBox(x: $0.x, y: $0.y, width: $0.width, height: $0.height) }
                     .filter(\.isValid)
+                scan?.recognized = Date()
+                finishingPass = true
                 stage = .translating
+                Task { @MainActor [weak self] in
+                    try? await Task.sleep(for: .seconds(OCRScan.finish))
+                    guard self?.jobID == id else { return }
+                    self?.finishingPass = false
+                }
                 if useAI, let key {
                     startProvisional(recognized, settings: snapshot, id: id)
                     do {
@@ -147,7 +182,7 @@ final class ImageModuleModel: ObservableObject {
                 if DebugFixtures.enabled {
                     if ProcessInfo.processInfo.arguments.contains("--fixture-system-progress") {
                         systemRequest = SystemTranslationRequest(id: id, text: recognized.text, settings: snapshot,
-                            started: started, warning: nil, recognitionSeconds: recognition)
+                            started: started, warning: nil, recognitionSeconds: recognition, recognition: recognized)
                         return
                     }
                     let blocks = recognized.blocks.map { block -> ReadingBlock in
@@ -159,6 +194,7 @@ final class ImageModuleModel: ObservableObject {
                     value.blocks = blocks; value.mode = .quick; value.imageMode = .text
                     value.sourceChoice = snapshot.source; value.targetChoice = snapshot.target
                     value.targetNote = languageNote
+                    recognized.applyNotices(to: &value)
                     finish(value); return
                 }
                 #endif
@@ -167,9 +203,10 @@ final class ImageModuleModel: ObservableObject {
                 #else
                 let resolution = snapshot.resolvingTarget(for: recognized.text, origin: .external)
                 systemRequest = SystemTranslationRequest(id: id, text: recognized.text, settings: resolution.settings, started: started,
-                    warning: recognized.lowConfidence ? "部分文字不清晰，可点按译文核对。" : nil,
+                    warning: nil,
                     recognitionSeconds: recognition, readingBlocks: recognized.blocks,
-                    targetNote: LanguageIdentification.joined(languageNote, resolution.note), route: .image)
+                    targetNote: LanguageIdentification.joined(languageNote, resolution.note), route: .image,
+                    recognition: recognized)
                 #endif
             } catch is CancellationError {
             } catch {
@@ -183,15 +220,19 @@ final class ImageModuleModel: ObservableObject {
     private func startProvisional(_ recognized: OCRResult, settings: AppSettings, id: UUID) {
         guard !recognized.blocks.isEmpty else { return }
         let resolution = settings.resolvingTarget(for: recognized.text, origin: .external)
-        provisionalJob = (id, recognized.text, recognized.blocks, resolution.settings, resolution.note)
+        provisionalJob = (id, recognized, resolution.settings, resolution.note)
         #if DEBUG
         if DebugFixtures.enabled {
-            // The simulator has no system translation; tests stand in for it.
+            // Substitute only the system replies. Use the same OCR cell IDs,
+            // literal filenames and untouched numeric cells as on the phone.
             if ProcessInfo.processInfo.arguments.contains("--fixture-provisional") {
-                let blocks = recognized.blocks.map { block -> ReadingBlock in
-                    var value = block; value.original = block.text
-                    value.text = DebugFixtures.quickTranslation(block.text, target: resolution.settings.target); return value
+                let plan = LocalImageTranslationPlan(recognized.blocks)
+                var responses: [Int: String] = [:]
+                for row in plan.translationRequests {
+                    let reply = DebugFixtures.quickTranslation(row.text, target: resolution.settings.target)
+                    responses[row.index] = plan.filenames.restored(reply, id: row.index)
                 }
+                guard let blocks = try? plan.restored(responses) else { return }
                 applyProvisional(SystemTranslationOutput(text: blocks.map(\.text).joined(separator: "\n\n"), preparationSeconds: 0,
                                                          translationSeconds: 0.1, blocks: blocks), for: id)
             }
@@ -213,19 +254,19 @@ final class ImageModuleModel: ObservableObject {
         do {
             let availability = LanguageAvailability()
             let target = Locale.Language(identifier: job.settings.target.languageCode)
-            let source = job.settings.source.targetLanguage ?? LanguageIdentification.quickSource(job.text, enabled: job.settings.enabledLanguages, origin: .external)
+            let source = job.settings.source.targetLanguage ?? LanguageIdentification.quickSource(job.recognition.text, enabled: job.settings.enabledLanguages, origin: .external)
             guard let source, source != job.settings.target,
                   await availability.status(from: Locale.Language(identifier: source.languageCode), to: target) == .installed else { return }
             try Task.checkCancellation()
             guard provisionalJob?.id == job.id, jobID == job.id else { return }
-            let plan = LocalImageTranslationPlan(job.blocks)
+            let plan = LocalImageTranslationPlan(job.recognition.blocks)
             var responses: [Int: String] = [:]
-            for try await response in session.translate(batch: plan.requests.map {
+            for try await response in session.translate(batch: plan.translationRequests.map {
                 TranslationSession.Request(sourceText: $0.text, clientIdentifier: String($0.index)) }) {
                 try Task.checkCancellation()
                 guard provisionalJob?.id == job.id, jobID == job.id else { return }
                 guard let raw = response.clientIdentifier, let index = Int(raw) else { continue }
-                responses[index] = response.targetText
+                responses[index] = plan.filenames.restored(response.targetText, id: index)
             }
             let blocks = try plan.restored(responses)
             applyProvisional(SystemTranslationOutput(text: blocks.map(\.text).joined(separator: "\n\n"), preparationSeconds: 0,
@@ -236,12 +277,13 @@ final class ImageModuleModel: ObservableObject {
     /// Shows the system translation until the AI one arrives.
     func applyProvisional(_ output: SystemTranslationOutput, for id: UUID) {
         guard let job = provisionalJob, job.id == id, id == jobID, stage == .translating, result == nil else { return }
-        var value = TranslationResult(original: job.text, translated: TranslationFormatting.normalized(output.text),
-            sourceLanguages: LanguageDetector.describe(job.text), target: job.settings.target.title, engine: "系统翻译",
+        var value = TranslationResult(original: job.recognition.text, translated: TranslationFormatting.normalized(output.text),
+            sourceLanguages: LanguageDetector.describe(job.recognition.text), target: job.settings.target.title, engine: "系统翻译",
             elapsed: Date().timeIntervalSince(started), warning: nil)
         value.blocks = output.blocks; value.mode = .quick; value.imageMode = .text; value.module = .image
         value.recognitionSeconds = recognition; value.requestSeconds = output.translationSeconds
         value.targetNote = job.note
+        job.recognition.applyNotices(to: &value)
         value.sourceChoice = job.settings.source; value.targetChoice = job.settings.target
         provisionalSeconds = Date().timeIntervalSince(started)
         provisional = true
@@ -262,6 +304,12 @@ final class ImageModuleModel: ObservableObject {
             value.preparationSeconds = output.preparationSeconds; value.requestSeconds = output.translationSeconds
             value.sourceChoice = request.settings.source; value.targetChoice = request.settings.target
             value.targetNote = request.targetNote
+            if let recognition = request.recognition {
+                recognition.applyNotices(to: &value)
+            } else if request.previous != nil, let result {
+                value.retainRecognition(from: result)
+                value.hasReviewedSource = result.hasReviewedSource
+            }
             finish(value)
         case .failure(let failure):
             stage = .idle
@@ -313,7 +361,8 @@ final class ImageModuleModel: ObservableObject {
         stage = .translating
         systemRequest = .init(id: jobID, text: result.original, settings: settings, started: started,
                               warning: nil, recognitionSeconds: result.recognitionSeconds,
-                              readingBlocks: TranslationReview.sourceBlocks(in: result), route: .image, previous: result.blocks)
+                              readingBlocks: TranslationReview.sourceBlocks(in: result), targetNote: result.targetNote,
+                              route: .image, previous: result.blocks)
     }
 
     func enableSuggestedLanguage() {
@@ -390,10 +439,9 @@ struct ImageModulePage: View {
                 if let image = model.image {
                     ZoomedTranslationImage(image: image, pixels: model.pixels,
                         items: model.result.map { ImageTranslationLayout.items(in: $0) } ?? [],
-                        original: showsOriginal || model.result == nil, reader: store.settings.reader,
+                        original: showsOriginal || model.result == nil || model.activeScan != nil, reader: store.settings.reader,
                         target: model.result?.target ?? "", enabled: !model.busy,
-                        scanning: model.stage == .reading && model.result == nil,
-                        highlights: model.result == nil && model.stage == .translating ? model.recognizedBoxes : []) { item in
+                        scan: model.activeScan, highlights: model.recognizedBoxes) { item in
                         if let result = model.result { review = .init(result: result, blockID: item.blockID, imageItem: item) }
                     }
                     .id(model.openID)
@@ -476,7 +524,7 @@ struct ImageModulePage: View {
             if model.busy {
                 HStack(spacing: 10) {
                     ProgressView()
-                    Text(model.stage == .reading ? "正在识别文字" : (model.provisional ? "先显示系统译文，AI 译文稍后替换" : "正在翻译"))
+                    Text(model.showsReading(reduceMotion: reducedMotion) ? "正在识别文字" : (model.provisional ? "先显示系统译文，AI 译文稍后替换" : "正在翻译"))
                         .font(.subheadline)
                         .accessibilityIdentifier("imageModuleProgress")
                     Spacer()
@@ -497,7 +545,8 @@ struct ImageModulePage: View {
                     HStack {
                         if let language = model.enableSuggestion {
                             Button("开启\(language.title)并翻译") { model.enableSuggestedLanguage() }
-                                .buttonStyle(.borderedProminent).accessibilityIdentifier("enableLanguageButton")
+                                .buttonStyle(LinePrimaryButtonStyle(height: 44, cornerRadius: 16, fontSize: 16, variant: .primary, fullWidth: false))
+                                .accessibilityIdentifier("enableLanguageButton")
                         }
                         if let data = model.data {
                             Button("重试") {
@@ -521,14 +570,14 @@ struct ImageModulePage: View {
 
             }
             // 2.3.1: what 自动识别 guessed (a language that is off or has no
-            // setting) and 语言优先级's change of target, as in the other modules.
-            if let note = model.result?.targetNote {
+            // setting), as in the other modules. 3.0.0 (52): routine remarks are left out.
+            if let note = model.result?.cardNotices.note {
                 Label(note, systemImage: "arrow.triangle.branch").font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading).accessibilityIdentifier("imageModuleTargetNote")
 
             }
-            if let warning = model.result?.warning {
+            if let warning = model.result?.cardNotices.inline {
                 Label(warning, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -584,8 +633,10 @@ private struct ShareSheetContent: View {
         VStack(spacing: 16) {
             image.resizable().scaledToFit().clipShape(RoundedRectangle(cornerRadius: 12)).padding(.horizontal, 24)
             ShareLink(item: image, preview: SharePreview("读屏识图", image: image)) {
-                Label("分享带译文的图片", systemImage: "square.and.arrow.up").frame(maxWidth: .infinity, minHeight: 44)
-            }.buttonStyle(.borderedProminent).padding(.horizontal, 24)
+                Label("分享带译文的图片", systemImage: "square.and.arrow.up")
+            }
+            .buttonStyle(LinePrimaryButtonStyle(height: 58, cornerRadius: 20, fontSize: 19, variant: .primary, fullWidth: true))
+            .padding(.horizontal, 24)
         }.padding(.vertical, 24)
     }
 }

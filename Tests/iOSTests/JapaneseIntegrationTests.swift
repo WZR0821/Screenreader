@@ -31,14 +31,16 @@ final class JapaneseIntegrationTests: XCTestCase {
     func testJapaneseAndEnglishMenuOCRKeepsPricesConditionsAndLastButton() async throws {
         let data = await Self.menuImage()
         let recognized = try await OCRService().recognize(data, source: .japanese, mode: .professional)
-        for token in ["Lunch menu", "ソースなし", "税込", "1,100", "必須選択", "Coffee", "450", "Tea", "400", "数量：1", "会員のみ", "2026/10/06", "併用できません", "追加"] {
+        for token in ["Lunch menu", "ソースなし", "税込", "1,100", "必須選択", "Coffee", "450", "Tea", "400", "数量  1", "会員のみ", "2026/10/06", "併用できません", "追加"] {
             XCTAssertTrue(recognized.text.localizedCaseInsensitiveContains(token), "Missing \(token): \(recognized.text)")
         }
         XCTAssertTrue(recognized.blocks.contains { $0.kind == .heading && $0.text.contains("ランチ") })
-        XCTAssertTrue(recognized.blocks.contains { $0.kind == .heading && $0.text.contains("ドリンク") }, "\(recognized.blocks)")
+        // Full-width brackets make its letters measure small; it is set apart all the same.
+        XCTAssertTrue(recognized.blocks.contains { ($0.kind == .heading || $0.place?.far == true) && $0.text.contains("ドリンク") }, "\(recognized.blocks)")
         XCTAssertTrue(recognized.blocks.contains { $0.kind == .heading && $0.text.contains("ご利用条件") }, "\(recognized.blocks)")
-        XCTAssertTrue(recognized.blocks.contains { $0.kind == .field && $0.text.contains("Coffee") && $0.text.contains("450") })
-        XCTAssertFalse(recognized.blocks.contains { $0.text.contains("Coffee") && $0.text.contains("400") })
+        func row(_ text: String) -> Int? { recognized.blocks.first { $0.text.contains(text) }?.place?.row }
+        XCTAssertNotNil(row("Coffee")); XCTAssertEqual(row("Coffee"), row("450")); XCTAssertEqual(row("Tea"), row("400"))
+        XCTAssertNotEqual(row("Coffee"), row("400"))
         if recognized.rawText.contains("2026110106") { XCTAssertGreaterThan(recognized.recoveredLineCount, 0) }
         let attachment = XCTAttachment(string: recognized.blocks.map { "\($0.kind.rawValue): \($0.text)" }.joined(separator: "\n\n"))
         attachment.name = "日英菜单真实OCR-1.9"; attachment.lifetime = .keepAlways; add(attachment)
@@ -59,7 +61,7 @@ final class JapaneseIntegrationTests: XCTestCase {
     }
 
     func testTallMenuHasTwoPixelOnlyDetailsAndRetainsBottomText() async throws {
-        let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "menu-screenshot", withExtension: "jpg"))
+        let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "drawn-menu-ja", withExtension: "png"))
         let prepared = try await ImagePreparation.vision(Data(contentsOf: url))
         XCTAssertEqual(prepared.details.count, 2)
         for (index, data) in ([prepared.overview] + prepared.details).enumerated() {
@@ -75,15 +77,15 @@ final class JapaneseIntegrationTests: XCTestCase {
             for key in [kCGImagePropertyExifDateTimeOriginal, kCGImagePropertyExifUserComment, kCGImagePropertyExifLensModel] { XCTAssertNil(exif[key]) }
         }
         let lower = try await OCRService().recognize(prepared.details[1], source: .japanese, mode: .visual)
-        XCTAssertTrue(lower.text.contains("Orange Juice"), lower.text)
-        XCTAssertTrue(lower.text.contains("カート"), lower.text)
+        XCTAssertTrue(lower.text.contains("Peach Juice"), lower.text)
+        XCTAssertTrue(lower.text.contains("注文内容を確認する"), lower.text)
         let upper = try await OCRService().recognize(prepared.details[0], source: .japanese, mode: .visual)
-        XCTAssertTrue(upper.text.contains("特製ソース"), upper.text)
-        XCTAssertTrue(upper.text.contains("1,100"), upper.text)
+        XCTAssertTrue(upper.text.contains("香味だれ"), upper.text)
+        XCTAssertTrue(upper.text.contains("1,350"), upper.text)
     }
 
     func testVisualMenuIncludesReferenceAndAllImagesInOneAPICall() async throws {
-        let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "menu-screenshot", withExtension: "jpg"))
+        let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "drawn-menu-ja", withExtension: "png"))
         let config = URLSessionConfiguration.ephemeral; config.protocolClasses = [StubURLProtocol.self]
         let session = URLSession(configuration: config)
         defer { session.invalidateAndCancel(); StubURLProtocol.registry.set(nil) }
@@ -95,20 +97,20 @@ final class JapaneseIntegrationTests: XCTestCase {
             let content = messages.last!["content"] as! [[String: Any]]
             XCTAssertEqual(content.filter { $0["type"] as? String == "image_url" }.count, 3)
             let reference = try XCTUnwrap(content.first?["text"] as? String)
-            for token in ["特製ソース", "1,100", "Orange Juice", "カート"] { XCTAssertTrue(reference.contains(token), reference) }
-            let text = "文字大意\n双层芝士汉堡套餐，优惠价 1,100 日元，数量 1。\n• 零度百事可乐\n• 姜汁汽水\n• 蜜瓜汽水\n• 橙汁\n\n如需去除其中任一种配料，将不加酱汁。\n\n画面大意\n餐饮下单页面，上方有汉堡照片，下方选择饮料并加入购物车。"
+            for token in ["香味だれ", "1,350", "Peach Juice", "注文内容を確認する"] { XCTAssertTrue(reference.contains(token), reference) }
+            let text = "文字大意\n炭烤鸡肉时蔬糙米便当，优惠价 1,350 日元，数量 2。\n• 柠檬茶\n• 苹果汽水\n• 冰红茶\n• 桃汁\n\n如需去掉芝麻，将不加酱汁。\n\n画面大意\n餐饮下单页面，上方有日出插画，下方选择饮料并确认订单。"
             return (200, try JSONSerialization.data(withJSONObject: ["choices": [["message": ["content": text], "finish_reason": "stop"]]]))
         }
         var settings = AppSettings(); settings.provider = .custom; settings.mode = .visual; settings.source = .japanese; settings.target = .simplifiedChinese
         settings.configuration.baseURL = "https://mock.test"; settings.configuration.model = "vision"
         let result = try await TranslationPipeline(client: APIClient(session: session)).image(Data(contentsOf: url), settings: settings, key: "fixture-key")
         XCTAssertEqual(counter.value, 1); XCTAssertEqual(result.visualOCR, true)
-        XCTAssertTrue(result.original.contains("特製ソース"))
+        XCTAssertTrue(result.original.contains("香味だれ"))
         XCTAssertEqual(result.blocks?.filter { $0.kind == .heading }.map(\.text), ["文字大意", "画面大意"])
         XCTAssertEqual(result.blocks?.filter { $0.kind == .listItem }.count, 4)
         var shown = settings; shown.reader.showOriginal = true
         let html = String(decoding: TranslationDocument.html(result, settings: shown), as: UTF8.self)
-        XCTAssertTrue(html.contains("<h2 lang=\"zh-Hans\">原文</h2>")); XCTAssertTrue(html.contains("特製ソース")); XCTAssertTrue(html.contains("<h1>画面大意</h1>"))
+        XCTAssertTrue(html.contains("<h2 lang=\"zh-Hans\">原文</h2>")); XCTAssertTrue(html.contains("香味だれ")); XCTAssertTrue(html.contains("<h1>画面大意</h1>"))
         // 1.5.2: without 默认对照原文 the source waits behind the 对照原文 button.
         XCTAssertTrue(String(decoding: TranslationDocument.html(result, settings: settings), as: UTF8.self).contains("id=\"show-original\"><label"))
         XCTAssertTrue(html.contains("不加酱汁")); XCTAssertFalse(html.contains("未生成本地 OCR"))

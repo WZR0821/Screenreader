@@ -189,8 +189,8 @@ final class StepTwoIntegrationTests: XCTestCase {
             for width in widths {
                 let body = ReaderCardBody(layout: CardReadingLayout(value), reader: short.reader, paired: false)
                 let chrome = height(ReaderSnippet(session: short), width: width) - height(body, width: width - 16)
-                // 44pt hit area, two 5pt gaps, 8pt outer inset and a hairline.
-                XCTAssertEqual(chrome, 62.33, accuracy: 1)
+                // 44pt hit area, two 8pt gaps, 16pt outer inset and a hairline.
+                XCTAssertEqual(chrome, 76.33, accuracy: 1)
             }
             value.translated = String(repeating: "最后的内容。\n", count: 450)
             let session = ReaderSession.begin(value, image: nil, store: store, resultCard: true)

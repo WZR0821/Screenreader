@@ -112,6 +112,21 @@ final class Release230IntegrationTests: XCTestCase {
         XCTAssertNil(shared[10], "a heading 18% taller than the text beside it stays apart")
     }
 
+    func testMenuColumnKeepsItsFittedSizeDespiteDifferentWeightAndPageGroups() {
+        let coffee = ImageTranslationLayout.Item(blockID: 1, cell: 0, text: "咖啡", original: "コーヒー",
+            box: .init(x: 0.08, y: 0.6, width: 0.24, height: 0.018), vertical: false, heading: true, lineHeight: 0.018)
+        let tea = ImageTranslationLayout.Item(blockID: 2, cell: 0, text: "红茶", original: "紅茶",
+            box: .init(x: 0.08, y: 0.52, width: 0.12, height: 0.03), vertical: false, heading: false, lineHeight: 0.03)
+        let placements = ImageTranslationLayout.placements(for: [coffee, tea], in: .init(width: 400, height: 800), rooms: [])
+        let first = ImageOverlayTypography.fitted(item: coffee, placement: placements[0].local, color: .black,
+                                                 bold: true, preferredSize: 16)
+        let second = ImageOverlayTypography.fitted(item: tea, placement: placements[1].local, color: .black,
+                                                  bold: false, preferredSize: 23)
+        XCTAssertFalse(first.truncated || second.truncated)
+        XCTAssertEqual(first.fontSize, second.fontSize, accuracy: 0.1)
+        XCTAssertEqual(first.fontSize, 24 * 0.85, accuracy: 0.1)
+    }
+
     /// Sentences set one a line carry the text they were laid out in, so the
     /// Quick Look page cuts its lines at the same places.
     func testSentenceLinesKeepTheirLaidOutText() {

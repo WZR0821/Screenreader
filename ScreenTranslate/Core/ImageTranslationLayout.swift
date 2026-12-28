@@ -33,6 +33,8 @@ enum ImageTranslationLayout {
         var text: CGRect
         /// One source line across the reading direction.
         var line: CGFloat
+        /// Neighbours with the same character width supplied this height.
+        var sharesLine = false
         /// Distance between consecutive source lines when the box holds
         /// several evenly spaced lines.
         var pitch: CGFloat?
@@ -67,6 +69,69 @@ enum ImageTranslationLayout {
             value.tile = CGRect(origin: .zero, size: tile.size)
             return value
         }
+    }
+
+    /// A short word may have no descenders, or consist entirely of flat
+    /// kana. Estimate its line from neighbouring cells before fitting any
+    /// translations. Longer translations can then shrink independently.
+    static func placements(for items: [Item], in size: CGSize, rooms: [ImageOverlayRoom.Room]) -> [Placement] {
+        var result = items.indices.map { i in
+            placement(of: items[i], in: size, room: rooms.indices.contains(i) ? rooms[i] : .none)
+        }
+        let widths = items.map { $0.box.width * size.width / max(0.5, ScreenArrangement.units($0.original)) }
+        // Older results store only a whole block. Its fallback line
+        // height cannot tell us whether it belongs to the next row.
+        let candidates = items.indices.filter {
+            !items[$0].vertical && result[$0].single && widths[$0] > 0 && (items[$0].lineHeight ?? 0) > 0
+        }.sorted { widths[$0] < widths[$1] }
+        func adjacent(_ i: Int, _ j: Int) -> Bool {
+            let a = result[i].text, b = result[j].text
+            let em = max(widths[i], widths[j])
+            guard min(widths[i], widths[j]) >= 0.85 * em else { return false }
+            let distance = abs(a.midY - b.midY)
+            if distance <= 0.5 * em { return a.maxX <= b.minX || b.maxX <= a.minX }
+            return distance <= 5.5 * em && (abs(a.minX - b.minX) <= 0.55 * em || abs(a.maxX - b.maxX) <= 0.55 * em)
+        }
+        var used = Set<Int>()
+        for first in candidates where !used.contains(first) {
+            var group = [first], cursor = 0
+            var sum = widths[first]
+            used.insert(first)
+            while cursor < group.count {
+                // Compare with both the neighbour and the group's typical
+                // width. A chain of small steps must not reach the headings.
+                let average = sum / CGFloat(group.count)
+                for i in candidates where !used.contains(i) && abs(widths[i] - average) <= 0.15 * max(average, widths[i])
+                    && adjacent(group[cursor], i) {
+                    group.append(i)
+                    sum += widths[i]
+                    used.insert(i)
+                }
+                cursor += 1
+            }
+            guard group.count > 1 else { continue }
+            // Use the upper quartile. One oversized box should not enlarge
+            // the whole column, and a pair takes the taller of its two boxes.
+            let lines = group.map { result[$0].line }.sorted()
+            let target = lines[lines.count * 3 / 4]
+            for i in group {
+                var p = result[i]
+                let delta = target - p.text.height
+                let expanded = p.text.insetBy(dx: 0, dy: -max(0, delta) / 2)
+                guard expanded.minY >= 0, expanded.maxY <= size.height,
+                      delta <= 0 || !result.indices.contains(where: { j in
+                          i != j && expanded.intersects(result[j].text) && !p.text.intersects(result[j].text)
+                      }) else { continue }
+                p.line = target
+                p.sharesLine = true
+                p.text = expanded
+                p.room = p.room.map { $0.union(expanded) }
+                p.tile = p.tile.union(expanded.insetBy(dx: -p.padding, dy: -p.padding))
+                    .intersection(CGRect(origin: .zero, size: size))
+                result[i] = p
+            }
+        }
+        return result
     }
 
     static func placement(of item: Item, in size: CGSize, room: ImageOverlayRoom.Room) -> Placement {

@@ -152,6 +152,113 @@ final class TranslationReviewIntegrationTests: XCTestCase {
         XCTAssertEqual(store.history.first, before); XCTAssertEqual(model.selection.result, before)
     }
 
+    func testReviewCompletesPartialSystemResultsAndReopensHistory() async throws {
+        let (pipeline, _) = pipeline()
+        for (recovery, issue) in [(LocalRecovery.pack, LocalIssue.pack(.english, .simplifiedChinese) as Error),
+                                   (.changeLanguage, TranslationError.systemLanguageUnsupported as Error)] {
+            for image in [false, true] {
+                let name = UUID().uuidString
+                let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+                let directory = FileManager.default.temporaryDirectory.appendingPathComponent(name)
+                let fixture = KeychainStore(service: name)
+                defer {
+                    defaults.removePersistentDomain(forName: name)
+                    try? fixture.write("", provider: .custom)
+                    try? FileManager.default.removeItem(at: directory)
+                }
+                func reopen() -> SettingsStore { SettingsStore(defaults: defaults, directory: directory, keychain: fixture) }
+                let store = reopen()
+                var settings = AppSettings()
+                settings.provider = .custom; settings.mode = .professional; settings.aiLayout = .detailed
+                settings.saveRecentResult = true; settings.cacheTranslations = false
+                settings.configuration.baseURL = "https://mock.test/v1"; settings.configuration.model = "fixture"
+                try store.save(settings, keys: [AIProvider.custom.rawValue: "fixture-key"])
+                let text = "Tea\n\nWater"
+                let source = [ReadingBlock(id: 1, text: "Tea"), ReadingBlock(id: 2, text: "Water")]
+                let work = LocalWork(text, blocks: image ? source : nil)
+                let result = try await work.run(batch: { rows, accept in
+                    XCTAssertEqual(rows.map(\.text), ["Tea", "Water"])
+                    accept(rows[0].index, "茶")
+                    throw issue
+                }, single: { _ in XCTFail(); return "" })
+                XCTAssertEqual(result.failures, 1)
+                XCTAssertEqual(result.retries, 0)
+                XCTAssertEqual(result.recovery, recovery)
+                XCTAssertEqual(result.warning, "〔未译〕保留了原文。" + issue.localizedDescription)
+                let before = TranslationResult(original: text, translated: result.output.text, sourceLanguages: "英语", target: "中文",
+                    engine: "系统翻译", elapsed: 1, warning: image ? result.warning : nil, imageMode: image ? .text : nil,
+                    mode: .quick, blocks: result.output.blocks, targetNote: image ? nil : result.warning, module: image ? .image : .quick,
+                    sourceChoice: .english, targetChoice: .simplifiedChinese, localRecovery: result.recovery)
+                XCTAssertTrue(before.incomplete)
+                try store.record(before)
+                XCTAssertTrue(reopen().history.isEmpty)
+                let id = try XCTUnwrap(before.blocks?.last?.id)
+                let model = TranslationBlockReviewModel(selection: .init(result: before, blockID: id), imageData: nil, pipeline: pipeline)
+                let calls = RequestCounter()
+                StubURLProtocol.registry.set { request in
+                    calls.increment()
+                    XCTAssertEqual(request.url?.host, "mock.test")
+                    let (_, doc) = try Self.input(request)
+                    XCTAssertEqual(doc.blocks.map(\.text), ["Water"])
+                    return try Self.response([.init(id: 1, text: "水")])
+                }
+                var accepted: TranslationResult?
+                model.retranslate(using: store) { old, new in accepted = try store.commitRevision(new, replacing: old) }
+                try await waitUntilIdle(model)
+                XCTAssertTrue(model.completed, model.error ?? "")
+                XCTAssertEqual(calls.value, 1)
+                let done = try XCTUnwrap(accepted)
+                XCTAssertFalse(done.incomplete)
+                XCTAssertNil(done.localRecovery)
+                XCTAssertNil(done.warning)
+                XCTAssertNil(done.targetNote)
+                XCTAssertEqual(done.id, before.id)
+                XCTAssertEqual(done.translated, "茶\n\n水")
+                XCTAssertEqual(done.readerCopy(original: false), done.translated)
+                XCTAssertEqual(reopen().history, [done])
+            }
+        }
+    }
+
+    func testSingleMenuReviewKeepsDraftAndHistoryUntilInnerActionIsRestored() async throws {
+        let store = try makeStore()
+        try store.change { $0.saveRecentResult = true }
+        let original = "Select “Import contacts.csv” to continue."
+        let prior = "选择“导入 contacts.csv”以继续。"
+        let before = TranslationResult(original: original, translated: prior, sourceLanguages: "英语", target: "中文",
+            engine: "fixture", elapsed: 1, imageMode: .text, mode: .professional,
+            blocks: [.init(id: 1, text: prior, original: original)], sourceChoice: .english, targetChoice: .simplifiedChinese)
+        try store.record(before)
+        let (pipeline, _) = pipeline()
+        let model = TranslationBlockReviewModel(selection: .init(result: before, blockID: 1), imageData: nil, pipeline: pipeline)
+        let draft = "Select “Import My Contacts.csv” to continue."
+        model.drafts = [draft]
+        var commits = 0
+        for complete in [false, true] {
+            let calls = RequestCounter()
+            StubURLProtocol.registry.set { request in
+                calls.increment()
+                let (_, doc) = try Self.input(request)
+                XCTAssertEqual(doc.blocks.map(\.text), ["Select “Import ⟦F1⟧” to continue."])
+                return try Self.response([.init(id: 1, text: complete ? "选择“导入 ⟦F1⟧”以继续。" : "选择“⟦F1⟧”以继续。")])
+            }
+            model.retranslate(using: store) { old, new in
+                commits += 1
+                _ = try store.commitRevision(new, replacing: old)
+            }
+            try await waitUntilIdle(model)
+            store.refreshRecent()
+            XCTAssertEqual(calls.value, 1)
+            XCTAssertEqual(model.correctedText, draft)
+            XCTAssertEqual(model.completed, complete)
+            XCTAssertEqual(model.error == nil, complete)
+            XCTAssertEqual(commits, complete ? 1 : 0)
+            XCTAssertEqual(store.history.map(\.id), [before.id])
+            XCTAssertEqual(store.recentResult?.translated, complete ? "选择“导入 My Contacts.csv”以继续。" : prior)
+            XCTAssertEqual(store.recentResult?.original, complete ? draft : original)
+        }
+    }
+
     func testNetworkFailureAndIncompleteOutputKeepOriginalResultAndDraft() async throws {
         let store = try makeStore()
         let before = result(); try store.record(before)

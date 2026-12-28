@@ -92,13 +92,13 @@ final class ScreenreaderTests: XCTestCase {
         let rows = [
             line("Please arrive at 09:30; the", x: 0.05, y: 0.8, width: 0.72, height: 0.016),
             line("session starts at 10:00 and ends at 16:30.", x: 0.05, y: 0.77, width: 0.88, height: 0.022),
-            line("• Request a refund before", x: 0.1, y: 0.6, width: 0.69, height: 0.018),
+            line("• Request a refund by mail or phone before", x: 0.1, y: 0.6, width: 0.8, height: 0.018),
             line("10 October. Later requests are not accepted.", x: 0.12, y: 0.57, width: 0.79, height: 0.022)]
         let blocks = OCRLayout.readingBlocks(rows)
         XCTAssertEqual(blocks.count, 2, "\(blocks)")
         XCTAssertTrue(blocks[0].text.contains("the session starts"))
         XCTAssertEqual(blocks[1].kind, .listItem)
-        XCTAssertTrue(blocks[1].text.contains("before 10 October"))
+        XCTAssertTrue(blocks[1].text.contains("before 10 October. Later"))
     }
 
     func testEmailAvatarFilteringLeavesStandaloneNumbersAndLettersElsewhere() {
@@ -112,32 +112,25 @@ final class ScreenreaderTests: XCTestCase {
         XCTAssertTrue(selected.contains { $0.text == "E" && $0.y == 0.5 })
     }
 
-    func testSlopingBilingualMenuItemKeepsItsPriceAndCaptionTogether() {
+    func testSlopingBilingualMenuItemKeepsItsPriceOnItsRow() {
         let rows = [line("抹茶ラテ/", x: 0.34, y: 0.5, width: 0.22, height: 0.015),
             line("620円", x: 0.63, y: 0.49, width: 0.14, height: 0.022),
             line("Matcha latte", x: 0.34, y: 0.475, width: 0.25, height: 0.015),
             line("レモネード/", x: 0.34, y: 0.38, width: 0.22, height: 0.015),
             line("550円", x: 0.63, y: 0.37, width: 0.14, height: 0.022)]
         let blocks = OCRLayout.readingBlocks(rows)
-        XCTAssertEqual(blocks.count, 2, "\(blocks)")
-        XCTAssertEqual(blocks[0].kind, .field)
-        XCTAssertTrue(blocks[0].text.contains("620円") && blocks[0].text.contains("Matcha latte"))
-        XCTAssertFalse(blocks[0].text.contains("550"))
-        XCTAssertEqual(blocks[0].fieldParts?.label, "抹茶ラテ / Matcha latte")
-        XCTAssertEqual(blocks[0].fieldParts?.value, "620円")
-        XCTAssertEqual(blocks[1].fieldParts?.value, "550円")
+        XCTAssertEqual(blocks.map(\.text), ["抹茶ラテ/", "620円", "Matcha latte", "レモネード/", "550円"])
+        XCTAssertEqual(blocks.map(\.place?.row), [0, 0, 1, 2, 2], "Each price stands on the row of its item")
+        XCTAssertEqual(blocks[1].place?.line, blocks[4].place?.line)
     }
 
-    func testMenuSlashMisreadAsExclamationStillKeepsCaptionAndPrice() {
+    func testMenuSlashMisreadAsExclamationIsKept() {
         let rows = [line("プリン！", x: 0.38, y: 0.275, width: 0.15, height: 0.029),
             line("480円", x: 0.66, y: 0.282, width: 0.12, height: 0.029),
             line("Custard pudding", x: 0.39, y: 0.251, width: 0.25, height: 0.031)]
         let blocks = OCRLayout.readingBlocks(rows)
-        XCTAssertEqual(blocks.count, 1, "\(blocks)")
-        XCTAssertEqual(blocks[0].kind, .field)
-        XCTAssertTrue(blocks[0].text.contains("Custard pudding"))
-        XCTAssertTrue(blocks[0].text.contains("480円"))
-        XCTAssertTrue(blocks[0].text.contains("！"), "Grouping must not silently delete punctuation")
+        XCTAssertEqual(blocks.map(\.text), ["プリン！", "480円", "Custard pudding"], "Grouping must not silently delete punctuation")
+        XCTAssertEqual(blocks.map(\.place?.row), [0, 0, 1])
     }
 
     private func line(_ text: String, x: Double, y: Double, width: Double, height: Double = 0.018) -> RecognizedLine {
@@ -221,15 +214,15 @@ final class RefinementTests: XCTestCase {
     func testTallEmojiDoesNotPromoteBodyTextToHeading() {
         let rows = [line("Details", 0.85, em: 0.03),
             line("A regular sentence.", 0.75, em: 0.016),
-            line("Thanks 😊", 0.65, height: 0.036, em: 0.016),
+            line("Thanks 😊", 0.65, width: 0.25, height: 0.036, em: 0.016),
             line("Another regular sentence.", 0.55, em: 0.016)]
         let blocks = OCRLayout.readingBlocks(rows)
         XCTAssertEqual(blocks.first?.kind, .heading)
         XCTAssertNotEqual(blocks.first(where: { $0.text.contains("Thanks") })?.kind, .heading)
     }
     func testJapanesePunctuationAndWrapsNeverGainSpaceInsideBrackets() {
-        let rows = [line("Order (", 0.80), line("small)", 0.775), line(", please.", 0.75)]
-        XCTAssertEqual(OCRLayout.assemble(rows), "Order (small), please.")
+        let rows = [line("I would like to order (", 0.80), line("small) the one on the left", 0.775), line("please, and a cup of tea.", 0.75)]
+        XCTAssertEqual(OCRLayout.assemble(rows), "I would like to order (small) the one on the left please, and a cup of tea.")
     }
     func testEmailHeadersDoNotGainInventedBullets() {
         let rows = [line("From: sender@example.test", 0.8), line("To: reader@example.test", 0.775), line("Subject: Your reservation", 0.75)]

@@ -75,13 +75,18 @@ struct ReaderRetranslation {
     let image: Data?
     var direction: OCRTextDirection = .automatic
 
+    private var retryMissing: Bool {
+        previous.hasMissingRows && (previous.sourceChoice ?? .automatic) == pair.source && previous.resolvedTarget == pair.target
+    }
+
     func snapshot(_ settings: AppSettings) throws -> AppSettings {
         if let problem = pair.problem(previous, settings: settings) { throw Notice(message: problem) }
         var copy = settings
         copy.smartTarget = false
         copy.source = pair.source
         copy.target = pair.target
-        copy.translationService = previous.usesSystemReader ? .system : .api
+        // Same-language-pair retries use the same cell plan as the image page.
+        copy.translationService = previous.usesSystemReader || retryMissing ? .system : .api
         // A reader never uploads the screenshot. Visual translations can be
         // retranslated from real local OCR only.
         copy.mode = previous.mode == .quick ? .quick : .professional
@@ -106,7 +111,7 @@ struct ReaderRetranslation {
            LanguageIdentification.identify(previous.original, origin: .external) == .supported(pair.target) {
             throw SameLanguage()
         }
-        let key = previous.usesSystemReader ? nil : try store.credentials().1
+        let key = settings.translationService == .system ? nil : try store.credentials().1
         try Task.checkCancellation()
         var recognized: OCRResult?
         var incomplete = false
@@ -124,7 +129,10 @@ struct ReaderRetranslation {
         }
         try Task.checkCancellation()
         let text = try TextPreparation.validated(recognized?.text ?? previous.original)
-        let plainPartial = previous.hasMissingRows && previous.blocks?.contains { $0.untranslatedCells != nil } != true
+        // Only LocalWork's plain-text parts use zero-based paragraph IDs
+        // without geometry. AI image failures can also lack cell details.
+        let plainPartial = previous.hasMissingRows && previous.usesSystemReader &&
+            previous.blocks?.first?.id == 0 && previous.blocks?.contains { $0.untranslatedCells != nil || $0.sourceBox != nil } != true
         let oldBlocks = plainPartial ? [] : TranslationReview.sourceBlocks(in: previous)
         let blocks = recognized?.blocks ?? (oldBlocks.count == previous.blocks?.count ? oldBlocks : [])
         let reading = blocks.isEmpty ? nil : blocks
@@ -137,17 +145,13 @@ struct ReaderRetranslation {
         if incomplete {
             warning = LanguageIdentification.joined(warning, "新语言识字不完整，已保留上次原文重译，请对照核对。")
         }
-        if recognized?.lowConfidence ?? (previous.uncertainOCR == true && !previous.preservesReaderText) {
-            warning = LanguageIdentification.joined(warning, "部分文字不清晰，请对照原文核对。")
-        }
         let elapsed = recognized.map { $0.recognitionSeconds + $0.refinementSeconds } ?? previous.recognitionSeconds
         guard let key else {
             let request = SystemTranslationRequest(id: UUID(), text: text, settings: settings, started: start,
                 warning: warning, recognitionSeconds: elapsed, cacheGeneration: await cache.generationToken(), readingBlocks: reading,
-                previous: previous.hasMissingRows && previous.sourceChoice == pair.source &&
-                    previous.resolvedTarget == pair.target && previous.original == text ? previous.blocks : nil,
+                previous: retryMissing && previous.original == text ? previous.blocks : nil,
                 preparePack: previous.needsLanguagePack && previous.sourceChoice == pair.source && previous.resolvedTarget == pair.target,
-                suspectAmounts: recognized?.suspectAmounts ?? [])
+                recognition: recognized)
             #if DEBUG
             if DebugFixtures.enabled {
                 let translated = reading?.map { block -> ReadingBlock in
@@ -171,8 +175,7 @@ struct ReaderRetranslation {
         try Task.checkCancellation()
         value.elapsed = Date().timeIntervalSince(start)
         value.recognitionSeconds = elapsed
-        value.uncertainOCR = recognized?.lowConfidence
-        value.markAmounts(recognized?.suspectAmounts ?? [])
+        recognized?.applyNotices(to: &value)
         if settings.imageOverlay, value.blocks == nil {
             value.warning = LanguageIdentification.joined(value.warning, "本次译文无法逐行对应原图，请在阅读页查看。")
         }
@@ -186,7 +189,7 @@ struct ReaderRetranslation {
         value.mode = .quick
         value.blocks = output.blocks
         value.localRecovery = output.recovery
-        value.markAmounts(request.suspectAmounts)
+        request.recognition?.applyNotices(to: &value)
         value.recognitionSeconds = request.recognitionSeconds
         value.preparationSeconds = output.preparationSeconds
         value.requestSeconds = output.translationSeconds
@@ -205,12 +208,7 @@ struct ReaderRetranslation {
         if previous.preservesReaderText { result.hasReviewedSource = true }
         if result.original == previous.original {
             if pair.source == .automatic { result.sourceLanguages = previous.sourceLanguages }
-            result.rawOCR = previous.rawOCR
-            if previous.warning?.contains(TranslationResult.amountWarning) == true {
-                result.warning = LanguageIdentification.joined(result.warning, TranslationResult.amountWarning)
-            }
-            result.markAmounts((previous.blocks ?? []).filter { $0.checkAmount == true }.compactMap(\.sourceBox))
-            result.uncertainOCR = result.uncertainOCR ?? previous.uncertainOCR
+            if result.uncertainOCR == nil { result.retainRecognition(from: previous) }
         }
         return result
     }

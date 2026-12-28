@@ -147,6 +147,9 @@ final class ShortcutsSystemTests: XCTestCase {
         app.launchArguments += clipboard ? ["--fixture-layout"] : ["--fixture-long", "--fixture-askmode", "--fixture-reader-collapsed"]
         if menuLayout { app.launchArguments = ["--ui-test", "--fixture-layout", "--fixture-card-layout", "--fixture-image-overlay"] }
         if languagePicker { app.launchArguments.append("--fixture-language-card") }
+        // 3.0.0 (54): the card no longer sets a long text smaller. Read to the
+        // end what fits; Build54IntegrationTests looks at what does not.
+        if resultCard { app.launchArguments.append("--fixture-card-fits") }
         app.launch()
         app.tabBars.buttons["设置"].tap()
         let entry = app.buttons["fullScreenShortcutLink"]
@@ -159,9 +162,22 @@ final class ShortcutsSystemTests: XCTestCase {
         installer.tap()
         let shareDebug = XCTAttachment(string: app.debugDescription)
         shareDebug.name = "分享指令文件界面"; shareDebug.lifetime = .keepAlways; add(shareDebug)
-        let shareTarget = app.cells.containing(NSPredicate(format: "label == %@", "快捷指令")).firstMatch
-        if shareTarget.waitForExistence(timeout: 5) { shareTarget.tap() }
-        else if app.staticTexts["快捷指令"].firstMatch.exists { app.staticTexts["快捷指令"].firstMatch.tap() }
+        let cells = app.cells.containing(NSPredicate(format: "label == %@", "快捷指令"))
+        _ = cells.firstMatch.waitForExistence(timeout: 5)
+        let bounds = app.frame
+        func canTap(_ target: XCUIElement) -> Bool {
+            // XCTest itself can fail when asked for a hit point on a hidden
+            // share-sheet cell with infinite coordinates. Check the frame first.
+            let frame = target.frame
+            guard !frame.isEmpty, !frame.isInfinite, frame.minX.isFinite, frame.minY.isFinite,
+                  frame.maxX.isFinite, frame.maxY.isFinite, bounds.intersects(frame) else { return false }
+            return target.isHittable
+        }
+        guard let shareTarget = cells.allElementsBoundByIndex.first(where: canTap)
+            ?? app.staticTexts.matching(identifier: "快捷指令").allElementsBoundByIndex.first(where: canTap) else {
+            return XCTFail("分享面板中没有位置有效且可点的「快捷指令」")
+        }
+        shareTarget.tap()
         let shortcuts = XCUIApplication(bundleIdentifier: "com.apple.shortcuts")
         // A cold launch may spend several seconds on the Shortcuts splash
         // screen. Wait for the actual foreground handoff before querying it.
@@ -482,7 +498,18 @@ final class ShortcutsSystemTests: XCTestCase {
         XCTAssertTrue(close.isHittable); close.tap()
         // Run again without restarting Shortcuts: a completed reader must not
         // leave the next run stuck behind an old system presentation.
+        XCTAssertTrue(reader.waitForNonExistence(timeout: 5))
         XCTAssertTrue(runButton(shortcuts).waitForExistence(timeout: 5))
+        // Play regains its accessibility label while the previous action
+        // is still finishing. The editor's toolbar is disabled until it ends.
+        let editorAction = shortcuts.buttons.matching(NSPredicate(
+            format: "label IN %@ AND enabled == true", ["共享", "分享", "Share", "撤销", "Undo"]
+        )).firstMatch
+        let ready = NSPredicate { _, _ in
+            editorAction.exists && editorAction.isHittable && run.exists && run.isEnabled && run.isHittable
+        }
+        let finished = XCTNSPredicateExpectation(predicate: ready, object: nil)
+        XCTAssertEqual(XCTWaiter().wait(for: [finished], timeout: 10), .completed, "快捷指令应已结束，编辑器工具栏应恢复可点")
         runButton(shortcuts).tap()
         for _ in 0..<10 {
             if reader.waitForExistence(timeout: 3) { break }

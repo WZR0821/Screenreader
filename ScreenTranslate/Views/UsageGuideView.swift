@@ -1,42 +1,315 @@
 import SwiftUI
 
+/// 2.3 #8: 使用说明 — SplitCollapsiblePage + SwiftUI-drawn miniature illustration for every topic.
 struct UsageGuideView: View {
+    @Environment(\.appTheme) private var theme
+    @Environment(\.readerReduceMotion) private var reduceMotion
+    @State private var expanded: Set<String> = ["modes"]
+
+    private struct Topic: Identifiable {
+        let id: String
+        let title: String
+        let brief: String
+        let details: [String]
+        let illustration: GuideIllustration.Kind
+    }
+
+    private let topics: [Topic] = [
+        Topic(
+            id: "modes",
+            title: "三种翻译方式",
+            brief: "在底部主按钮右侧点向上箭头，随时切快速、AI 和识图。",
+            details: [
+                "快速：苹果的系统翻译，在本机翻译、不联网，输入停一下译文即出现在下半部分。",
+                "AI：大模型翻译，保留标题、段落、列表、表格和价格关系；点译文右上角展开按钮可进“译文”页看完整排版。",
+                "识图：译文直接盖在原图上，按住橙线上的圆钮往下拖就能露出原图对照，支持双指缩放与单块核对。"
+            ],
+            illustration: .modes
+        ),
+        Topic(
+            id: "wordPair",
+            title: "点词、选语言与长按查词",
+            brief: "橙线上下 1:1 分屏，点词两边同步亮，长按可查词典。",
+            details: [
+                "按住橙线上的圆钮上下拖动调整两半高度，轻点一下对调两种语言。",
+                "点原文或译文任意一词，对应词同步亮橙；没有单独对应词时会把对应句子淡淡标出。",
+                "点文字旁的空白处继续编辑原文；长按选字菜单里的“查词典”会带上所在原句打开词条。"
+            ],
+            illustration: .wordPair
+        ),
+        Topic(
+            id: "languages",
+            title: "语言",
+            brief: "支持中文、英语、日语等 9 种语言，其余可在设置里开启。",
+            details: [
+                "读屏支持中文、英语、日语、韩语、法语、德语、西班牙语、俄语和繁体中文。默认开启中文、英语和日语，其他的在“设置 → 语言”里开启。",
+                "原文选“自动识别”时，拉丁字母语言一律照常翻译并注明语种；韩语、俄语未开启时会给出“开启并翻译”。",
+                "原文已经是目标语言时，按“语言优先级”自动改译成另一种语言。"
+            ],
+            illustration: .languages
+        ),
+        Topic(
+            id: "dictionary",
+            title: "词典与收藏",
+            brief: "离线查英日汉词库，精准单条自动放大，星标收进收藏。",
+            details: [
+                "英语变形（went、children）与日语活用（食べられなかった）会自动还原；输入中文反查英日词汇。",
+                "本机词库没有的词可点“用 AI 查”；点词条右上星标即可加入按日期分组的收藏并支持导出 CSV。"
+            ],
+            illustration: .dictionary
+        ),
+        Topic(
+            id: "media",
+            title: "文字与图片",
+            brief: "底部一排按钮支持选照片、拍照、粘贴和打开最近翻译。",
+            details: [
+                "底部一排按钮支持选照片、拍照、粘贴和打开最近翻译。选好图片后，原文右上角显示缩略图，点开可查看原图、切换文字方向（自动/横排/竖排）或发图给 AI 讲解。",
+                "在译文页或识图里点按任意段落或译文块，可核对对应原文并局部重译。"
+            ],
+            illustration: .media
+        ),
+        Topic(
+            id: "history",
+            title: "阅读与记录",
+            brief: "底部时钟速览最近翻译，支持按天搜索、注音和速度记录。",
+            details: [
+                "点翻译页底部时钟按钮看最近翻译，“查看全部”打开可搜索的完整记录，可在“缓存与记录”设保留上限。",
+                "“速度记录”按阶段展示每次翻译耗时，日语译文旁可随时开关假名注音。"
+            ],
+            illustration: .history
+        ),
+        Topic(
+            id: "privacy",
+            title: "提示词与隐私",
+            brief: "在“模式提示词”分别设置简洁、精细和看图讲解的要求。",
+            details: [
+                "在“模式提示词”分别设置简洁、精细和看图讲解的要求。快速模式用系统翻译，不使用提示词或术语表。",
+                "API 密钥只保存在本机钥匙串，历史只存文字不存截图。只有看图讲解和看图校对会上传压缩后的截图，费用按服务商账单计算。"
+            ],
+            illustration: .privacy
+        )
+    ]
+
     var body: some View {
-        List {
-            Section {
-                NavigationLink { ShortcutGuideContent() } label: {
-                    Label("操作按钮 · 读屏快捷指令", systemImage: "button.programmable")
-                }.accessibilityIdentifier("actionButtonInstructionsLink")
+        SplitCollapsiblePage(
+            title: "使用说明",
+            subtitle: "上手读屏的 7 个要点",
+            preset: .standard,
+            backIdentifier: "usageGuideBack"
+        ) { bottomInset, _ in
+            VStack(alignment: .leading, spacing: 14) {
+                LineCard {
+                    NavigationLink { ShortcutGuideContent() } label: {
+                        LineRowLabel(
+                            title: "操作按钮 · 读屏快捷指令",
+                            subtitle: "按一下截屏识字，当前应用上方弹出译文",
+                            systemImage: "button.programmable",
+                            showChevron: true
+                        )
+                    }
+                    .buttonStyle(LineListRowButtonStyle())
+                    .accessibilityIdentifier("actionButtonInstructionsLink")
+                }
+
+                LineSectionHeader(title: "日常使用")
+
+                ForEach(topics) { topic in
+                    topicCard(topic)
+                }
             }
-            Section {
-                DisclosureGroup("三个模块") {
-                    Text("快速：苹果的系统翻译，在本机翻译、不联网。输入停一下译文就出现在输入框下方，不讲究排版。第一次翻译某种语言要按系统提示下载语言包。想要更准确的结果，点“AI 重译”。")
-                    Text("AI：大模型翻译，更准确，保留标题、段落、列表、表格和价格关系。排版精细度默认“自动”，按内容选精细或简洁。截图读不清时可以点“让 AI 看图”，模型会直接看图片讲解文字和画面。")
-                    Text("识图：选好图片直接进入原图页，译文盖在原文的位置上。可以缩放、切换原图、点按某一块核对，也能切到“阅读”看纯文字，或分享带译文的图片。默认用 AI 大模型：先盖上系统翻译的译文，AI 译文好了再换上；没填模型或请求失败时用系统翻译。")
-                    Text("翻译页记住上次选的模块，下次打开还是它。装好“读屏”快捷指令后，按操作按钮也用这个模块：快速走系统翻译，AI 走大模型，识图打开读屏看原图。")
+            .padding(.horizontal, 16)
+            .padding(.top, 16)
+            .padding(.bottom, max(bottomInset, 24) + 24)
+        }
+    }
+
+    private func topicCard(_ topic: Topic) -> some View {
+        let isOpen = expanded.contains(topic.id)
+        return LineCard {
+            VStack(alignment: .leading, spacing: 0) {
+                Button {
+                    withAnimation(reduceMotion ? nil : .snappy(duration: 0.26)) {
+                        if isOpen { expanded.remove(topic.id) } else { expanded.insert(topic.id) }
+                    }
+                } label: {
+                    HStack(alignment: .center, spacing: 14) {
+                        GuideIllustration(kind: topic.illustration)
+                            .frame(width: 72, height: 54)
+                            .accessibilityHidden(true)
+
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(topic.title)
+                                .scaledFont(size: 18, weight: .semibold, relativeTo: .body, maxSize: 23)
+                                .foregroundStyle(theme.lowerText)
+                            Text(topic.brief)
+                                .scaledFont(size: 14.5, relativeTo: .footnote, maxSize: 19)
+                                .foregroundStyle(theme.lowerSecondary)
+                                .lineLimit(2)
+                                .multilineTextAlignment(.leading)
+                        }
+
+                        Spacer(minLength: 4)
+
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(theme.lowerSecondary)
+                            .rotationEffect(.degrees(isOpen ? 180 : 0))
+                    }
+                    .padding(14)
+                    .contentShape(Rectangle())
                 }
-                DisclosureGroup("语言") {
-                    Text("读屏支持中文、英语、日语、韩语、法语、德语、西班牙语、俄语和繁体中文。默认开启中文、英语和日语，其他的在“设置 → 语言”里开启。")
-                    Text("原文语言选“自动识别”时：用拉丁字母的语言（英语、法语、意大利语等）一律照常翻译，没开启或读屏没专门适配的会在结果里注明；韩语、俄语没开启时，会提示并给出“开启并翻译”；泰语、阿拉伯语这类读屏读不了的文字，只说明是哪种语言。原文已经是目标语言时，按“语言优先级”改译成另一种语言。")
+                .buttonStyle(LineListRowButtonStyle())
+                .accessibilityLabel(topic.title)
+                .accessibilityValue(isOpen ? "已展开" : "已收起")
+
+                if isOpen {
+                    LineDivider(leadingInset: 14)
+                    VStack(alignment: .leading, spacing: 8) {
+                        ForEach(topic.details, id: \.self) { line in
+                            Text(line)
+                                .scaledFont(size: 15, relativeTo: .footnote, maxSize: 20)
+                                .foregroundStyle(theme.lowerSecondary)
+                                .lineSpacing(4)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
+                    .transition(.opacity)
                 }
-                DisclosureGroup("词典") {
-                    Text("打开 App 先是“词典”页：在搜索框里输入英语或日语单词，看读音、词性和基本释义，全部离线。英语的变形（went、children）和日语的活用（食べられなかった）会还原成原形再查。输入中文，会列出意思是它的英语词和日语词。")
-                    Text("词条下的“变形”在本机生成：英语列出过去式、复数等，日语列出ます形、て形等活用，不规则的会标出。“详解”“例句”“近义词”点了才请 AI 写，写过的存在本机，想换个说法点“重新生成”；AI 没答好时会自动再问一次，还不行就显示原因和“重试”。本机词库里没有的词，点“AI 查词”让 AI 写出词条，同样可以用这些按钮。查词用的模型可以在“设置 → 词典”里单独选。")
-                    Text("搜索框下方按行列出最近查过的词，向左滑或长按一行可以删除。译文页、识图页右上角的书本按钮可以点原文里的词查词典，这时还有“在这句话里”。点星标收进生词本（词典页右上角），按加入的日期分组，可以用卡片复习，也可导出 CSV 或给 Anki 用的文件。")
+            }
+        }
+    }
+}
+
+/// Pure SwiftUI miniature diagrams for each Usage Guide entry (2.3 #8 — no image assets).
+private struct GuideIllustration: View {
+    enum Kind {
+        case modes, wordPair, languages, dictionary, media, history, privacy
+    }
+
+    @Environment(\.appTheme) private var theme
+    let kind: Kind
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        ZStack {
+            shape.fill(theme.lowerBackground)
+            switch kind {
+            case .modes:
+                VStack(spacing: 4) {
+                    HStack(spacing: 4) {
+                        miniChip("快", active: false)
+                        miniChip("AI", active: true)
+                        miniChip("图", active: false)
+                    }
+                    Capsule().fill(theme.scanLine).frame(width: 46, height: 2.5)
                 }
-                DisclosureGroup("文字与图片") {
-                    Text("点击“粘贴”获取剪贴板文字或图片；识图只接受图片。AI 模块里拍照确认后立即开始翻译。")
-                    Text("图片可选择自动、横排或竖排日语。用“复核”对照放大的原图逐项修正不确定的文字。读屏识字没把握时，会先让能看图的模型对照截图校对（可在设置里关闭）。")
-                    Text("点按译文段落旁的“核对”，查看对应原文和原图区域；修改原文后只重译这一段，其余译文保留。翻译记录支持核对，但不保存原图。")
+            case .wordPair:
+                VStack(spacing: 0) {
+                    ZStack {
+                        theme.upperBackground
+                        HStack(spacing: 4) {
+                            Capsule().fill(theme.upperText.opacity(0.45)).frame(width: 16, height: 4)
+                            RoundedRectangle(cornerRadius: 3).fill(theme.scanLine).frame(width: 18, height: 8)
+                            Capsule().fill(theme.upperText.opacity(0.45)).frame(width: 12, height: 4)
+                        }
+                    }
+                    Rectangle().fill(theme.scanLine).frame(height: 2)
+                    ZStack {
+                        theme.lowerCard
+                        HStack(spacing: 4) {
+                            Capsule().fill(theme.lowerSecondary.opacity(0.4)).frame(width: 12, height: 4)
+                            RoundedRectangle(cornerRadius: 3).fill(theme.scanLine).frame(width: 18, height: 8)
+                            Capsule().fill(theme.lowerSecondary.opacity(0.4)).frame(width: 16, height: 4)
+                        }
+                    }
                 }
-                DisclosureGroup("阅读与记录") {
-                    Text("译文支持滚动、复制与分享。从翻译页“最近翻译”的“查看全部”打开可搜索的记录；“缓存与记录”可选择保留 10、30 或 100 条，“速度记录”列出最近每次翻译各步用了多久。在“设置 → 外观与阅读 → 译文显示”调整字号、行距、段距、字体与字重。日语译文旁可随时切换注音。")
+                .clipShape(shape)
+            case .languages:
+                HStack(spacing: 4) {
+                    Text("日")
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundStyle(theme.upperText)
+                        .frame(width: 24, height: 26)
+                        .background(theme.upperBackground, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    Image(systemName: "arrow.right")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(theme.scanLine)
+                    Text("中")
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundStyle(theme.lowerText)
+                        .frame(width: 24, height: 26)
+                        .background(theme.lowerCard, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(theme.lowerSeparator, lineWidth: 0.7))
                 }
-                DisclosureGroup("提示词与隐私") {
-                    Text("在“模式提示词”分别设置简洁、精细和看图讲解的要求。快速模块用系统翻译，不使用提示词或术语表。")
-                    Text("API 密钥保存在本机钥匙串；记录只保存文字，不保存截图。只有看图讲解和看图校对会上传压缩后的截图，服务商可能按用量收费。")
+            case .dictionary:
+                VStack(spacing: 0) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Aa")
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundStyle(theme.upperText)
+                        Capsule().fill(theme.upperText.opacity(0.45)).frame(width: 30, height: 3)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                    .padding(.horizontal, 9)
+                    .background(theme.upperBackground)
+                    Rectangle().fill(theme.scanLine).frame(height: 2)
+                    HStack(spacing: 4) {
+                        ForEach(0..<3, id: \.self) { _ in
+                            RoundedRectangle(cornerRadius: 3).fill(theme.lowerSeparator).frame(height: 10)
+                        }
+                    }
+                    .padding(.horizontal, 8)
+                    .frame(height: 20)
+                    .background(theme.lowerCard)
                 }
-            } header: { Text("日常使用").sectionTitle() }
-        }.settingsList().font(.subheadline).navigationTitle("使用说明").navigationBarTitleDisplayMode(.inline)
+                .clipShape(shape)
+            case .media:
+                ZStack {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(theme.upperBackground.opacity(0.88))
+                        .padding(6)
+                    VStack(spacing: 4) {
+                        RoundedRectangle(cornerRadius: 3).fill(theme.lowerCard.opacity(0.92)).frame(width: 38, height: 8)
+                        RoundedRectangle(cornerRadius: 3).fill(theme.scanLine).frame(width: 28, height: 2.5)
+                        RoundedRectangle(cornerRadius: 3).fill(theme.lowerCard.opacity(0.92)).frame(width: 32, height: 8)
+                    }
+                }
+            case .history:
+                VStack(spacing: 5) {
+                    ForEach(0..<2, id: \.self) { idx in
+                        HStack(spacing: 5) {
+                            RoundedRectangle(cornerRadius: 1.5).fill(idx == 0 ? theme.scanLine : theme.upperBackground).frame(width: 3, height: 14)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Capsule().fill(theme.lowerText.opacity(0.7)).frame(width: idx == 0 ? 40 : 32, height: 3.5)
+                                Capsule().fill(theme.lowerSecondary.opacity(0.45)).frame(width: 26, height: 3)
+                            }
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.horizontal, 10)
+                    }
+                }
+            case .privacy:
+                ZStack {
+                    Circle()
+                        .fill(theme.upperBackground)
+                        .frame(width: 38, height: 38)
+                        .overlay(Circle().strokeBorder(theme.scanLine, lineWidth: 2))
+                    Image(systemName: "lock.fill")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(theme.upperText)
+                }
+            }
+        }
+        .overlay { shape.strokeBorder(theme.lowerSeparator, lineWidth: 0.8) }
+    }
+
+    private func miniChip(_ text: String, active: Bool) -> some View {
+        Text(text)
+            .font(.system(size: 11, weight: .bold))
+            .foregroundStyle(active ? theme.upperText : theme.lowerSecondary)
+            .frame(width: 19, height: 22)
+            .background(active ? theme.upperBackground : theme.lowerCard, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
     }
 }

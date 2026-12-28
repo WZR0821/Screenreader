@@ -22,6 +22,20 @@ final class SettingsStore: ObservableObject {
     /// the settings pages call; nothing reads the keychain at launch.
     @Published private(set) var keyedIDs: Set<String> = []
     var recentResult: TranslationResult? { history.first }
+
+    // Only the visible list changes during the grace period. Cold launches
+    // still load the original files, including any legacy recent result.
+    struct HistoryClear {
+        let id = UUID()
+        let rows: [TranslationResult]
+        let duration: TimeInterval
+        let deadline: ContinuousClock.Instant
+        let ended: (UUID, Bool) -> Void
+    }
+    private var pendingClear: HistoryClear?
+    private var clearTimer: Task<Void, Never>?
+    var clearingHistory: Bool { pendingClear != nil }
+    var storedHistoryCount: Int { pendingClear?.rows.count ?? history.count }
     let keychain: KeychainStore
     private let defaults: UserDefaults
     private let directory: URL
@@ -60,6 +74,8 @@ final class SettingsStore: ObservableObject {
         }
         let data = try JSONEncoder().encode(value)
         let shrinking = value.saveRecentResult && value.historyLimit < settings.historyLimit
+        // A smaller limit must not truncate a pending undo snapshot.
+        if shrinking && clearingHistory { throw TranslationError.reviewConflict }
         let trimmed = shrinking ? Array(try loadHistory().prefix(value.historyLimit)) : nil
         var originals: [String: String] = [:]
         for (account, key) in keys {
@@ -161,6 +177,7 @@ final class SettingsStore: ObservableObject {
 
     func record(_ result: TranslationResult) throws {
         guard !result.incomplete, settings.saveRecentResult else { return }
+        try commitHistoryClear()
         var updated = try loadHistory()
         updated.removeAll { $0.id == result.id }
         updated.insert(result.historyValue, at: 0)
@@ -174,7 +191,7 @@ final class SettingsStore: ObservableObject {
     func replaceRecordedResult(_ expected: TranslationResult, with replacement: TranslationResult) throws -> Bool {
         guard !replacement.incomplete else { return false }
         guard expected.id == replacement.id else { throw TranslationError.reviewConflict }
-        guard settings.saveRecentResult else { return false }
+        guard settings.saveRecentResult, !clearingHistory else { return false }
         var updated = try loadHistory()
         guard let index = updated.firstIndex(where: { $0.id == expected.id }) else { return false }
         guard updated[index].historyValue == expected.historyValue else { throw TranslationError.reviewConflict }
@@ -219,6 +236,7 @@ final class SettingsStore: ObservableObject {
     }
 
     func deleteResult(_ id: UUID) throws {
+        guard !clearingHistory else { return }
         let updated = try loadHistory().filter { $0.id != id }
         try writeHistory(updated)
         deletedResults.insert(id)
@@ -251,17 +269,66 @@ final class SettingsStore: ObservableObject {
         } catch { throw TranslationError.persistence }
     }
 
+    @discardableResult
+    func beginHistoryClear(voiceOver: Bool, ended: @escaping (UUID, Bool) -> Void = { _, _ in }) -> HistoryClear? {
+        guard !history.isEmpty, !historyUnavailable, pendingClear == nil else { return nil }
+        let duration: TimeInterval = voiceOver ? 10 : 5
+        let pending = HistoryClear(rows: history, duration: duration,
+                                   deadline: .now.advanced(by: .seconds(duration)), ended: ended)
+        pendingClear = pending
+        history = []
+        clearTimer = Task { @MainActor [weak self] in
+            do { try await Task.sleep(until: pending.deadline, clock: .continuous) } catch { return }
+            guard self?.pendingClear?.id == pending.id else { return }
+            self?.finishPendingHistoryClear()
+        }
+        return pending
+    }
+
+    func undoHistoryClear(_ id: UUID) {
+        guard let pending = pendingClear, pending.id == id else { return }
+        guard ContinuousClock.now < pending.deadline else { finishPendingHistoryClear(); return }
+        endHistoryClear(restore: true)
+    }
+
+    private func endHistoryClear(restore: Bool, failed: Bool = false) {
+        guard let pending = pendingClear else { return }
+        clearTimer?.cancel()
+        clearTimer = nil
+        pendingClear = nil
+        if restore { history = pending.rows }
+        pending.ended(pending.id, failed)
+    }
+
+    /// Timeout and backgrounding share the same synchronous commit. A new
+    /// record also uses it, propagating any IO failure before touching disk.
+    func finishPendingHistoryClear() {
+        do { try commitHistoryClear() }
+        catch { /* commit restored the list and notified the presenting UI */ }
+    }
+
+    private func commitHistoryClear() throws {
+        guard clearingHistory else { return }
+        do { try clearRecent() }
+        catch {
+            endHistoryClear(restore: true, failed: true)
+            throw error
+        }
+    }
+
     func clearRecent() throws {
         do {
             for url in [recentURL, historyURL] where FileManager.default.fileExists(atPath: url.path) {
                 try FileManager.default.removeItem(at: url)
             }
-            deletedResults.formUnion(history.map(\.id))
+            deletedResults.formUnion((pendingClear?.rows ?? history).map(\.id))
+            endHistoryClear(restore: false)
             history = []; unsaved = nil; historyUnavailable = false
         } catch { throw TranslationError.persistence }
     }
 
     func refreshRecent() {
+        guard !clearingHistory else { return }
         guard settings.saveRecentResult else { history = []; return }
         guard let saved = try? loadHistory() else { return }
         historyUnavailable = false

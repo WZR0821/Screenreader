@@ -1,9 +1,9 @@
 import XCTest
 
-/// 2.2: the module chosen on the translation page is remembered and the
+/// 2.2–3.0: the module chosen on the translation page is remembered and the
 /// 读屏 shortcut follows it; 变形 is made on the phone; a cut-off or failed
 /// AI answer is asked again or offers a retry; Chinese finds English and
-/// Japanese words; 生词本 has a review; 速度记录; 识图 shows the system
+/// Japanese words; 收藏 grouping; 速度记录; 识图 shows the system
 /// translation first.
 final class Release220UITests: XCTestCase {
     private var app: XCUIApplication!
@@ -27,24 +27,30 @@ final class Release220UITests: XCTestCase {
     @MainActor private func search(_ word: String) {
         let field = app.textFields["dictionarySearchField"]
         field.tap()
-        let clear = app.buttons["清除输入"]
+        let clear = app.buttons["clearDictionarySearch"].firstMatch
         if clear.exists { clear.tap() }
+        else if app.buttons["清除输入"].exists { app.buttons["清除输入"].tap() }
         field.typeText(word)
     }
 
     @MainActor private func openFirstResult(_ word: String) {
-        search(word)
-        let result = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'dictionaryResult-'")).firstMatch
-        XCTAssertTrue(result.waitForExistence(timeout: 5), word)
-        result.tap()
-        XCTAssertTrue(app.staticTexts["dictionaryHeadword"].firstMatch.waitForExistence(timeout: 5))
+        app.openDictionaryEntry(word)
     }
 
     @MainActor private func back() {
-        app.navigationBars.buttons.element(boundBy: 0).tap()
+        if app.buttons["dictionaryDetailBack"].firstMatch.exists || app.buttons["favoritesBack"].firstMatch.exists || app.textFields["dictionarySearchField"].firstMatch.exists {
+            app.returnToDictionaryHome()
+        } else {
+            app.goBack()
+        }
     }
 
     @MainActor private func choose(_ option: String, in picker: XCUIElement) {
+        let direct = picker.buttons[option].firstMatch
+        if direct.exists && direct.isHittable {
+            direct.tap()
+            return
+        }
         picker.tap()
         let item = app.buttons[option].firstMatch
         XCTAssertTrue(item.waitForExistence(timeout: 3), option)
@@ -55,14 +61,11 @@ final class Release220UITests: XCTestCase {
 
     @MainActor func testTheChosenModuleIsWhatTheActionButtonUses() {
         launch(dictionary: false)
-        app.tabBars.buttons["翻译"].tap()
-        let modes = app.segmentedControls["translationModePicker"]
-        XCTAssertTrue(modes.waitForExistence(timeout: 5))
-        modes.buttons["识图"].tap()
-        XCTAssertTrue(app.descendants(matching: .any)["moduleFollowsActionButton"].firstMatch.exists)
-        app.tabBars.buttons["设置"].tap()
+        app.selectTab("翻译")
+        app.switchTranslationMode("image")
+        app.selectTab("设置")
         app.buttons["basicSettingsLink"].tap()
-        let picker = app.buttons["defaultModulePicker"]
+        let picker = app.descendants(matching: .any)["defaultModulePicker"].firstMatch
         XCTAssertTrue(picker.waitForExistence(timeout: 5))
         let shown = "\(picker.label) \(picker.value as? String ?? "")"
         XCTAssertTrue(shown.contains("识图"), shown)
@@ -82,12 +85,10 @@ final class Release220UITests: XCTestCase {
             for _ in 0..<4 where !button.isHittable { app.swipeUp() }
             XCTAssertTrue(button.exists, identifier)
         }
-        // iOS 26 collapses the tab bar after scrolling past the new installers.
-        let translationTab = app.tabBars.buttons["翻译"]
-        if !translationTab.exists { app.tabBars.buttons["设置"].tap() }
-        XCTAssertTrue(translationTab.waitForExistence(timeout: 5))
-        translationTab.tap()
-        XCTAssertTrue(app.segmentedControls["translationModePicker"].buttons["快速"].isSelected)
+        app.selectTab("翻译")
+        let translate = app.buttons["translateButton"].firstMatch
+        XCTAssertTrue(translate.waitForExistence(timeout: 5))
+        XCTAssertTrue(translate.label.contains("快速"), translate.label)
     }
 
     // MARK: 词典
@@ -171,8 +172,10 @@ final class Release220UITests: XCTestCase {
     @MainActor func testHistoryRowsSwipeAway() {
         launch()
         openFirstResult("went")
+        app.buttons["dictionarySpeak"].firstMatch.tap()
         back()
-        app.buttons["清除输入"].tap()
+        let clear = app.buttons["clearDictionarySearch"].firstMatch
+        if clear.exists { clear.tap() } else if app.buttons["清除输入"].exists { app.buttons["清除输入"].tap() }
         let row = app.buttons["dictionaryHistory-go"]
         XCTAssertTrue(row.waitForExistence(timeout: 5))
         attach("2.2-词典首页-最近查过")
@@ -183,25 +186,16 @@ final class Release220UITests: XCTestCase {
         wait(for: [gone], timeout: 5)
     }
 
-    @MainActor func testWordbookIsGroupedAndReviewed() {
+    @MainActor func testFavoritesAreGroupedByDate() {
         launch()
         for word in ["went", "食べる"] {
             openFirstResult(word)
             app.buttons["dictionarySaveWord"].firstMatch.tap()
             back()
         }
-        app.buttons["openWordbook"].tap()
+        app.buttons["openWordbook"].firstMatch.tap()
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH '今天'")).firstMatch.waitForExistence(timeout: 5))
-        attach("2.2-生词本")
-        app.buttons["wordbookReview"].tap()
-        let card = app.descendants(matching: .any)["reviewCard"].firstMatch
-        XCTAssertTrue(card.waitForExistence(timeout: 5))
-        attach("2.2-复习-正面")
-        card.tap()
-        sleep(1)
-        attach("2.2-复习-背面")
-        for _ in 0..<2 { app.buttons["reviewRemembered"].tap(); sleep(1) }
-        XCTAssertTrue(app.staticTexts["复习完了"].waitForExistence(timeout: 5))
+        attach("2.2-收藏")
     }
 
     @MainActor func testDictionaryHasItsOwnModelChoice() {
@@ -232,18 +226,12 @@ final class Release220UITests: XCTestCase {
     @MainActor func testImageShowsTheSystemTranslationFirst() {
         launch(["--fixture-image", "--fixture-layout", "--fixture-reader-collapsed", "--fixture-provisional", "--fixture-delayed"],
                dictionary: false)
-        app.tabBars.buttons["翻译"].tap()
-        app.segmentedControls["translationModePicker"].buttons["识图"].tap()
-        let open = app.buttons["openCurrentImage"]
-        XCTAssertTrue(open.waitForExistence(timeout: 5))
-        open.tap()
+        app.selectTab("翻译")
+        app.switchTranslationMode("image")
         let block = app.buttons["imageTranslationBlock-1-0"]
-        // Real OCR runs before either translation. Allow a slow recognition
-        // pass only while the image page is explicitly reporting that phase.
-        // An AI result appearing first must still fail the label assertion.
         if !block.waitForExistence(timeout: 20) {
-            let progress = app.staticTexts["imageModuleProgress"]
-            guard progress.exists, progress.label == "正在识别文字" else {
+            let headline = app.descendants(matching: .any)["imageStageWordsHeadline"].firstMatch
+            guard headline.exists, headline.label == "正在识别文字" else {
                 return XCTFail("No first translation appeared after recognition")
             }
             attach("识字超过20秒")

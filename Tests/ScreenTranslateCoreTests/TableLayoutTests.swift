@@ -13,18 +13,16 @@ final class TableLayoutTests: XCTestCase {
     func testQuantityCannotConsumeStockAcrossTheNextLabel() {
         let blocks = OCRLayout.readingBlocks([line("数量", 0.06, 0.10, 0.07), line("2", 0.33, 0.10, 0.03),
             line("+", 0.43, 0.10, 0.04), line("在庫", 0.62, 0.10, 0.07), line("7", 0.80, 0.10, 0.03)])
-        XCTAssertTrue(blocks.contains { $0.text == "数量：2" && $0.kind == .field }, "\(blocks)")
-        XCTAssertTrue(blocks.contains { $0.text == "在庫：7" && $0.kind == .field }, "\(blocks)")
-        XCTAssertFalse(blocks.contains { $0.text.contains("数量") && $0.text.contains("7") })
+        XCTAssertEqual(blocks.map(\.text), ["数量", "2", "在庫", "7"])
+        XCTAssertEqual(Set(blocks.map(\.place?.row)), [0])
     }
 
     func testFormLabelsUseTheirOwnNearbyValue() {
         let blocks = OCRLayout.readingBlocks([line("重量", 0.06, 0.3), line("16g", 0.85, 0.3),
             line("送料", 0.06, 0.23), line("0円", 0.85, 0.23),
             line("Date", 0.06, 0.15), line("2026/11/03", 0.75, 0.15, 0.2)])
-        for value in ["重量：16g", "送料：0円", "Date：2026/11/03"] {
-            XCTAssertTrue(blocks.contains { $0.text == value && $0.kind == .field }, "\(blocks)")
-        }
+        XCTAssertEqual(blocks.map(\.text), ["重量", "16g", "送料", "0円", "Date", "2026/11/03"])
+        XCTAssertEqual(blocks.map(\.place?.row), [0, 0, 1, 1, 2, 2])
     }
 
     func testTicketRowsKeepQuantityAndAmountInSeparateColumns() {
@@ -32,9 +30,9 @@ final class TableLayoutTests: XCTestCase {
             line("Adult ticket", 0.07, 0.54, 0.22), line("2", 0.57, 0.54, 0.03), line("¥4,800", 0.81, 0.54),
             line("Child ticket", 0.07, 0.48, 0.22), line("1", 0.57, 0.48, 0.03), line("¥800", 0.84, 0.48, 0.09)]
         let blocks = OCRLayout.readingBlocks(lines)
-        XCTAssertEqual(blocks.map(\.kind), [.tableHeader, .tableRow, .tableRow])
-        XCTAssertEqual(blocks[1].tableCells, ["Adult ticket", "2", "¥4,800"])
-        XCTAssertEqual(blocks[2].tableCells, ["Child ticket", "1", "¥800"])
+        XCTAssertEqual(blocks.map(\.text), lines.map(\.text))
+        XCTAssertEqual(blocks.map(\.place?.row), [0, 0, 0, 1, 1, 1, 2, 2, 2])
+        XCTAssertEqual(blocks[5].place?.line, blocks[8].place?.line); XCTAssertEqual(blocks[5].place?.edge, .right)
     }
 
     func testRouteNamesAloneDoNotBecomeTableCells() {
@@ -50,11 +48,12 @@ final class TableLayoutTests: XCTestCase {
             line("09:20", 0.07, 0.53), line("1", 0.50, 0.53, 0.03), line("緑川", 0.79, 0.53, 0.08),
             line("13:10", 0.07, 0.48), line("2", 0.50, 0.48, 0.03), line("森町", 0.79, 0.48, 0.08)]
         let blocks = OCRLayout.readingBlocks(table)
-        XCTAssertEqual(blocks.map(\.kind), [.tableHeader, .tableRow, .tableRow])
-        XCTAssertEqual(blocks[0].tableCells, ["発車 / Departure", "ホーム / Platform", "行先 / Destination"])
+        XCTAssertEqual(blocks.map(\.text), table.map(\.text))
+        XCTAssertEqual(blocks[3].place?.above, 0); XCTAssertEqual(blocks[3].place?.far, false)
         let prices = OCRLayout.readingBlocks([line("大人", 0.1, 0.3), line("380円", 0.1, 0.275),
             line("子供", 0.65, 0.3), line("190円", 0.65, 0.275)])
-        XCTAssertEqual(prices.map(\.text), ["大人：380円", "子供：190円"])
+        XCTAssertEqual(prices.map(\.text), ["大人", "子供", "380円", "190円"])
+        XCTAssertEqual(prices.map(\.place?.above), [nil, nil, 0, 1])
         XCTAssertEqual(ReadingBlock(id: 1, text: "运费：0日元", kind: .field).fieldParts?.value, "0日元")
         XCTAssertNil(ReadingBlock(id: 1, text: "注意：请在当天使用", kind: .field).fieldParts)
     }

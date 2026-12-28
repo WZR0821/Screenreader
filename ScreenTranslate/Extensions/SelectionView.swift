@@ -72,10 +72,21 @@ struct SelectionView: View {
                             }
                         }
                         if let request {
-                            HStack {
-                                ProgressView("正在翻译")
+                            let srcLang = source.targetLanguage
+                                ?? LanguageIdentification.quickSource(text, enabled: TargetLanguage.allCases, origin: .external)
+                            let words = StageWordsCatalog.pair(for: .translating, sourceLanguage: srcLang)
+                            VStack(alignment: .leading, spacing: 12) {
+                                StageWords(
+                                    upperText: words.upper,
+                                    lowerText: words.lower,
+                                    preferredSize: 34,
+                                    minSize: 24,
+                                    lowerColor: Color.primary
+                                )
                                 Button("停止") { clear() }
+                                    .buttonStyle(.bordered)
                             }
+                            .padding(.vertical, 6)
                             SelectionRequest(text: text, source: source, target: target, key: ai ? key : nil) { outcome in
                                 guard self.request == request else { return }
                                 self.request = nil

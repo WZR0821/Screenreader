@@ -47,21 +47,27 @@ extension View {
 /// bubble with the size control under it.
 struct DictionaryTextSizeButton: View {
     @Environment(\.appTheme) private var theme
+    var onDarkSurface: Bool = false
     @State private var showing = false
 
     var body: some View {
-        Button { showing = true } label: { Image(systemName: "textformat.size") }
-            .accessibilityLabel("词典字号")
-            .accessibilityValue(DictionaryTextStep.title(theme.settings.dictionaryTextStep))
-            .accessibilityIdentifier("dictionaryTextSize")
-            .popover(isPresented: $showing) {
-                DictionaryTextSizeControl()
-                    .padding(.horizontal, 18).padding(.vertical, 14)
-                    .frame(width: 300)
-                    .presentationCompactAdaptation(.popover)
-                    .environment(\.appTheme, theme)
-                    .tint(theme.accent)
-            }
+        Button { showing = true } label: {
+            Image(systemName: "textformat.size")
+        }
+        .buttonStyle(
+            LineCircleButtonStyle(onDarkSurface: onDarkSurface, diameter: onDarkSurface ? 48 : 44, iconSize: onDarkSurface ? 20 : 18)
+        )
+        .accessibilityLabel("词典字号")
+        .accessibilityValue(DictionaryTextStep.title(theme.settings.dictionaryTextStep))
+        .accessibilityIdentifier("dictionaryTextSize")
+        .popover(isPresented: $showing) {
+            DictionaryTextSizeControl()
+                .padding(.horizontal, 18).padding(.vertical, 14)
+                .frame(width: 320)
+                .presentationCompactAdaptation(.popover)
+                .environment(\.appTheme, theme)
+                .tint(theme.accent)
+        }
     }
 }
 
@@ -74,18 +80,31 @@ struct DictionaryTextSizeControl: View {
     private var step: Int { store.settings.dictionaryTextStep }
 
     var body: some View {
-        VStack(spacing: 6) {
-            HStack(spacing: 10) {
+        VStack(spacing: 8) {
+            HStack(spacing: 8) {
                 stepButton("缩小词典文字", id: "dictionaryTextSmaller", to: step - 1) {
                     Text(verbatim: "A").font(.system(size: 14, weight: .medium))
                 }
                 .disabled(step <= DictionaryTextStep.range.lowerBound)
-                Slider(value: Binding(get: { Double(step) }, set: { set(Int($0.rounded())) }),
-                       in: Double(DictionaryTextStep.range.lowerBound)...Double(DictionaryTextStep.range.upperBound), step: 1) {
-                    Text("词典字号")
-                }
-                .accessibilityValue(DictionaryTextStep.title(step))
-                .accessibilityIdentifier("dictionaryTextSlider")
+
+                WakeSlider(
+                    value: Binding(
+                        get: { Double(step) },
+                        set: { set(Int($0.rounded())) }
+                    ),
+                    range: Double(DictionaryTextStep.range.lowerBound)...Double(DictionaryTextStep.range.upperBound),
+                    step: 1,
+                    barCount: 25,
+                    autoValue: Double(DictionaryTextStep.standard),
+                    isAuto: step == DictionaryTextStep.standard,
+                    onResetToAuto: { set(DictionaryTextStep.standard) },
+                    showLeadingAccessory: false,
+                    showTrailingReadout: false,
+                    accessibilityLabelText: "词典字号",
+                    accessibilityValueFormatter: { v, _ in DictionaryTextStep.title(Int(v.rounded())) },
+                    accessibilityID: "dictionaryTextSlider"
+                )
+
                 stepButton("放大词典文字", id: "dictionaryTextLarger", to: step + 1) {
                     Text(verbatim: "A").font(.system(size: 22, weight: .medium))
                 }
@@ -99,7 +118,6 @@ struct DictionaryTextSizeControl: View {
         }
         // The control keeps its own size whatever the dictionary's is.
         .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-        .sensoryFeedback(.selection, trigger: step)
     }
 
     private func stepButton<Label: View>(_ title: String, id: String, to value: Int,
@@ -122,37 +140,62 @@ struct DictionaryTextSizeControl: View {
     }
 }
 
-/// 设置 › 外观与阅读 › 词典字号: the same control, and a word to see it on.
+/// 设置 › 外观与阅读 › 词典字号: SplitCollapsiblePage + live dictionary sample + size slider.
 struct DictionaryTextSizeSettingsView: View {
     @Environment(\.appTheme) private var theme
 
     var body: some View {
-        Form {
-            Section {
-                DictionaryTextSizeControl().padding(.vertical, 6)
-            } footer: {
-                Text("只改变词典里的文字：词条、释义、AI 讲解、生词本和翻卡复习一起变大或变小。“标准”跟随系统的文字大小。点词典页右上角的“大小”按钮也可以调。")
+        SplitCollapsiblePage(
+            title: "词典字号",
+            subtitle: DictionaryTextStep.title(theme.settings.dictionaryTextStep),
+            preset: .standard,
+            backIdentifier: "dictionaryTextSizeBack"
+        ) { bottomInset, _ in
+            VStack(alignment: .leading, spacing: 18) {
+                VStack(alignment: .leading, spacing: 8) {
+                    LineSectionHeader(title: "字号调节")
+                    LineCard {
+                        DictionaryTextSizeControl()
+                            .padding(18)
+                    }
+                    LineSectionFooter(text: "只改变词典里的文字：词条、释义、AI 讲解和收藏一起变大或变小。“标准”跟随系统的文字大小。")
+                }
+
+                VStack(alignment: .leading, spacing: 8) {
+                    LineSectionHeader(title: "预览")
+                    LineCard {
+                        sample
+                            .padding(18)
+                            .dictionaryTextSize()
+                            .accessibilityElement(children: .combine)
+                            .accessibilityIdentifier("dictionaryTextPreview")
+                    }
+                }
             }
-            Section {
-                sample.dictionaryTextSize()
-                    .accessibilityElement(children: .combine)
-                    .accessibilityIdentifier("dictionaryTextPreview")
-            } header: { Text("预览").sectionTitle() }
+            .padding(.horizontal, 16)
+            .padding(.top, 16)
+            .padding(.bottom, max(bottomInset, 24) + 24)
         }
-        .settingsList()
-        .navigationTitle("词典字号").navigationBarTitleDisplayMode(.inline)
     }
 
     private var sample: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
-                Text(verbatim: "読む").font(.title.bold())
-                Text(verbatim: "よむ").font(.title3).foregroundStyle(.secondary)
+                Text(verbatim: "読む")
+                    .font(.title.bold())
+                    .foregroundStyle(theme.lowerText)
+                Text(verbatim: "よむ")
+                    .font(.title3)
+                    .foregroundStyle(theme.lowerSecondary)
             }
-            Text("动词").font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
-            Text("读；阅读；看（书、报等）。").font(.body)
+            Text("动词")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(theme.lowerAccent)
+            Text("读；阅读；看（书、报等）。")
+                .font(.body)
+                .foregroundStyle(theme.lowerText)
         }
-        .padding(.vertical, 6)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .motion(Motion.standard, value: theme.settings.dictionaryTextStep)
     }
 }

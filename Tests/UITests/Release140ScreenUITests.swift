@@ -12,7 +12,7 @@ final class Release140ScreenUITests: XCTestCase {
         let link = app.buttons["languagePriorityLink"]
         XCTAssertTrue(link.waitForExistence(timeout: 5))
         app.revealForNavigation(link); link.tap()
-        XCTAssertTrue(app.navigationBars["语言优先级"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.waitForPage("语言优先级", timeout: 5))
         let note = app.staticTexts["languagePriorityScreenNote"]
         XCTAssertTrue(note.waitForExistence(timeout: 5))
         app.revealForNavigation(note)

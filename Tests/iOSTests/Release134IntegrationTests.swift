@@ -157,9 +157,13 @@ final class Release134IntegrationTests: XCTestCase {
             sourceLanguages: "中文", target: "日语", engine: "fixture", elapsed: 1, mode: .quick)
         XCTAssertFalse(String(decoding: TranslationDocument.html(result), as: UTF8.self).contains("class=\"target-note\""))
         result.targetNote = "原文是中文，已按语言优先级改译为日语。"
+        let changed = String(decoding: TranslationDocument.html(result), as: UTF8.self)
+        // 3.0.0 (52): the page's first line names both languages; the note does not repeat it.
+        XCTAssertTrue(changed.contains("中文 → 日语"))
+        XCTAssertFalse(changed.contains("已按语言优先级改译")); XCTAssertFalse(changed.contains("class=\"target-note\""))
+        result.targetNote = "原文是中文，已按语言优先级改译为日语。\n原文像是意大利语，已照常翻译。"
         let html = String(decoding: TranslationDocument.html(result), as: UTF8.self)
-        XCTAssertTrue(html.contains("<div class=\"target-note\">原文是中文，已按语言优先级改译为日语。</div>"), "The action button has no preview")
-        XCTAssertTrue(html.contains("中文 → 日语"))
+        XCTAssertTrue(html.contains("<div class=\"target-note\">原文像是意大利语，已照常翻译。</div>"), "A guess is still explained")
         // Laid out as Quick Look shows it: the note sits between the header
         // and the translation, on one line, touching neither.
         let view = WKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 480))

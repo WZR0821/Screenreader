@@ -7,7 +7,8 @@ import Vision
 enum VerticalOCR {
     private struct Column { var x: Range<Int>; var glyphs: [Range<Int>] }
 
-    static func recognize(_ image: CGImage, forced: Bool, limit: Int, languages: [String]) throws -> [RecognizedLine] {
+    static func recognize(_ image: CGImage, forced: Bool, limit: Int, languages: [String],
+                          firstPass: [RecognizedLine]) throws -> [RecognizedLine] {
         let scale = min(1, 2048 / Double(max(image.width, image.height)))
         let width = max(1, Int(Double(image.width) * scale)), height = max(1, Int(Double(image.height) * scale))
         var pixels = [UInt8](repeating: 255, count: width * height)
@@ -42,6 +43,11 @@ enum VerticalOCR {
                   last.upperBound - first.lowerBound > band.count * 4 else { continue }
             let gaps = zip(glyphs, glyphs.dropFirst()).map { $1.lowerBound - $0.upperBound }
             guard gaps.allSatisfy({ $0 < band.count * 2 }) else { continue }
+            if !forced, OCRLayout.crossesHorizontalRows(
+                x: Double(band.lowerBound + band.upperBound) / (2 * Double(width)),
+                glyphCenters: glyphs.map { 1 - Double($0.lowerBound + $0.upperBound) / (2 * Double(height)) },
+                aspect: Double(height) / Double(width), lines: firstPass
+            ) { continue }
             columns.append(.init(x: band, glyphs: glyphs))
         }
         guard forced || columns.count >= 2 else { return [] }
@@ -90,7 +96,7 @@ enum VerticalOCR {
             output.append(.init(text: text, x: Double(column.x.lowerBound) / Double(width),
                 y: 1 - Double(last.upperBound) / Double(height), width: Double(column.x.count) / Double(width),
                 height: Double(last.upperBound - first.lowerBound) / Double(height), confidence: confidence,
-                readingKind: .paragraph, vertical: true))
+                vertical: true))
         }
         return output
     }

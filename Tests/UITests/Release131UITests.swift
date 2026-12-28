@@ -24,8 +24,10 @@ final class Release131UITests: XCTestCase {
         toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
     }
     @MainActor private func dismissDialog() {
-        let cancel = app.buttons.matching(NSPredicate(format: "label IN {'取消', 'Cancel'}")).firstMatch
-        if cancel.waitForExistence(timeout: 3) { cancel.tap(); return }
+        let sheetCancel = app.buttons["lineConfirmCancel"].firstMatch
+        if sheetCancel.waitForExistence(timeout: 3) { sheetCancel.tap(); return }
+        let cancel = app.buttons.matching(NSPredicate(format: "label IN {'取消', 'Cancel', '先不清', '先不关'}")).firstMatch
+        if cancel.exists { cancel.tap(); return }
         // iOS 26 shows the dialog as a popover with no Cancel button; a tap outside it cancels.
         let outside = app.otherElements["PopoverDismissRegion"]
         XCTAssertTrue(outside.exists, "Neither a Cancel button nor a popover to tap outside of"); outside.tap()
@@ -63,7 +65,7 @@ final class Release131UITests: XCTestCase {
         XCTAssertTrue(options.firstMatch.waitForExistence(timeout: 5))
         options.element(boundBy: options.count - 1).tap()
         attach("1.3.1-translation-preferences")
-        app.navigationBars.buttons.firstMatch.tap()
+        app.goBack()
         XCTAssertTrue(text(app.buttons["basicSettingsLink"]).contains("英语"), text(app.buttons["basicSettingsLink"]))
     }
 
@@ -87,7 +89,7 @@ final class Release131UITests: XCTestCase {
         XCTAssertTrue(confirm.waitForExistence(timeout: 5)); confirm.tap()
         expectation(for: NSPredicate(format: "value == '0'"), evaluatedWith: toggle)
         waitForExpectations(timeout: 5)
-        app.navigationBars.buttons.firstMatch.tap()
+        app.goBack()
         XCTAssertTrue(text(app.buttons["dataSettingsLink"]).contains("已关闭"), text(app.buttons["dataSettingsLink"]))
     }
 
@@ -97,7 +99,8 @@ final class Release131UITests: XCTestCase {
         app.launchArguments = ["--ui-test", "--fixture-image", "--fixture-layout", "--fixture-reader-collapsed"]
         app.launch()
         app.buttons["translateButton"].tap()
-        XCTAssertTrue(app.buttons["copyTranslation"].waitForExistence(timeout: 40))
+        app.openExpandedTranslationReader(timeout: 40)
+        XCTAssertTrue(app.buttons["copyTranslation"].waitForExistence(timeout: 10))
         app.showReadingPresentation()
         let button = app.buttons["reviewTranslationBlock-2"]
         let paragraph = app.descendants(matching: .any)["translationParagraph-2"]

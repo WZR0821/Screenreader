@@ -44,7 +44,7 @@ final class TranslationReviewTests: XCTestCase {
         XCTAssertEqual(bounds.height, 0.065, accuracy: 0.00001)
     }
 
-    func testTableRowBoundsIncludeAllColumnsAndWrappedCell() throws {
+    func testEveryCellOfATableKeepsItsOwnBounds() throws {
         var rows: [RecognizedLine] = []
         for (row, cells) in [["Item", "Quantity", "Price"], ["Tea", "2", "200 yen"], ["Coffee", "1", "300 yen"]].enumerated() {
             for (column, cell) in cells.enumerated() {
@@ -52,13 +52,11 @@ final class TranslationReviewTests: XCTestCase {
             }
         }
         rows.append(line("unsweetened", 0.05, 0.655, 0.15))
-        let block = try XCTUnwrap(OCRLayout.readingBlocks(rows).first { $0.kind == .tableRow })
-        let bounds = try XCTUnwrap(block.sourceBox)
-        XCTAssertTrue(block.text.contains("unsweetened"))
-        XCTAssertEqual(bounds.x, 0.05, accuracy: 0.00001)
-        XCTAssertEqual(bounds.width, 0.75, accuracy: 0.00001)
-        XCTAssertLessThanOrEqual(bounds.y, 0.655)
-        XCTAssertGreaterThanOrEqual(bounds.y + bounds.height, 0.725 - 0.00001)
+        let blocks = OCRLayout.readingBlocks(rows)
+        XCTAssertEqual(blocks.first?.place?.page, .table)
+        for (block, row) in zip(blocks, rows.sorted { ($0.y, -$0.x) > ($1.y, -$1.x) }) {
+            XCTAssertEqual(block.text, row.text); XCTAssertEqual(block.sourceBox, row.box)
+        }
     }
 
     func testVerticalColumnsKeepSeparateSourceCrops() throws {

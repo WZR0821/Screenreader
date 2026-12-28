@@ -72,7 +72,7 @@ final class DictionaryService: ObservableObject {
             do { wordbook = try JSONDecoder().decode([WordbookEntry].self, from: Data(contentsOf: wordbookURL)) }
             catch {
                 unreadableWordbook = true
-                wordbookError = "生词本暂时无法读取，已保留原文件。请重新打开读屏。"
+                wordbookError = "收藏暂时无法读取，已保留原文件。请重新打开读屏。"
             }
         }
         if let data = try? Data(contentsOf: notesURL) {
@@ -160,7 +160,7 @@ final class DictionaryService: ObservableObject {
         else {
             // A part of speech once for the meanings under it: “一段动词 吃；食用；生活”.
             var previous: String?
-            let meaning = entry.senses.prefix(2).map { sense -> String in
+            let meaning = entry.senses.prefix(3).map { sense -> String in
                 let text = sense.text.isEmpty ? sense.english.joined(separator: "; ") : sense.text
                 defer { previous = sense.pos }
                 return (sense.pos.isEmpty || sense.pos == previous ? "" : sense.pos + " ") + text
@@ -180,7 +180,7 @@ final class DictionaryService: ObservableObject {
 
     private func saveWordbook(_ next: [WordbookEntry]) {
         guard !unreadableWordbook else {
-            wordbookError = "生词本无法读取，当前修改未保存。已保留原文件，请重新打开读屏。"
+            wordbookError = "收藏无法读取，当前修改未保存。已保留原文件，请重新打开读屏。"
             return
         }
         do {
@@ -188,17 +188,21 @@ final class DictionaryService: ObservableObject {
             wordbook = next
             wordbookError = nil
         } catch {
-            wordbookError = "生词本未能保存。请检查可用空间后重试。"
+            wordbookError = "收藏未能保存。请检查可用空间后重试。"
         }
     }
 
-    /// 生词本 as a file to share: CSV for spreadsheets, or tab-separated text
-    /// that Anki imports as front and back.
+    /// Exports saved words as a spreadsheet CSV file.
+    func exportCSV(directory: URL? = nil) throws -> URL {
+        try export(anki: false, directory: directory)
+    }
+
+    /// Saved words as a file to share. Keeps signature compatibility while the UI exports CSV only.
     func export(anki: Bool, directory: URL? = nil) throws -> URL {
         guard !unreadableWordbook else { throw TranslationError.persistence }
         let folder = directory ?? FileManager.default.temporaryDirectory.appendingPathComponent("wordbook-export", isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let url = folder.appendingPathComponent(anki ? "读屏生词本-Anki.txt" : "读屏生词本.csv")
+        let url = folder.appendingPathComponent(anki ? "读屏收藏.txt" : "读屏收藏.csv")
         let text: String
         if anki {
             func clean(_ value: String) -> String {

@@ -9,7 +9,7 @@ enum OCRBulletRecovery {
         var anchors = lines.filter { !$0.vertical && $0.text.hasPrefix("•") }
         guard !anchors.isEmpty else { return }
         let width = Double(image.width), height = Double(image.height)
-        for i in lines.indices where !lines[i].vertical && lines[i].readingKind == nil {
+        for i in lines.indices where !lines[i].vertical {
             let line = lines[i], em = line.height * height
             guard em >= 6, line.text.count >= 3, !ReadingBlock.isListRow(line.text),
                   anchors.contains(where: { anchor in
@@ -22,6 +22,8 @@ enum OCRBulletRecovery {
             let midY = (1 - line.y - line.height / 2) * height
             if let left = dotLeft(image, x: x, y: midY, em: em) {
                 lines[i].text = "• " + line.text
+                // The words stay where they are; only the line grows.
+                lines[i].textBox = line.textBox ?? line.box
                 let newX = max(0, left / width)
                 lines[i].width += line.x - newX
                 lines[i].x = newX

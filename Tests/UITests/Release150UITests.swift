@@ -19,8 +19,9 @@ final class Release150UITests: XCTestCase {
         let reply = app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "明白！")).firstMatch
         for _ in 0..<6 where !reply.isHittable { app.swipeUp() }
         XCTAssertTrue(reply.isHittable)
-        XCTAssertLessThan(abs(reply.frame.minX - title.frame.minX), 2,
-                          "Title and sent message start at the same left edge: \(title.frame) \(reply.frame)")
+        // 3.0.0 (54): the name stands in the middle, a sent message at the right, as in the chat.
+        XCTAssertLessThan(abs(title.frame.midX - app.frame.midX), 6, "\(title.frame)")
+        XCTAssertGreaterThan(reply.frame.minX, app.frame.midX, "\(reply.frame)")
         XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "identifier BEGINSWITH 'translationSource-'")).firstMatch.exists)
         attach(app, "1.5.1-聊天截图-仅译文")
 

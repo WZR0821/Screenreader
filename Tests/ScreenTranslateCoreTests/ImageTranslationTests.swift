@@ -74,17 +74,15 @@ final class ImageTranslationTests: XCTestCase {
         XCTAssertEqual(ImageTranslationLayout.items(in: decoded).first?.box, box)
     }
 
-    func testTableOCRRetainsCellBoundsAfterGrouping() {
-        let rows = [["Item", "Quantity", "Price"], ["Coffee", "2", "450"], ["Tea", "1", "300"]]
-            .enumerated().map { row, cells in
+    func testTheCellsOfATableAreDrawnWhereTheyStand() {
+        let lines = [["Item", "Quantity", "Price"], ["Coffee", "2", "450"], ["Tea", "1", "300"]]
+            .enumerated().flatMap { row, cells in
                 cells.enumerated().map { column, text in RecognizedLine(text: text, x: 0.1 + Double(column) * 0.3,
                     y: 0.8 - Double(row) * 0.07, width: 0.12, height: 0.025, confidence: 1) }
             }
-        let grouped = OCRTableLayout.group(rows).flatMap { $0 }
-        let blocks = OCRLayout.readingBlocks(grouped)
-        XCTAssertEqual(blocks.count, 3)
-        XCTAssertEqual(blocks[1].sourceCellBoxes?.count, 3)
-        XCTAssertEqual(blocks[1].sourceCellBoxes?[2].x, 0.7)
+        let blocks = OCRLayout.readingBlocks(lines)
+        XCTAssertEqual(blocks.count, 9)
+        XCTAssertEqual(blocks[5].text, "450"); XCTAssertEqual(try XCTUnwrap(blocks[5].sourceBox).x, 0.7, accuracy: 0.0001)
     }
 
     func testMenuPriceStaysAtTheRightHandSourceLocation() throws {
@@ -92,9 +90,9 @@ final class ImageTranslationTests: XCTestCase {
             .init(text: "Coffee", x: 0.05, y: 0.5, width: 0.2, height: 0.03, confidence: 1),
             .init(text: "450 yen", x: 0.75, y: 0.5, width: 0.2, height: 0.03, confidence: 1)]
         let sources = OCRLayout.readingBlocks(lines)
-        XCTAssertEqual(sources.count, 1); XCTAssertEqual(sources[0].sourceCellBoxes?.count, 2)
-        let translated = try ProfessionalLayout(sources[0].text, readingBlocks: sources)
-            .restoreBlocks(#"{"blocks":[{"id":1,"text":"咖啡450日元"}]}"#)
+        XCTAssertEqual(sources.map(\.text), ["Coffee", "450 yen"])
+        let translated = try ProfessionalLayout("", readingBlocks: sources)
+            .restoreBlocks(#"{"blocks":[{"id":1,"text":"咖啡"},{"id":2,"text":"450日元"}]}"#)
         let items = ImageTranslationLayout.items(in: result(translated))
         XCTAssertEqual(items.map(\.text), ["咖啡", "450日元"])
         XCTAssertEqual(items.map(\.box.x), [0.05, 0.75])

@@ -4,7 +4,7 @@ import WebKit
 
 @MainActor
 final class TranslationInteractionTests: XCTestCase {
-    private func context() throws -> (SettingsStore, TranslationPipeline) {
+    private func context(transport: URLProtocol.Type = StubURLProtocol.self) throws -> (SettingsStore, TranslationPipeline) {
         let suite = "ScreenTranslate.Interaction.\(UUID())"
         let defaults = UserDefaults(suiteName: suite)!
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
@@ -14,7 +14,7 @@ final class TranslationInteractionTests: XCTestCase {
         settings.configuration.baseURL = "https://mock.test/v1"
         settings.configuration.model = suite
         try store.save(settings, keys: [AIProvider.custom.rawValue: "fixture-key"])
-        let config = URLSessionConfiguration.ephemeral; config.protocolClasses = [StubURLProtocol.self]
+        let config = URLSessionConfiguration.ephemeral; config.protocolClasses = [transport]
         let session = URLSession(configuration: config)
         addTeardownBlock {
             session.invalidateAndCancel(); StubURLProtocol.registry.set(nil)
@@ -94,6 +94,54 @@ final class TranslationInteractionTests: XCTestCase {
         XCTAssertTrue(store.history.isEmpty); XCTAssertFalse(model.busy)
     }
 
+    private func startedStream() async throws -> (SettingsStore, TranslationViewModel, Int) {
+        let (store, pipeline) = try context(transport: EditingStreamProtocol.self)
+        try store.change {
+            $0.aiLayout = .concise; $0.smartTarget = false; $0.target = .simplifiedChinese
+        }
+        let start = EditingStreamProtocol.calls.value
+        let model = TranslationViewModel(store: store, pipeline: pipeline)
+        model.text = "The mill stands by the river."
+        model.translate(forceRefresh: true)
+        for _ in 0..<100 where model.streamingText.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(model.streamingText, "河边")
+        XCTAssertTrue(model.isTranslating)
+        XCTAssertEqual(EditingStreamProtocol.calls.value, start + 1)
+        return (store, model, start)
+    }
+
+    func testEditingDuringLivePreviewRevokesOldResultWithoutClear() async throws {
+        let (store, model, start) = try await startedStream()
+        let same = model.text
+        model.text = same
+        XCTAssertTrue(model.busy)
+        model.text = "A different sentence."
+        XCTAssertFalse(model.busy)
+        XCTAssertTrue(model.streamingText.isEmpty)
+        try await Task.sleep(for: .milliseconds(850))
+        XCTAssertNil(model.error); XCTAssertNil(model.result)
+        XCTAssertEqual(model.text, "A different sentence.")
+        XCTAssertTrue(model.streamingText.isEmpty); XCTAssertTrue(store.history.isEmpty)
+        XCTAssertEqual(EditingStreamProtocol.calls.value, start + 1)
+    }
+
+    func testLanguageSelectionDuringLivePreviewOnlyRecordsReplacement() async throws {
+        let (store, model, start) = try await startedStream()
+        try store.updateLanguages(source: .english, target: .japanese)
+        XCTAssertFalse(model.busy); XCTAssertTrue(model.streamingText.isEmpty)
+        XCTAssertNil(model.result); XCTAssertTrue(store.history.isEmpty)
+        model.translate(forceRefresh: true)
+        try await waitForIdle(model)
+        try await Task.sleep(for: .milliseconds(850))
+        let result = try XCTUnwrap(model.result)
+        XCTAssertEqual(result.original, "The mill stands by the river.")
+        XCTAssertEqual(result.target, TargetLanguage.japanese.title)
+        XCTAssertEqual(result.translated, "川沿いの水車小屋。")
+        XCTAssertEqual(store.history, [result])
+        XCTAssertEqual(EditingStreamProtocol.calls.value, start + 2)
+        XCTAssertTrue(model.streamingText.isEmpty); XCTAssertNil(model.error)
+    }
+
     func testPastingNewContentInvalidatesResultAndLeavesItReadyForManualTranslation() async throws {
         let (store, pipeline) = try context()
         let calls = RequestCounter()
@@ -144,9 +192,13 @@ final class TranslationInteractionTests: XCTestCase {
         (() => {
           const main=document.querySelector('main'), original=document.querySelector('.original');
           const label=document.querySelector('label'), table=document.querySelector('.table-scroll');
+          // 3.0.0 (52): the pill is drawn 36 px high; what counts is where a tap still finds it.
+          const box=label.getBoundingClientRect(), x=box.left+box.width/2;
+          const hit=Array.from({length:Math.round(box.height)+24}, (_, i) => box.top-12+i+0.5)
+            .filter(y => document.elementFromPoint(x, y)===label).length;
           return {width:document.documentElement.scrollWidth, viewport:innerWidth,
             after:!!(main.compareDocumentPosition(original)&Node.DOCUMENT_POSITION_FOLLOWING),
-            original:original.querySelector('p').textContent, hit:label.getBoundingClientRect().height,
+            original:original.querySelector('p').textContent, hit:hit,
             tableScroll:table.scrollWidth>table.clientWidth, ruby:getComputedStyle(document.querySelector('rt')).display};
         })()
         """) as! [String: Any]
@@ -235,11 +287,12 @@ extension TranslationInteractionTests {
     }
 
     func testQuickLookIncludesEscapedOCRWarning() {
-        let warning = "部分文字不清晰，请核对 <Coffee> & 价格。"
+        let warning = "部分文字不清晰，请对照原文核对。\n请核对 <Coffee> & 价格。"
         let result = TranslationResult(original: "Coffee 450", translated: "咖啡 450", sourceLanguages: "英语", target: "中文", engine: "fixture", elapsed: 0.1, warning: warning)
         let page = String(decoding: TranslationDocument.html(result), as: UTF8.self)
         XCTAssertTrue(page.contains("请核对 &lt;Coffee&gt; &amp; 价格。"))
         XCTAssertFalse(page.contains("<Coffee>"))
+        XCTAssertFalse(page.contains("部分文字不清晰"), "3.0.0 (52): only what needs checking is on the page")
     }
 
     func testHistoryConflictDoesNotPublishStaleDraft() async throws {
@@ -254,4 +307,34 @@ extension TranslationInteractionTests {
         XCTAssertThrowsError(try model.applyBlockReview(stale, expected: first))
         XCTAssertEqual(model.result?.translated, newer.translated, "On-screen=\(model.result?.translated ?? ""), stored=\(store.history.first?.translated ?? "")")
     }
+}
+
+/// A real URLSession event stream whose first job would finish *after* its
+/// replacement. Different text per target makes a stale completion visible.
+private final class EditingStreamProtocol: URLProtocol, @unchecked Sendable {
+    static let calls = RequestCounter()
+    private var pending: DispatchWorkItem?
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        Self.calls.increment()
+        let prompt = String(decoding: requestBody(request), as: UTF8.self)
+        let japanese = prompt.contains("Translate every part into Japanese")
+        let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1",
+                                       headerFields: ["Content-Type": "text/event-stream"])!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        if !japanese {
+            client?.urlProtocol(self, didLoad: Data("data: {\"choices\":[{\"delta\":{\"content\":\"河边\"}}]}\n\n".utf8))
+        }
+        let finish = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            let tail = japanese ? "川沿いの水車小屋。" : "的旧磨坊。"
+            let event = #"data: {"choices":[{"delta":{"content":"\#(tail)"},"finish_reason":"stop"}]}"#
+            self.client?.urlProtocol(self, didLoad: Data((event + "\n\ndata: [DONE]\n\n").utf8))
+            self.client?.urlProtocolDidFinishLoading(self)
+        }
+        pending = finish
+        DispatchQueue.main.asyncAfter(deadline: .now() + (japanese ? 0.05 : 0.7), execute: finish)
+    }
+    override func stopLoading() { pending?.cancel() }
 }

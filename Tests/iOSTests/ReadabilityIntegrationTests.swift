@@ -36,20 +36,20 @@ final class ReadabilityIntegrationTests: XCTestCase {
         XCTAssertFalse(html.contains("<details")); XCTAssertFalse(html.contains("未生成本地 OCR"))
     }
     func testUserMenuScreenshotPreservesDescriptionPricesQuantityAndLastOption() async throws {
-        let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "menu-screenshot", withExtension: "jpg"))
+        let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "drawn-menu-ja", withExtension: "png"))
         let result = try await OCRService().recognize(Data(contentsOf: url))
         let text = result.text
-        let attachment = XCTAttachment(string: text); attachment.name = "用户原图实际识字与分段"; attachment.lifetime = .keepAlways; add(attachment)
-        for token in ["特製ソース", "1,100", "1,200", "1,792", "数量：1", "Pepsi", "Ginger", "Melon", "Orange Juice", "カート"] {
+        let attachment = XCTAttachment(string: text); attachment.name = "自绘菜单实际识字与分段"; attachment.lifetime = .keepAlways; add(attachment)
+        for token in ["炭火焼きチキンと彩り野菜の玄米弁当", "Garden Rice Box", "香味だれ", "夕暮れのお弁当割引", "1,350", "1,580", "1,860", "数量  2", "Lemon Tea", "Apple Soda", "Iced Tea", "Peach Juice", "注文内容を確認する"] {
             XCTAssertTrue(text.localizedCaseInsensitiveContains(token), "Missing \(token): \(text)")
         }
-        XCTAssertTrue(text.contains("\n\n特製ソース"), text)
-        XCTAssertFalse(text.contains("23:17"), text)
-        XCTAssertFalse(text.contains("1,200円1,792"), text)
+        XCTAssertTrue(text.contains("\n\n香味だれ"), text)
+        XCTAssertFalse(text.contains("18:42"), text)
+        XCTAssertFalse(text.contains("1,580円1,860"), text)
     }
 
     func testCompleteScreenshotTravelsThroughOCRRequestAndFullDocument() async throws {
-        let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "menu-screenshot", withExtension: "jpg"))
+        let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "drawn-menu-ja", withExtension: "png"))
         let config = URLSessionConfiguration.ephemeral; config.protocolClasses = [StubURLProtocol.self]
         let session = URLSession(configuration: config)
         defer { session.invalidateAndCancel(); StubURLProtocol.registry.set(nil) }
@@ -61,7 +61,7 @@ final class ReadabilityIntegrationTests: XCTestCase {
             let messages = body["messages"] as! [[String: Any]]
             let input = messages.last!["content"] as! String
             let document = try JSONDecoder().decode(ProfessionalLayout.Document.self, from: Data(input.utf8))
-            for token in ["特製ソース", "1,100", "数量", "Pepsi", "Ginger", "Melon", "Orange Juice", "カート"] {
+            for token in ["Garden Rice Box", "香味だれ", "1,350", "1,580", "1,860", "数量", "Lemon Tea", "Apple Soda", "Iced Tea", "Peach Juice", "注文内容を確認する"] {
                 XCTAssertTrue(document.blocks.contains { $0.text.contains(token) }, "Entire screen must reach API: \(token)")
             }
             sentIDs.set(document.blocks.map(\.id))
@@ -84,7 +84,7 @@ final class ReadabilityIntegrationTests: XCTestCase {
         let result = try await TranslationPipeline(client: APIClient(session: session)).image(Data(contentsOf: url), settings: settings, key: "fixture-key")
         XCTAssertEqual(counter.value, 1)
         let html = String(decoding: TranslationDocument.html(result, settings: settings), as: UTF8.self)
-        for token in ["特製", "1,100", "数量", "Pepsi", "Ginger", "Melon", "Orange Juice"] {
+        for token in ["Garden Rice Box", "香味", "1,350", "1,580", "1,860", "数量", "Lemon Tea", "Apple Soda", "Iced Tea", "Peach Juice"] {
             XCTAssertTrue(result.translated.contains(token), token)
             XCTAssertTrue(html.contains(token), token)
         }
@@ -98,22 +98,22 @@ final class ReadabilityIntegrationTests: XCTestCase {
     }
 
     func testQuickOCRStillReadsMenuPricesAndLastDrink() async throws {
-        let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "menu-screenshot", withExtension: "jpg"))
+        let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "drawn-menu-ja", withExtension: "png"))
         let result = try await OCRService().recognize(Data(contentsOf: url), mode: .quick)
-        for token in ["1,100", "1,200", "1,792", "数量", "Pepsi", "Ginger", "Melon", "Orange Juice", "カート"] {
+        for token in ["Garden Rice Box", "1,350", "1,580", "1,860", "数量", "Lemon Tea", "Apple Soda", "Iced Tea", "Peach Juice", "注文内容を確認する"] {
             XCTAssertTrue(result.text.localizedCaseInsensitiveContains(token), "Missing \(token): \(result.text)")
         }
         let attachment = XCTAttachment(string: result.text)
-        attachment.name = "快速模式用户原图实际识字"; attachment.lifetime = .keepAlways; add(attachment)
+        attachment.name = "快速模式自绘菜单实际识字"; attachment.lifetime = .keepAlways; add(attachment)
     }
 
     @MainActor func testFullDocumentRoundTripKeepsEveryParagraphAndMeaningfulNumbers() throws {
-        let text = "双层芝士汉堡套餐\n\n酱汁说明。\n\n价格\n优惠价 1,100 日元\n原价 1,200 日元\n\n数量：1\n\n饮料（必选）\n零度百事可乐\n姜汁汽水\n蜜瓜汽水\n橙汁\n\n加入配送购物车"
+        let text = "炭烤鸡肉时蔬糙米便当\n\n酱汁说明。\n\n价格\n优惠价 1,350 日元\n平日价 1,580 日元\n原价 1,860 日元\n\n数量：2\n\n饮料（必选）\n柠檬茶\n苹果汽水\n冰红茶\n桃汁\n\n确认订单内容"
         let result = TranslationResult(original: "", translated: text, sourceLanguages: "日语", target: "中文", engine: "fixture", elapsed: 0)
         let data = TranslationDocument.html(result)
         let restored = try NSAttributedString(data: data, options: [.documentType: NSAttributedString.DocumentType.html], documentAttributes: nil)
         for paragraph in text.components(separatedBy: "\n\n") { XCTAssertTrue(restored.string.contains(paragraph), restored.string) }
-        XCTAssertTrue(restored.string.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix("加入配送购物车"))
+        XCTAssertTrue(restored.string.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix("确认订单内容"))
         XCTAssertTrue(String(decoding: data, as: UTF8.self).contains("width=device-width"))
     }
 

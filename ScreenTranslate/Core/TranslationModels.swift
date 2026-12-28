@@ -579,6 +579,9 @@ struct AppSettings: Codable, Equatable {
     /// 2.4: Dynamic Type steps the dictionary's text sits above the system's
     /// size (`DictionaryTextStep`). 0, the system's size, until the user changes it.
     var dictionaryTextStep: Int = DictionaryTextStep.standard
+    /// 3.0 (3.1): Manual translation text size on the split screen (16...40 pt).
+    /// `nil` uses automatic sizing (26 / 22 / 19 pt).
+    var translationTextSize: Double? = nil
     var allowedModes: [TranslationMode] { translationService == .system ? [.quick] : TranslationMode.allCases }
 
     mutating func normalizePreferences() {
@@ -589,6 +592,13 @@ struct AppSettings: Codable, Equatable {
         customAccent = customAccent.normalized
         reader.normalize()
         dictionaryTextStep = DictionaryTextStep.clamped(dictionaryTextStep)
+        if let rawSize = translationTextSize {
+            if rawSize.isFinite {
+                translationTextSize = min(40, max(16, rawSize.rounded()))
+            } else {
+                translationTextSize = nil
+            }
+        }
         modePrompts = modePrompts.filter { TranslationMode(rawValue: $0.key) != nil && !$0.value.isEmpty }
     }
     /// The settings one AI request runs with. 看图讲解 stays as it is; text
@@ -621,7 +631,7 @@ struct AppSettings: Codable, Equatable {
         case languagePriority, smartTarget
         case defaultModule, aiLayout, imageEngine, visualProofread, enabledLanguages, sourceLanguage
         case lastModule, dictionaryModel, actionNotification, actionLanguagePicker
-        case dictionaryTextStep
+        case dictionaryTextStep, translationTextSize
     }
 
     init(from decoder: Decoder) throws {
@@ -683,6 +693,7 @@ struct AppSettings: Codable, Equatable {
         dictionaryModel = try values.decodeIfPresent(String.self, forKey: .dictionaryModel) ?? ""
         // Settings saved before 2.4 have no step: the system's size.
         dictionaryTextStep = (try? values.decodeIfPresent(Int.self, forKey: .dictionaryTextStep)).flatMap { $0 } ?? DictionaryTextStep.standard
+        translationTextSize = (try? values.decodeIfPresent(Double.self, forKey: .translationTextSize)).flatMap { $0 }
         if let saved = try values.decodeIfPresent(String.self, forKey: .defaultModule) {
             defaultModule = DefaultModule(rawValue: saved) ?? .automatic
             aiLayout = (try values.decodeIfPresent(String.self, forKey: .aiLayout)).flatMap(AILayoutPreference.init(rawValue:)) ?? .automatic
@@ -719,6 +730,7 @@ struct AppSettings: Codable, Equatable {
         try values.encodeIfPresent(lastModule?.rawValue, forKey: .lastModule)
         if !dictionaryModel.isEmpty { try values.encode(dictionaryModel, forKey: .dictionaryModel) }
         if dictionaryTextStep != DictionaryTextStep.standard { try values.encode(dictionaryTextStep, forKey: .dictionaryTextStep) }
+        try values.encodeIfPresent(translationTextSize, forKey: .translationTextSize)
         try values.encode(enabledLanguages.map(\.rawValue), forKey: .enabledLanguages)
         try values.encode(tone, forKey: .tone); try values.encode(glossary, forKey: .glossary)
         try values.encode(customPrompt, forKey: .customPrompt); try values.encode(saveRecentResult, forKey: .saveRecentResult)
@@ -1070,11 +1082,32 @@ extension TranslationResult {
     }
 
     static let lowConfidenceNote = "部分文字不清晰，请对照原文核对。"
-    var cardNotices: (inline: String?, more: String?) {
-        let lines = warning?.components(separatedBy: "\n") ?? []
-        let inline = lines.filter { !$0.isEmpty && $0 != Self.lowConfidenceNote }
-        let ordinary = lines.contains(Self.lowConfidenceNote) || (uncertainOCR == true && lines.isEmpty)
-        return (inline.isEmpty ? nil : inline.joined(separator: "\n"), ordinary ? Self.lowConfidenceNote : nil)
+    static let reviewTimedOutNote = "局部识字复核未完成，已保留首次识别结果，请对照原文核对。"
+
+    /// 3.0.0 (52): routine remarks stay out of the page. The language buttons
+    /// already show a changed target, and unclear characters are too common to
+    /// put above every translation. Results saved earlier carry the same text,
+    /// so the lines are told apart here rather than where they are written.
+    static func isRecognitionNote(_ line: String) -> Bool {
+        line.hasPrefix("部分文字不清晰") || line == reviewTimedOutNote
+    }
+
+    private static func isRoutine(_ line: String) -> Bool {
+        isRecognitionNote(line) || (line.hasPrefix("原文是") && line.contains("已按语言优先级改译为"))
+    }
+
+    /// `note` and `inline` are shown with the translation: a guessed language,
+    /// amounts to check, missing rows, anything the reader has to act on.
+    /// `more` waits in 更多 and 翻译信息.
+    var cardNotices: (note: String?, inline: String?, more: String?) {
+        func lines(_ text: String?) -> [String] {
+            (text?.components(separatedBy: "\n") ?? []).filter { !$0.isEmpty }
+        }
+        func joined(_ lines: [String]) -> String? { lines.isEmpty ? nil : lines.joined(separator: "\n") }
+        let notes = lines(targetNote), warnings = lines(warning)
+        var more = (notes + warnings).filter(Self.isRoutine)
+        if uncertainOCR == true && warnings.isEmpty { more.append(Self.lowConfidenceNote) }
+        return (joined(notes.filter { !Self.isRoutine($0) }), joined(warnings.filter { !Self.isRoutine($0) }), joined(more))
     }
 
     func readerCopy(original source: Bool) -> String? {

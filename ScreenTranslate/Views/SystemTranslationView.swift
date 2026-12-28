@@ -16,7 +16,7 @@ struct SystemTranslationRequest: Identifiable {
     var route: TranslationDiagnostic.Route = .reader
     var previous: [ReadingBlock]? = nil
     var preparePack = false
-    var suspectAmounts: [OCRTextBox] = []
+    var recognition: OCRResult? = nil
     var language: TargetLanguage? {
         settings.source.targetLanguage ?? LanguageIdentification.quickSource(text, enabled: settings.enabledLanguages, origin: origin)
     }
@@ -67,7 +67,8 @@ struct SystemTranslationView: View {
                         needsPreparation = false
                         allowPreparation = true
                         configuration?.invalidate()
-                    }.buttonStyle(.borderedProminent)
+                    }
+                    .buttonStyle(LinePrimaryButtonStyle(height: 54, cornerRadius: 18, fontSize: 18, variant: .primary, fullWidth: false))
                 } else { ProgressView() }
                 Text(stage).font(.headline).accessibilityIdentifier("systemStage")
                 if totalParts > 1 { Text("已完成 \(completedParts) / \(totalParts) 段").font(.caption).monospacedDigit().accessibilityIdentifier("systemParts") }

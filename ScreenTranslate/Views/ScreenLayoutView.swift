@@ -1,10 +1,10 @@
 import SwiftUI
 
-/// The in-app counterpart of the full-text page's compact layout
-/// (`ScreenLayout`, 1.5.1): one size from one left edge, pieces on one row of
-/// the screen side by side, aligned rows as an even grid, and each piece's
-/// source right above it when 对照原文 is on.
+/// The in-app counterpart of the popup and the full-text page: the same
+/// arrangement (`ScreenLayout`), with each piece's source right above it when
+/// 对照原文 is on, and a button to check a piece against the screenshot.
 struct ScreenLayoutReading: View {
+    @Environment(\.appTheme) private var theme
     let layout: ScreenLayout
     let result: TranslationResult
     let reader: ReaderPreferences
@@ -14,156 +14,113 @@ struct ScreenLayoutReading: View {
     var isWorking = false
 
     private var em: Double { reader.fontSize * textScale }
-    private var positions: [Int: Int] {
-        Dictionary((result.blocks ?? []).enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { first, _ in first })
-    }
 
     var body: some View {
-        let positions = positions
-        VStack(alignment: .leading, spacing: 0) {
-            ForEach(Array(layout.rows.enumerated()), id: \.offset) { offset, row in
-                Group {
-                    switch row.kind {
-                    case .table:
-                        TranslationTableView(blocks: row.blocks, firstIndex: positions[row.blocks[0].id] ?? 0,
-                            reader: reader, textScale: textScale, target: result.target, onReviewBlock: onReviewBlock, isWorking: isWorking,
-                            reviewableIDs: Set(row.blocks.filter { TranslationReview.canReview(result, blockID: $0.id) }.map(\.id)),
-                            sources: pairs)
-                    case .grid(let columns):
-                        EvenColumnsLayout(columns: columns, spacing: em * 0.9) {
-                            ForEach(Array(row.blocks.enumerated()), id: \.offset) { _, block in
-                                piece(block, index: positions[block.id] ?? 0)
-                            }
-                        }
-                    case .line:
-                        if row.blocks.count == 1, row.blocks[0].fieldParts != nil {
-                            // A lone label and value keep the value at the right edge.
-                            piece(row.blocks[0], index: positions[row.blocks[0].id] ?? 0, wide: true)
-                        } else {
-                            WrappingRowLayout(spacing: em * 1.15) {
-                                ForEach(Array(row.blocks.enumerated()), id: \.offset) { _, block in
-                                    piece(block, index: positions[block.id] ?? 0)
-                                }
-                            }
-                        }
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.top, offset == 0 ? 0 : row.topPadding(reader: reader, scale: textScale))
-            }
+        ScreenFlowView(layout: layout, em: em, leading: reader.lineSpacing * textScale, spacingScale: reader.spacingScale,
+                       paired: pairs, accent: theme.accent) { index, piece in
+            self.piece(piece, index: index)
         }.frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    @ViewBuilder private func piece(_ block: ReadingBlock, index: Int, wide: Bool = false) -> some View {
-        VStack(alignment: .leading, spacing: 1) {
-            if pairs, let source = OriginalPairing.original(of: block) {
-                Text(source).font(reader.displayFont(scale: textScale * 0.82)).foregroundStyle(.secondary)
-                    .textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("translationSource-\(index)")
-            }
-            HStack(alignment: .firstTextBaseline, spacing: 2) {
-                if let field = block.fieldParts {
-                    HStack(alignment: .firstTextBaseline, spacing: em * 0.6) {
-                        text(field.label, block: block)
-                        if wide { Spacer(minLength: 0) }
-                        text(field.value, block: block, alignment: wide ? .right : .natural)
-                    }.accessibilityElement(children: .combine).accessibilityLabel(block.text)
-                        .accessibilityIdentifier(index == 0 ? "translationResult" : "translationParagraph-\(index)")
-                } else {
-                    text(block.text, block: block)
-                        .accessibilityAddTraits(block.kind == .heading ? .isHeader : [])
-                        .accessibilityIdentifier(index == 0 ? "translationResult" : "translationParagraph-\(index)")
+    @ViewBuilder private func piece(_ piece: ScreenLayout.Piece, index: Int) -> some View {
+        let edge = piece.edge
+        let showOrig = piece.showsOriginal(paired: pairs)
+        let quiet = piece.rendersQuiet(paired: pairs)
+        if let list = piece.pairedListParts(paired: pairs) {
+            let hasListOrig = list.originalBody != nil
+            let stepMark = piece.isStepNumber
+            HStack(alignment: hasListOrig ? .top : .firstTextBaseline, spacing: hasListOrig ? 8 : 6) {
+                Text(verbatim: list.marker)
+                    .font(reader.displayFont(scale: textScale, heading: false))
+                    .fontWeight(stepMark || piece.isBold ? .semibold : (reader.emphasized ? .medium : .regular))
+                    .monospacedDigit()
+                    .foregroundStyle(stepMark || piece.isAccent ? AnyShapeStyle(theme.accent) : (quiet ? AnyShapeStyle(.secondary) : AnyShapeStyle(.primary)))
+                    .frame(minWidth: em * (stepMark && list.marker.count > 2 ? 2.6 : 1.15), alignment: .leading)
+                VStack(alignment: .leading, spacing: 2) {
+                    if let srcBody = list.originalBody {
+                        Text(srcBody).font(reader.displayFont(scale: textScale * 0.82)).foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("translationSource-\(index)")
+                    }
+                    HStack(alignment: .firstTextBaseline, spacing: 2) {
+                        JapaneseTranslationText(text: list.translatedBody, target: result.target, reader: reader, textScale: textScale,
+                                                semibold: piece.isBold, quiet: quiet, alignment: piece.edge.uiText, checksAmount: piece.checksAmount)
+                            .monospacedDigit()
+                            .accessibilityAddTraits(piece.isHeading || piece.block.kind == .heading ? .isHeader : [])
+                            .accessibilityIdentifier(index == 0 ? "translationResult" : "translationParagraph-\(index)")
+                            .overlay(alignment: .leading) {
+                                if hasListOrig {
+                                    RoundedRectangle(cornerRadius: 1)
+                                        .fill(theme.accent.opacity(0.35))
+                                        .frame(width: 2)
+                                        .padding(.vertical, 2)
+                                        .offset(x: -5)
+                                }
+                            }
+                        button(piece)
+                    }
                 }
-                // Counts and other bare numbers have nothing to correct, and
-                // pieces left as they were (names, times, the phone's own
-                // labels) would only fill the screen with buttons.
-                let untranslated = block.original != nil && OriginalPairing.original(of: block) == nil
-                if let onReviewBlock, !untranslated, block.text.rangeOfCharacter(from: .letters) != nil,
-                   TranslationReview.canReview(result, blockID: block.id) {
-                    TranslationReviewButton(block: block) { onReviewBlock(block.id) }
-                        .disabled(isWorking).padding(.vertical, -12).padding(.horizontal, -8)
+            }
+        } else {
+            VStack(alignment: edge.horizontal, spacing: 2) {
+                if showOrig, let source = piece.original {
+                    Text(source).font(reader.displayFont(scale: textScale * 0.82)).foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("translationSource-\(index)")
+                }
+                HStack(alignment: .firstTextBaseline, spacing: 2) {
+                    // The button stands on the side where the text does not line up.
+                    if edge == .right { button(piece) }
+                    if edge == .center { button(piece).hidden().accessibilityHidden(true) }
+                    pieceBody(piece, index: index, quiet: quiet)
+                        .padding(.leading, showOrig ? 8 : 0)
+                        .overlay(alignment: .leading) {
+                            if showOrig {
+                                RoundedRectangle(cornerRadius: 1)
+                                    .fill(theme.accent.opacity(0.35))
+                                    .frame(width: 2)
+                                    .padding(.vertical, 2)
+                            }
+                        }
+                    if edge != .right { button(piece) }
                 }
             }
-        }.frame(maxWidth: wide ? .infinity : nil, alignment: .leading)
-    }
-
-    private func text(_ value: String, block: ReadingBlock, alignment: NSTextAlignment = .natural) -> some View {
-        JapaneseTranslationText(text: value, target: result.target, reader: reader, textScale: textScale,
-            medium: alignment == .right && block.fieldParts != nil, alignment: alignment)
-    }
-}
-
-/// One row of the screen: pieces at their natural width, a fixed space
-/// between them, and a whole piece moves to the next line when it does not
-/// fit (a piece wider than the row wraps inside the full width), as the
-/// full-text page's flex row does.
-struct WrappingRowLayout: Layout {
-    var spacing: Double
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let width = proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? 320
-        return CGSize(width: width, height: frames(width: width, subviews: subviews).map(\.maxY).max() ?? 0)
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        for (frame, subview) in zip(frames(width: bounds.width, subviews: subviews), subviews) {
-            subview.place(at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY), anchor: .topLeading,
-                          proposal: ProposedViewSize(width: frame.width, height: frame.height))
         }
     }
 
-    func frames(width: CGFloat, subviews: Subviews) -> [CGRect] {
-        var frames: [CGRect] = []
-        var x: CGFloat = 0, y: CGFloat = 0, lineHeight: CGFloat = 0
-        for subview in subviews {
-            let pieceWidth = min(ceil(subview.sizeThatFits(.unspecified).width), width)
-            let height = subview.sizeThatFits(ProposedViewSize(width: pieceWidth, height: nil)).height
-            if x > 0, x + pieceWidth > width + 0.5 { x = 0; y += lineHeight; lineHeight = 0 }
-            frames.append(CGRect(x: x, y: y, width: pieceWidth, height: height))
-            x += pieceWidth + CGFloat(spacing)
-            lineHeight = max(lineHeight, height)
-        }
-        return frames
-    }
-}
-
-/// Rows of cells in columns of equal width, row by row; each row is as tall
-/// as its tallest cell, as the full-text page's CSS grid does.
-struct EvenColumnsLayout: Layout {
-    var columns: Int
-    var spacing: Double
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let width = proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? 320
-        return CGSize(width: width, height: frames(width: width, subviews: subviews).map(\.maxY).max() ?? 0)
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        for (frame, subview) in zip(frames(width: bounds.width, subviews: subviews), subviews) {
-            subview.place(at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY), anchor: .topLeading,
-                          proposal: ProposedViewSize(width: frame.width, height: frame.height))
+    @ViewBuilder private func pieceBody(_ piece: ScreenLayout.Piece, index: Int, quiet: Bool) -> some View {
+        if piece.isMonospaced && !piece.isPrice {
+            Text(verbatim: piece.text)
+                .font(.system(size: em, weight: piece.isBold ? .semibold : .regular, design: .monospaced))
+                .foregroundStyle(piece.isAccent ? AnyShapeStyle(theme.accent) : (quiet ? AnyShapeStyle(.secondary) : AnyShapeStyle(.primary)))
+                .lineSpacing(reader.lineSpacing * textScale)
+                .multilineTextAlignment(piece.edge.text)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier(index == 0 ? "translationResult" : "translationParagraph-\(index)")
+        } else {
+            JapaneseTranslationText(text: piece.text, target: result.target, reader: reader, textScale: textScale,
+                                    semibold: piece.isBold, quiet: quiet, alignment: piece.edge.uiText, checksAmount: piece.checksAmount)
+                .monospacedDigit()
+                .foregroundStyle(piece.isAccent ? AnyShapeStyle(theme.accent) : (quiet ? AnyShapeStyle(.secondary) : AnyShapeStyle(.primary)))
+                .accessibilityAddTraits(piece.isHeading || piece.block.kind == .heading ? .isHeader : [])
+                .accessibilityIdentifier(index == 0 ? "translationResult" : "translationParagraph-\(index)")
         }
     }
 
-    func frames(width: CGFloat, subviews: Subviews) -> [CGRect] {
-        let width = width.isFinite ? max(1, width) : 320
-        let gap = CGFloat(spacing)
-        let count = max(1, min(columns, Int(min(100, (width + gap) / (88 + gap)))))
-        let column = max(1, (width - CGFloat(spacing) * CGFloat(count - 1)) / CGFloat(count))
-        var frames: [CGRect] = []
-        var y: CGFloat = 0
-        var start = 0
-        while start < subviews.count {
-            let end = min(start + count, subviews.count)
-            let heights = (start..<end).map { subviews[$0].sizeThatFits(ProposedViewSize(width: column, height: nil)).height }
-            for (offset, height) in heights.enumerated() {
-                frames.append(CGRect(x: CGFloat(offset) * (column + CGFloat(spacing)), y: y, width: column, height: height))
-            }
-            y += heights.max() ?? 0
-            start = end
+    @ViewBuilder private func button(_ piece: ScreenLayout.Piece) -> some View {
+        // Counts and other bare numbers have nothing to correct, and pieces
+        // left as they were (names, times, the phone's own labels) would only
+        // fill the screen with buttons.
+        let block = piece.block
+        let untranslated = block.original != nil && OriginalPairing.original(of: block) == nil
+        if let onReviewBlock, piece.leads, !untranslated || piece.checksAmount, block.text.contains(where: \.isLetter) || piece.checksAmount,
+           TranslationReview.canReview(result, blockID: block.id) {
+            TranslationReviewButton(block: block) { onReviewBlock(block.id) }
+                .disabled(isWorking).padding(.vertical, -12).padding(.horizontal, -10)
         }
-        return frames
     }
 }
 

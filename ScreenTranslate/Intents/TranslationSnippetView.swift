@@ -16,10 +16,10 @@ struct TranslationSnippetView: View {
                 let preview = TranslationFormatting.preview(result.translated, limit: typeSize.isAccessibilitySize ? 65 : 120)
                 Text("\(result.sourceLanguages) → \(result.target) · \(result.imageMode == .visual ? "识图预览" : "译文预览")")
                     .font(.caption).foregroundStyle(.secondary)
-                if let note = result.targetNote {
+                if let note = result.cardNotices.note {
                     Text(note).font(.caption).foregroundStyle(.secondary).lineLimit(2)
                 }
-                if let warning = result.warning {
+                if let warning = result.cardNotices.inline {
                     Text(warning).font(.caption).foregroundStyle(.secondary).lineLimit(2)
                 }
                 Text(preview.text + (preview.shortened ? "…" : "")).font(.body).lineSpacing(2)

@@ -14,6 +14,7 @@ struct ScreenTranslateApp: App {
         WindowGroup {
             RootView(store: store)
                 .onChange(of: scenePhase) { _, phase in
+                    if phase == .background { store.finishPendingHistoryClear() }
                     if phase == .active { store.refreshRecent() }
                     #if DEBUG
                     if DebugFixtures.enabled && ProcessInfo.processInfo.arguments.contains("--fixture-handoff") {
@@ -33,6 +34,8 @@ struct ScreenTranslateApp: App {
 struct RootView: View {
     @ObservedObject var store: SettingsStore
     @ObservedObject private var router = AppRouter.shared
+    @ObservedObject private var splitStage = SplitStageCoordinator.shared
+    @Environment(\.readerReduceMotion) private var reduceMotion
 
     init(store: SettingsStore) { self.store = store }
 
@@ -45,11 +48,14 @@ struct RootView: View {
     var body: some View {
         TabView(selection: $router.tab) {
             DictionaryTabView(store: store)
-                .tabItem { Label("词典", systemImage: "character.book.closed.fill") }.tag(AppRouter.Tab.dictionary)
+                .tabItem { Label("词典", systemImage: "book") }.tag(AppRouter.Tab.dictionary)
             TranslationView(store: store)
-                .tabItem { Label("翻译", systemImage: "character.bubble.fill") }.tag(AppRouter.Tab.translate)
+                .tabItem { Label("翻译", systemImage: "doc.text") }.tag(AppRouter.Tab.translate)
             SettingsView(store: store)
-                .tabItem { Label("设置", systemImage: "gearshape.fill") }.tag(AppRouter.Tab.settings)
+                .tabItem { Label("设置", systemImage: "slider.horizontal.3") }.tag(AppRouter.Tab.settings)
+        }
+        .onChange(of: router.tab) { _, newTab in
+            splitStage.switchTab(to: newTab, reduceMotion: reduceMotion)
         }
         // 2.4: pages that scroll shrink the tab bar on iOS 26.
         .tabBarMinimizesOnScroll()

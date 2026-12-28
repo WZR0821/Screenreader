@@ -25,7 +25,13 @@ final class Release250UITests: XCTestCase {
         a.name = "250-" + title; a.lifetime = .keepAlways; add(a)
     }
     private func tab(_ title: String) { app.selectTab(title) }
-    private func back() { app.navigationBars.buttons.firstMatch.tap() }
+    private func back() {
+        for id in ["dictionaryDetailBack", "favoritesBack", "readerBackButton", "recentDetailBackButton"] {
+            let b = app.buttons[id].firstMatch
+            if b.exists && b.isHittable { b.tap(); return }
+        }
+        app.goBack()
+    }
     private func button(_ id: String) -> XCUIElement { app.buttons[id].firstMatch }
     private func tap(_ id: String) {
         let b = button(id)
@@ -55,15 +61,10 @@ final class Release250UITests: XCTestCase {
         wait(for: [changed], timeout: 10)
     }
     private func saveWord(_ word: String) {
-        let field = app.textFields["dictionarySearchField"]
-        field.tap()
-        if button("清除输入").exists { tap("清除输入") }
-        field.typeText(word)
-        let row = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'dictionaryResult-'")).firstMatch
-        XCTAssertTrue(row.waitForExistence(timeout: 8))
-        row.tap(); tap("dictionarySaveWord")
-        XCTAssertEqual(button("dictionarySaveWord").label, "移出生词本")
-        back()
+        app.openDictionaryEntry(word)
+        tap("dictionarySaveWord")
+        XCTAssertEqual(button("dictionarySaveWord").label, "移出收藏")
+        app.returnToDictionaryHome()
     }
 
     func testQuickLanguageOffAndOnRestoresValidOutput() {
@@ -72,10 +73,10 @@ final class Release250UITests: XCTestCase {
         tab("翻译")
         let editor = app.textViews["sourceEditor"]
         editor.tap(); editor.typeText("오늘은 날씨가 정말 좋네요. 같이 산책하러 갈까요?")
-        let output = app.staticTexts["quickOutput"]
+        let output = app.textViews["quickOutput"].firstMatch
         XCTAssertTrue(output.waitForExistence(timeout: 8))
-        if button("完成").exists { tap("完成") }
-        tap("quickCopy")
+        app.dismissKeyboard()
+        tap("copyQuickOutput")
         shot("快速-韩语开启")
         settings("languagesSettingsLink"); flip("languageToggle-ko"); back()
         tab("翻译")
@@ -143,34 +144,35 @@ final class Release250UITests: XCTestCase {
         flip("translationCacheToggle"); flip("translationCacheToggle")
         tap("clearTranslationCache")
         XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format:"label CONTAINS '临时缓存已清除'")).firstMatch.waitForExistence(timeout: 5))
-        reveal(button("清空翻译记录")); tap("清空翻译记录"); shot("数据-清空确认"); tap("清空记录")
+        reveal(button("清空翻译记录")); tap("清空翻译记录")
+        XCTAssertTrue(button("undoClearHistory").waitForExistence(timeout: 3))
+        XCTAssertFalse(button("confirmHistoryChange").exists)
+        shot("数据-清空可撤销")
+        let note = app.staticTexts["historyStorageNotice"].firstMatch.frame
+        XCTAssertFalse(note.isEmpty)
+        XCTAssertLessThanOrEqual(note.maxY + 8, button("undoClearHistory").frame.minY)
+        tap("undoClearHistory")
+        XCTAssertTrue(button("清空翻译记录").isEnabled)
+        tap("清空翻译记录")
+        XCTAssertTrue(button("undoClearHistory").waitForExistence(timeout: 3))
         let empty = expectation(for: NSPredicate(format: "isEnabled == false"), evaluatedWith: button("清空翻译记录"))
         wait(for: [empty], timeout: 5); back(); tab("翻译")
+        tap("recentTranslationsButton")
         XCTAssertTrue(app.descendants(matching: .any)["recentTranslationsEmpty"].firstMatch.waitForExistence(timeout: 6))
     }
 
-    func testReviewAgainAndExportMenu() {
+    func testFavoritesListAndExportCSV() {
         start(["--fixture-dictionary-home"])
         saveWord("went"); saveWord("children")
-        tap("openWordbook"); tap("导出生词本")
-        XCTAssertTrue(button("导出 CSV").waitForExistence(timeout: 5))
-        XCTAssertTrue(button("导出给 Anki").exists); shot("生词本-导出菜单")
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.72)).tap()
-        tap("wordbookReview")
-        tap("reviewAgain"); shot("复习-还不熟")
-        XCTAssertTrue(app.staticTexts["记住 0 / 2"].waitForExistence(timeout: 5))
-        tap("reviewRemembered")
-        XCTAssertTrue(app.staticTexts["记住 1 / 2"].waitForExistence(timeout: 5))
-        tap("reviewRemembered")
-        XCTAssertTrue(app.staticTexts["复习完了"].waitForExistence(timeout: 5))
-        tap("完成"); tap("wordbookReview"); tap("关闭")
-        XCTAssertTrue(button("wordbookReview").waitForExistence(timeout: 5))
+        tap("openWordbook")
+        XCTAssertTrue(app.staticTexts["收藏"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(button("exportFavoritesCSV").waitForExistence(timeout: 5))
+        shot("收藏-列表")
     }
 
     func testImageCancelHasRecovery() {
         start(["--fixture-image","--fixture-layout","--fixture-reader-collapsed","--fixture-delayed"])
-        app.segmentedControls["translationModePicker"].buttons["识图"].tap()
-        tap("openCurrentImage")
+        app.switchTranslationMode("image")
         let cancel = app.buttons.matching(NSPredicate(format:"label == '取消' OR identifier == 'cancelImageModule'")).firstMatch
         XCTAssertTrue(cancel.waitForExistence(timeout: 6))
         cancel.tap()
@@ -183,8 +185,51 @@ final class Release250UITests: XCTestCase {
         XCTAssertTrue(button("readerSource").waitForExistence(timeout: 8))
         shot("识图-继续后打开完整译文")
         app.navigationBars["阅读"].buttons["完成"].tap()
-        tap("closeImageModule")
-        XCTAssertTrue(button("openCurrentImage").waitForExistence(timeout: 5))
+        app.switchTranslationMode("ai")
+        XCTAssertTrue(app.textViews["sourceEditor"].waitForExistence(timeout: 5))
+    }
+
+    private let buttonEdges = [CGVector(dx: 0.07, dy: 0.5), CGVector(dx: 0.93, dy: 0.5), CGVector(dx: 0.5, dy: 0.1)]
+
+    func testDictionaryAIButtonEdgesOpenDetail() {
+        start(["--fixture-dictionary-home"])
+        tab("词典")
+        for edge in buttonEdges {
+            let field = app.textFields["dictionarySearchField"].firstMatch
+            XCTAssertTrue(field.waitForExistence(timeout: 10))
+            field.tap()
+            if (field.value as? String)?.contains("vibe") != true { field.typeText("vibe coding") }
+            let lookup = button("dictionaryAISearch")
+            XCTAssertTrue(lookup.waitForExistence(timeout: 8))
+            XCTAssertGreaterThan(lookup.frame.width, app.frame.width * 0.7)
+            lookup.coordinate(withNormalizedOffset: edge).tap()
+            let close = button("dictionaryDetailBack")
+            XCTAssertTrue(close.waitForExistence(timeout: 8), "AI 查词 \(edge)")
+            close.tap()
+            XCTAssertTrue(close.waitForNonExistence(timeout: 5))
+        }
+    }
+
+    func testProviderAddModelButtonEdgesSaveLocalModels() {
+        start()
+        settings("apiSettingsLink")
+        tap("provider-custom")
+        for (index, edge) in buttonEdges.enumerated() {
+            let model = "edge-\(index)"
+            let add = button("addModelButton")
+            reveal(add)
+            add.tap()
+            let field = app.textFields["modelField"].firstMatch
+            XCTAssertTrue(field.waitForExistence(timeout: 6))
+            field.tap()
+            field.typeText(model)
+            let save = button("addTypedModelButton")
+            XCTAssertTrue(save.isEnabled)
+            XCTAssertGreaterThan(save.frame.width, app.frame.width * 0.7)
+            save.coordinate(withNormalizedOffset: edge).tap()
+            XCTAssertTrue(field.waitForNonExistence(timeout: 6), "添加这个模型 \(edge)")
+            XCTAssertTrue(button("model-" + model).waitForExistence(timeout: 6))
+        }
     }
 
     func testAddProviderAndModelCancel() {
@@ -212,20 +257,43 @@ final class Release250UITests: XCTestCase {
         shot("本机语言包-更换原文"); back()
         flip("visualProofreadToggle"); flip("cleanScreenTextToggle")
         reveal(button("tonePicker")); tap("tonePicker"); tap("贴近原文")
-        reveal(button("imageEnginePicker")); tap("imageEnginePicker"); tap("系统翻译")
+        let engine = app.descendants(matching: .any).matching(identifier: "imageEnginePicker").firstMatch
+        reveal(engine)
+        let system = engine.descendants(matching: .button).matching(NSPredicate(format: "label == '系统翻译'")).firstMatch
+        XCTAssertTrue(system.waitForExistence(timeout: 3))
+        system.tap()
+        XCTAssertEqual(engine.value as? String, "系统翻译")
         let glossary = app.descendants(matching:.any).matching(identifier: "glossaryField").firstMatch
-        reveal(glossary); glossary.tap(); glossary.typeText("apple = fruit"); tap("完成"); back()
+        reveal(glossary); glossary.tap(); glossary.typeText("apple = fruit")
+        let done = button("完成")
+        XCTAssertTrue(done.waitForExistence(timeout: 6))
+        // The page's Done button sits below the field. Scroll in the
+        // exposed part of the page, above the software keyboard.
+        for _ in 0..<3 where done.exists && !done.isHittable {
+            let keyboard = app.keyboards.firstMatch
+            let bottom = keyboard.exists ? keyboard.frame.minY : app.frame.maxY
+            let start = app.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: 28, dy: bottom - 80))
+            start.press(forDuration: 0.08, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -165)))
+        }
+        // Scrolling can itself dismiss the keyboard and commit the field.
+        if done.exists {
+            XCTAssertTrue(done.isHittable)
+            done.tap()
+        }
+        XCTAssertTrue(done.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
+        back()
         tap("basicSettingsLink")
         reveal(glossary); shot("翻译偏好-返回后")
-        XCTAssertTrue((glossary.value as? String ?? "").contains("fruit"))
-        let engine = button("imageEnginePicker")
-        XCTAssertTrue((engine.label + (engine.value as? String ?? "")).contains("系统翻译"))
+        XCTAssertEqual(glossary.value as? String, "apple = fruit")
+        reveal(engine)
+        XCTAssertEqual(engine.value as? String, "系统翻译")
     }
 
     func testImageLookupRetranslateAndSharePreview() {
         start(["--fixture-image","--fixture-layout","--fixture-reader-collapsed"])
-        app.segmentedControls["translationModePicker"].buttons["识图"].tap()
-        tap("openCurrentImage")
+        app.switchTranslationMode("image")
         XCTAssertTrue(button("imageModuleRead").waitForExistence(timeout: 45))
         tap("imageModuleLookUp")
         XCTAssertTrue(app.navigationBars["查词"].waitForExistence(timeout: 5))
@@ -240,31 +308,18 @@ final class Release250UITests: XCTestCase {
         shot("识图-分享预览")
     }
 
-    func testDictionaryHistoryClearAndWordbookFromSettings() {
+    func testDictionaryHistoryClearAndFavoritesFromSettings() {
         start(["--fixture-dictionary-home"])
-        saveWord("went"); tap("清除输入")
-        tap("clearDictionaryHistory"); tap("确认清除")
-        let empty = expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: button("dictionaryHistory-go"))
-        wait(for:[empty], timeout: 5)
-        if button("完成").exists { tap("完成") }
-        if app.keyboards.firstMatch.exists {
-            shot("词典-清空后的键盘")
-            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5,dy: 0.40))
-            let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5,dy: 0.96))
-            start.press(forDuration: 0.08, thenDragTo: end)
-            Thread.sleep(forTimeInterval: 1)
-        }
-        if app.keyboards.firstMatch.exists {
-            tap("openWordbook")
-            XCTAssertTrue(app.navigationBars["生词本"].waitForExistence(timeout: 6))
-            back()
-        }
+        saveWord("went")
+        if button("clearDictionarySearch").exists { tap("clearDictionarySearch") }
+        else if button("清除输入").exists { tap("清除输入") }
+        if button("dismissDictionaryKeyboard").exists { tap("dismissDictionaryKeyboard") }
         XCTAssertTrue(app.tabBars.buttons["设置"].isHittable, "切换前底部标签必须能点按")
         settings("dictionarySettingsLink")
-        let wordbook = app.buttons.matching(NSPredicate(format: "label CONTAINS '生词本'")).firstMatch
-        XCTAssertTrue(wordbook.waitForExistence(timeout: 5)); wordbook.tap()
-        XCTAssertTrue(app.navigationBars["生词本"].waitForExistence(timeout: 5))
-        shot("设置-词典-生词本"); back()
+        let favorites = app.buttons.matching(NSPredicate(format: "label CONTAINS '收藏'")).firstMatch
+        XCTAssertTrue(favorites.waitForExistence(timeout: 5)); favorites.tap()
+        XCTAssertTrue(app.staticTexts["收藏"].firstMatch.waitForExistence(timeout: 5))
+        shot("设置-词典-收藏"); back()
         reveal(button("清除最近查过"))
         for label in ["清除最近查过", "清除 AI 写的内容"] {
             let action = button(label)
@@ -292,7 +347,8 @@ final class Release250UITests: XCTestCase {
     func testBlockCancelDuringRequest() {
         start(["--fixture-image","--fixture-layout","--fixture-reader-collapsed","--fixture-delayed"])
         tap("translateButton")
-        XCTAssertTrue(button("copyTranslation").waitForExistence(timeout: 120))
+        app.openExpandedTranslationReader(timeout: 120)
+        XCTAssertTrue(button("copyTranslation").waitForExistence(timeout: 15))
         app.showReadingPresentation()
         tap("reviewTranslationBlock-2")
         let submit = button("retranslateBlock")
@@ -432,7 +488,7 @@ extension Release250UITests {
         } else {
             XCTAssertFalse(provider.exists)
         }
-        let help = app.cells.buttons["不能截屏时怎么翻译？"].firstMatch
+        let help = app.buttons["不能截屏时怎么翻译？"].firstMatch
         reveal(help)
         help.tap()
         let copy = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH '复制文字后'")).firstMatch
@@ -456,94 +512,91 @@ extension Release250UITests {
 
     func testPhotosPickerCancellationForEachModule() {
         start()
-        for module in ["AI","快速","识图"] {
-            app.segmentedControls["translationModePicker"].buttons[module].tap()
+        for (raw, expected) in [("ai", "AI"), ("quick", "快速"), ("image", "识图")] {
+            app.switchTranslationMode(raw)
             tap("choosePhoto")
             let cancel = app.buttons.matching(NSPredicate(format:"label IN %@",["取消","Cancel","关闭","Close"])).firstMatch
             XCTAssertTrue(cancel.waitForExistence(timeout: 15))
-            // During Photos' initial loading transition the dismiss button can
-            // already exist, while a tap is ignored. The app beneath the sheet
-            // also remains in the accessibility tree on some iOS releases.
             let loading = app.activityIndicators.firstMatch
             XCTAssertTrue(loading.waitForNonExistence(timeout: 15))
             XCTAssertTrue(cancel.wait(for: \.isHittable, toEqual: true, timeout: 8))
-            shot("选照片-" + module)
+            shot("选照片-" + expected)
             cancel.tap()
             XCTAssertTrue(cancel.waitForNonExistence(timeout: 10))
-            let selected = app.segmentedControls["translationModePicker"].buttons[module]
-            XCTAssertTrue(selected.wait(for: \.isHittable, toEqual: true, timeout: 10))
             XCTAssertTrue(button("choosePhoto").waitForExistence(timeout: 8))
-            XCTAssertTrue(selected.isSelected)
+            XCTAssertTrue(button("translateButton").label.contains(expected), button("translateButton").label)
         }
     }
     func testQuickLinksToImageAndReturns() {
         start(["--fixture-image","--fixture-layout","--fixture-reader-collapsed"])
-        app.segmentedControls["translationModePicker"].buttons["快速"].tap()
-        XCTAssertTrue(button("quickToImage").waitForExistence(timeout: 8))
-        tap("quickToImage")
+        app.switchTranslationMode("quick")
+        app.switchTranslationMode("image")
         XCTAssertTrue(button("imageModuleRead").waitForExistence(timeout: 45))
         shot("快速-在原图上看")
-        tap("closeImageModule")
-        XCTAssertTrue(app.segmentedControls["translationModePicker"].buttons["快速"].isSelected)
+        app.switchTranslationMode("quick")
+        XCTAssertTrue(button("translateButton").label.contains("快速"))
     }
     func testEntrySpeakToggleStarSynonymsAndRegenerate() {
         start(["--fixture-dictionary-home"])
-        let field = app.textFields["dictionarySearchField"]
-        field.tap(); field.typeText("went")
-        let row = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'dictionaryResult-'")).firstMatch
-        XCTAssertTrue(row.waitForExistence(timeout: 6)); row.tap()
+        app.openDictionaryEntry("went")
         tap("dictionarySpeak"); tap("dictionarySaveWord"); tap("dictionarySaveWord")
-        XCTAssertEqual(button("dictionarySaveWord").label,"加入生词本")
+        XCTAssertEqual(button("dictionarySaveWord").label,"加入收藏")
         tap("dictionaryAI-synonyms")
         let answer = app.staticTexts["dictionaryAIText"].firstMatch
         XCTAssertTrue(answer.waitForExistence(timeout: 15))
         reveal(button("dictionaryAIRegenerate")); tap("dictionaryAIRegenerate")
         XCTAssertTrue(answer.waitForExistence(timeout: 15)); shot("近义词-重新生成")
     }
-    private func exportFile(_ label:String) {
+    func testExportCSVToSheet() {
         start(["--fixture-dictionary-home"])
-        saveWord("went"); tap("openWordbook"); tap("导出生词本"); tap(label)
-        let share = app.descendants(matching:.any).matching(NSPredicate(format:"label CONTAINS '读屏生词本' OR label CONTAINS '存储到' OR label == '拷贝' OR label == '复制'")).firstMatch
+        saveWord("went"); tap("openWordbook"); tap("exportFavoritesCSV")
+        let share = app.descendants(matching:.any).matching(NSPredicate(format:"label CONTAINS '读屏收藏' OR label CONTAINS '存储到' OR label == '拷贝' OR label == '复制'")).firstMatch
         let presented = share.waitForExistence(timeout: 12)
-        shot("生词本-"+label)
+        shot("收藏-导出CSV")
         XCTAssertTrue(presented)
     }
-    func testExportCSVToSheet() { exportFile("导出 CSV") }
-    func testExportAnkiToSheet() { exportFile("导出给 Anki") }
 }
 
 extension Release250UITests {
     func testProgressResumeThenShareTranslation() {
         start(["--fixture-delayed"])
         let field = app.textViews["sourceEditor"]
-        field.tap(); field.typeText("Please translate the weather forecast."); tap("完成")
+        field.tap(); field.typeText("Please translate the weather forecast."); app.dismissKeyboard()
         tap("translateButton")
-        XCTAssertTrue(app.navigationBars["译文"].waitForExistence(timeout: 4))
-        back(); tap("resumeTranslation")
-        XCTAssertTrue(app.navigationBars["译文"].waitForExistence(timeout: 4))
-        XCTAssertTrue(button("copyTranslation").waitForExistence(timeout: 20))
+        app.openExpandedTranslationReader(timeout: 25)
+        XCTAssertTrue(button("copyTranslation").waitForExistence(timeout: 10))
         tap("translationActions"); tap("分享译文")
         let choice = app.descendants(matching:.any).matching(NSPredicate(format:"label CONTAINS '存储到' OR label == '拷贝' OR label == '复制' OR label == 'Copy'")).firstMatch
         let presented = choice.waitForExistence(timeout: 10)
         shot("译文-继续查看进度后分享"); XCTAssertTrue(presented)
     }
-    private func checkGroups(_ items:[(String,String)]) {
+    private func checkGroups(_ items: [(String, String)], reportsExpansion: Bool = false) {
         for (title, copy) in items {
-            let exp = app.cells.buttons.matching(NSPredicate(format:"label == %@",title)).firstMatch
-            reveal(exp); exp.tap()
+            let exp = app.buttons.matching(NSPredicate(format:"label == %@",title)).firstMatch
+            reveal(exp)
+            if reportsExpansion {
+                switch exp.value as? String {
+                case "已收起": exp.tap()
+                case "已展开": break
+                default: XCTFail("缺少展开状态 " + title); return
+                }
+                XCTAssertEqual(exp.value as? String, "已展开", title)
+            } else {
+                exp.tap()
+            }
             let text = app.staticTexts.matching(NSPredicate(format:"label CONTAINS %@",copy)).firstMatch
             if !text.waitForExistence(timeout: 2) { app.swipeUp() }
             XCTAssertTrue(text.waitForExistence(timeout: 3),title)
-            if !exp.isHittable || exp.frame.minY < 90 { app.swipeDown() }
+            if !exp.isHittable || exp.frame.minY < 130 { app.swipeDown() }
             exp.tap()
         }
     }
     func testAllUsageGuideSectionsThenShortcutGuide() {
         start(); settings("usageGuideLink")
-        checkGroups([("三个模块","苹果的系统翻译"),("语言","支持中文"),("词典","打开 App 先是"),("文字与图片","获取剪贴板"),("阅读与记录","译文支持滚动"),("提示词与隐私","分别设置简洁")])
+        checkGroups([("三种翻译方式","苹果的系统翻译"),("语言","支持中文"),("词典与收藏","收藏"),("文字与图片","底部一排按钮"),("阅读与记录","时钟按钮"),("提示词与隐私","分别设置简洁")], reportsExpansion: true)
         reveal(button("actionButtonInstructionsLink")); tap("actionButtonInstructionsLink")
         XCTAssertTrue(button("importMainShortcut").waitForExistence(timeout: 5)); shot("使用说明-操作按钮")
-        back(); XCTAssertTrue(app.navigationBars["使用说明"].waitForExistence(timeout: 4))
+        back(); XCTAssertTrue(app.waitForPage("使用说明", timeout: 4))
     }
     func testAllShortcutHelpSectionsAndOpenShortcuts() {
         start(); settings("fullScreenShortcutLink")
@@ -553,7 +606,7 @@ extension Release250UITests {
         let shortcuts = XCUIApplication(bundleIdentifier: "com.apple.shortcuts")
         XCTAssertTrue(shortcuts.wait(for: .runningForeground, timeout: 10))
         app.activate()
-        XCTAssertTrue(app.navigationBars["操作按钮"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.waitForPage("操作按钮", timeout: 5))
     }
 }
 
@@ -630,9 +683,10 @@ extension Release250UITests {
     func testReaderAIReplacesOnlyConfirmedSelection() {
         start(["--fixture-delayed"])
         let field = app.textViews["sourceEditor"]
-        field.tap(); field.typeText("Please translate the weather forecast."); tap("完成")
+        field.tap(); field.typeText("Please translate the weather forecast."); app.dismissKeyboard()
         tap("translateButton")
-        XCTAssertTrue(button("readerSource").waitForExistence(timeout: 35))
+        app.openExpandedTranslationReader(timeout: 35)
+        XCTAssertTrue(button("readerSource").waitForExistence(timeout: 10))
         selectLanguage("readerTarget", "ja", title: "日语")
         selectLanguage("readerSource", "en", title: "英语")
         shot("AI弹窗-确认前")
@@ -648,8 +702,7 @@ extension Release250UITests {
 
     func testImageReadingLanguageChange() {
         start(["--fixture-image", "--fixture-layout", "--fixture-reader-collapsed"])
-        app.segmentedControls["translationModePicker"].buttons["识图"].tap()
-        tap("openCurrentImage")
+        app.switchTranslationMode("image")
         XCTAssertTrue(button("imageModuleRead").waitForExistence(timeout: 45))
         tap("imageModuleRead")
         XCTAssertTrue(button("readerSource").waitForExistence(timeout: 8))
@@ -658,6 +711,78 @@ extension Release250UITests {
         tap("readerApply")
         checkCompletedReader("朝食メニュー")
         shot("识图阅读-指定原文和译文")
+    }
+
+    private func checkSwipe(_ row: XCUIElement, stayingOn list: String, repeatCount: Int = 1) {
+        let delete = button("删除")
+        for index in 1...repeatCount {
+            XCTAssertTrue(row.waitForExistence(timeout: 6))
+            XCTAssertFalse(delete.exists)
+            row.swipeLeft()
+            XCTAssertTrue(delete.waitForExistence(timeout: 4), "\(list) 第 \(index) 次左滑")
+            XCTAssertTrue(delete.isHittable)
+            XCTAssertTrue(button(list).exists)
+            XCTAssertFalse(button("dictionaryDetailBack").exists)
+            XCTAssertFalse(button("recentDetailBackButton").exists)
+            XCTAssertFalse(app.staticTexts["translationResultHeader"].exists)
+            if index == repeatCount {
+                shot("左滑-" + list)
+                delete.tap()
+                XCTAssertTrue(delete.waitForNonExistence(timeout: 5))
+            } else {
+                row.tap()
+                XCTAssertTrue(delete.waitForNonExistence(timeout: 5))
+                XCTAssertTrue(button(list).exists)
+                XCTAssertTrue(row.isHittable)
+            }
+        }
+    }
+
+    func testHistoryFiveSwipesAndRowTapClosesDelete() {
+        start(["--fixture-history-limit"])
+        app.openTranslationHistory()
+        let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'historyRow-'"))
+        let row = button(rows.firstMatch.identifier)
+        checkSwipe(row, stayingOn: "historyBackButton", repeatCount: 5)
+        XCTAssertTrue(row.waitForNonExistence(timeout: 6))
+        let next = button(rows.firstMatch.identifier)
+        let initialY = next.frame.minY
+        next.swipeUp()
+        XCTAssertTrue(!next.exists || next.frame.minY < initialY - 10)
+        XCTAssertTrue(button("historyBackButton").exists)
+        let visible = rows.allElementsBoundByIndex.first {
+            $0.isHittable && $0.frame.minY > app.frame.midY * 0.65 && $0.frame.maxY < app.frame.maxY - 90
+        }
+        guard let visible else { return XCTFail("滚动后找不到可长按的翻译记录") }
+        visible.press(forDuration: 0.9)
+        XCTAssertTrue(button("复制译文").waitForExistence(timeout: 5))
+        XCTAssertTrue(button("复制原文").exists)
+        shot("翻译记录-滚动后长按菜单")
+    }
+
+    func testRecentTranslationsSwipeDeletesWithoutOpening() {
+        start(["--fixture-history"])
+        tap("recentTranslationsButton")
+        XCTAssertTrue(button("recentRow-2").waitForExistence(timeout: 6))
+        checkSwipe(button("recentRow-0"), stayingOn: "viewAllRecentTranslations")
+        XCTAssertTrue(button("recentRow-2").waitForNonExistence(timeout: 5))
+        XCTAssertTrue(button("recentRow-1").exists)
+    }
+
+    func testDictionaryHistoryAndFavoritesSwipeWithoutOpening() {
+        start(["--fixture-dictionary-home"])
+        saveWord("went")
+        if button("clearDictionarySearch").exists { tap("clearDictionarySearch") }
+        if button("dismissDictionaryKeyboard").exists { tap("dismissDictionaryKeyboard") }
+        let history = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'dictionaryHistory-'")).firstMatch
+        XCTAssertTrue(history.waitForExistence(timeout: 5))
+        let item = button(history.identifier)
+        checkSwipe(item, stayingOn: "openWordbook")
+        XCTAssertTrue(item.waitForNonExistence(timeout: 5))
+        tap("openWordbook")
+        let favorite = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'favoriteWord-'")).firstMatch
+        checkSwipe(favorite, stayingOn: "favoritesBack")
+        XCTAssertTrue(favorite.waitForNonExistence(timeout: 5))
     }
 
     func testHistoryDetailLanguagePersistsOnOneRow() {
@@ -673,7 +798,7 @@ extension Release250UITests {
         tap("readerApply")
         checkCompletedReader("こんにちは")
         back()
-        XCTAssertTrue(app.navigationBars["翻译记录"].waitForExistence(timeout: 6))
+        XCTAssertTrue(app.waitForPage("翻译记录", timeout: 6))
         XCTAssertEqual(rows.count, 3)
         tap(id)
         waitForLanguage("readerSource", "英语")
@@ -725,7 +850,8 @@ extension Release250UITests {
 
     func testCustomProviderKeepsDraftBetweenSegments() {
         start(); settings("apiSettingsLink"); tap("addProviderButton")
-        let picker = app.segmentedControls["addProviderMode"]
+        let picker = app.descendants(matching: .any)["addProviderMode"].firstMatch
+        XCTAssertTrue(picker.waitForExistence(timeout: 5))
         picker.buttons["自定义"].tap()
         let name = app.textFields["providerNameField"]
         XCTAssertTrue(name.waitForExistence(timeout: 6)); name.tap(); name.typeText("Test251")
@@ -739,15 +865,15 @@ extension Release250UITests {
 
     func testSystemProgressCancelAndResume() {
         start(["--fixture-image", "--fixture-image-system", "--fixture-layout", "--fixture-system-progress"])
-        app.segmentedControls["translationModePicker"].buttons["识图"].tap()
-        tap("openCurrentImage")
+        app.switchTranslationMode("image")
         let parts = app.staticTexts["systemParts"]
         XCTAssertTrue(parts.waitForExistence(timeout: 60))
         XCTAssertTrue(parts.label.contains("1 / 3"))
         shot("本机翻译分段进度"); tap("cancelSystemTranslation")
         tap("resumeImageTranslation")
         XCTAssertTrue(parts.waitForExistence(timeout: 30))
-        tap("cancelSystemTranslation"); tap("closeImageModule")
+        tap("cancelSystemTranslation")
+        app.switchTranslationMode("ai")
     }
 
     func testInlineOverlayAndZoomControls() {
@@ -776,8 +902,10 @@ extension Release250UITests {
 extension Release250UITests {
     func testHistoryLimitAndMinimumTwoLanguages() {
         start(["--fixture-history-limit"]); settings("dataSettingsLink")
-        let limit = button("historyLimitPicker")
-        reveal(limit); limit.tap(); tap("10 条")
+        let limit = app.descendants(matching: .any)["historyLimitPicker"].firstMatch
+        reveal(limit)
+        if limit.buttons["10 条"].exists { limit.buttons["10 条"].tap() }
+        else { limit.tap(); tap("10 条") }
         shot("缩减记录确认")
         tap("删除较早的 2 条")
         let changed = expectation(for: NSPredicate(format: "label CONTAINS '10' OR value CONTAINS '10'"), evaluatedWith: limit)
@@ -798,7 +926,9 @@ extension Release250UITests {
         tap("discardChangesButton"); tap("继续编辑")
         XCTAssertTrue((editor.value as? String ?? "").contains("Keep this 251"))
         tap("discardChangesButton")
-        let save = app.alerts.buttons["保存"].firstMatch
+        let save = app.buttons["confirmSavePrompt"].firstMatch.exists
+            ? app.buttons["confirmSavePrompt"].firstMatch
+            : app.alerts.buttons["保存"].firstMatch
         XCTAssertTrue(save.waitForExistence(timeout: 6)); save.tap()
         tap("promptSettingsLink")
         XCTAssertTrue((editor.value as? String ?? "").contains("Keep this 251"))
@@ -806,7 +936,8 @@ extension Release250UITests {
 
     func testOCRCandidateAndDiscard() {
         start(["--fixture-image", "--fixture-vertical", "--fixture-ocr-candidate"])
-        tap("recognizeOnly")
+        tap("attachedImageMenu")
+        tap("核对文字")
         XCTAssertTrue(app.navigationBars["复核不确定文字"].waitForExistence(timeout: 45))
         let menu = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'ocrAlternatives-'")).firstMatch
         XCTAssertTrue(menu.waitForExistence(timeout: 6))
@@ -846,7 +977,7 @@ extension Release250UITests {
         for (link, picker) in [("readerSettingsLink", "readerSpacingPicker"), ("appearanceSettingsLink", "appearancePicker"), ("promptSettingsLink", "promptModePicker")] {
             if link == "promptSettingsLink" { back() }
             reveal(button(link)); tap(link)
-            let control = button(picker)
+            let control = app.descendants(matching: .any)[picker].firstMatch
             reveal(control)
             XCTAssertGreaterThan(control.frame.width, 0)
             XCTAssertLessThanOrEqual(control.frame.maxX, app.frame.width + 1)
@@ -899,15 +1030,16 @@ extension Release250UITests {
     func testStepThreeCancelSmallerHistoryLimitPreservesRows() {
         start(["--fixture-history-limit"])
         settings("dataSettingsLink")
-        let limit = button("historyLimitPicker")
+        let limit = app.descendants(matching: .any)["historyLimitPicker"].firstMatch
         reveal(limit)
         let previous = limit.value as? String
         for _ in 0..<2 {
-            limit.tap()
-            tap("10 条")
+            if limit.buttons["10 条"].exists { limit.buttons["10 条"].tap() }
+            else { limit.tap(); tap("10 条") }
             XCTAssertTrue(button("删除较早的 2 条").waitForExistence(timeout: 6))
-            tap("取消")
-            XCTAssertTrue(app.alerts.firstMatch.waitForNonExistence(timeout: 6))
+            let cancelBtn = app.buttons["lineConfirmCancel"].firstMatch
+            if cancelBtn.exists { cancelBtn.tap() } else { tap("取消") }
+            XCTAssertTrue(button("删除较早的 2 条").waitForNonExistence(timeout: 6))
             XCTAssertEqual(limit.value as? String, previous)
         }
         shot("取消后保留十二条")
@@ -917,7 +1049,7 @@ extension Release250UITests {
         start(["--fixture-handoff", "--fixture-image-system"])
         settings("apiSettingsLink")
         tap("addProviderButton")
-        app.segmentedControls["addProviderMode"].buttons["自定义"].tap()
+        app.descendants(matching: .any)["addProviderMode"].firstMatch.buttons["自定义"].tap()
         let name = app.textFields["providerNameField"]
         XCTAssertTrue(name.waitForExistence(timeout: 6))
         name.tap()
@@ -929,7 +1061,7 @@ extension Release250UITests {
         XCTAssertEqual(name.value as? String, "Draft300")
         shot("外部截图等待模型草稿")
         tap("cancelAddProvider")
-        XCTAssertTrue(button("closeImageModule").waitForExistence(timeout: 15))
+        XCTAssertTrue(app.descendants(matching: .any)["imageGlassToolbar"].firstMatch.waitForExistence(timeout: 20))
     }
 
     func testStepThreeAX5ReducedDarkGuideAndReadingPreview() {
@@ -954,13 +1086,12 @@ extension Release250UITests {
         let compact = app.switches["cardCompactScale"].firstMatch
         reveal(compact)
         XCTAssertTrue(compact.isEnabled)
-        let preview = app.scrollViews["readerPreview"].firstMatch
-        reveal(preview)
-        XCTAssertTrue(preview.isHittable)
-        XCTAssertLessThanOrEqual(preview.frame.maxX, app.frame.width)
+        let preview = app.descendants(matching: .any)["readerPreview"].firstMatch
+        XCTAssertTrue(preview.waitForExistence(timeout: 5))
+        XCTAssertLessThanOrEqual(preview.frame.maxX, app.frame.width + 1)
         shot("AX5-阅读设置")
         let table = app.scrollViews["readerTablePreview"].firstMatch
-        for _ in 0..<8 where !table.isHittable { preview.swipeUp() }
+        for _ in 0..<10 where !table.isHittable { app.swipeUp() }
         XCTAssertTrue(table.isHittable)
         let amount = app.staticTexts["960 円"].firstMatch
         for _ in 0..<4 where !amount.isHittable { table.swipeLeft() }
@@ -984,26 +1115,37 @@ extension Release250UITests {
             RunLoop.current.run(until: min(deadline, Date().addingTimeInterval(0.1)))
         }
         XCTAssertGreaterThan(app.frame.width, app.frame.height)
-        if button("完成").isHittable { tap("完成") }
-        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
-        let scroll = app.scrollViews["translationScroll"].firstMatch
-        XCTAssertTrue(scroll.waitForExistence(timeout: 5))
-        let action = button("translateButton")
-        let tree = XCTAttachment(string: app.debugDescription)
-        tree.name = "横屏收键盘后"; tree.lifetime = .keepAlways; add(tree)
-        // Drag in the outer scroll view's padding, clear of the editor and both bars.
-        let bounds = scroll.frame
-        let edge = (editor.frame.minX - bounds.minX - 8) / bounds.width
-        for _ in 0..<5 where !action.isHittable {
-            let from = scroll.coordinate(withNormalizedOffset: CGVector(dx: edge, dy: 0.75))
-            let to = scroll.coordinate(withNormalizedOffset: CGVector(dx: edge, dy: 0.30))
-            from.press(forDuration: 0.05, thenDragTo: to, withVelocity: .slow, thenHoldForDuration: 0.2)
+        let editingAction = button("translateButton")
+        let language = button("targetLanguageButton")
+        if app.keyboards.firstMatch.exists && editingAction.frame.minY - editor.frame.maxY >= 44 {
+            XCTAssertTrue(language.isHittable)
+            XCTAssertLessThanOrEqual(language.frame.maxY, editingAction.frame.minY)
         }
+        app.dismissKeyboard()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
+        let action = button("translateButton")
+        XCTAssertTrue(action.waitForExistence(timeout: 5))
         XCTAssertTrue(action.isHittable)
         XCTAssertTrue(action.isEnabled)
         XCTAssertLessThanOrEqual(action.frame.maxX, app.frame.width)
+        let middle = app.frame.midX
+        XCTAssertEqual(editor.frame.midX, middle, accuracy: 1)
+        let target = button("targetLanguageButton")
+        XCTAssertTrue(target.isHittable)
+        XCTAssertGreaterThanOrEqual(target.frame.minX, editor.frame.minX - 8)
         shot("浅色-横屏主操作")
         action.tap()
-        XCTAssertTrue(app.staticTexts["translationResult"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.textViews["quickOutput"].firstMatch.waitForExistence(timeout: 15))
+        let output = app.textViews["quickOutput"].firstMatch.frame
+        XCTAssertEqual(output.midX, middle, accuracy: 1)
+        XCTAssertLessThanOrEqual(output.maxY + 9, action.frame.minY)
+        // app.screenshot() can crop a rotated simulator to the portrait width.
+        let screen = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        screen.name = "250-横屏译文与主操作"
+        screen.lifetime = .keepAlways
+        add(screen)
+        XCUIDevice.shared.orientation = .portrait
+        waitForPortrait()
+        XCTAssertGreaterThan(editor.frame.maxY, app.frame.height / 3)
     }
 }

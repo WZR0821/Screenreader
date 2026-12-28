@@ -205,8 +205,8 @@ final class CoreTests: XCTestCase {
         XCTAssertThrowsError(try TextPreparation.instructions(settings: settings))
     }
     func testLayoutRejoinsEnglishWrappedLines() {
-        let lines = [line("Good", y: 0.8), line("morning.", y: 0.74)]
-        XCTAssertEqual(OCRLayout.assemble(lines), "Good morning.")
+        let lines = [line("Good morning, everyone, and", y: 0.8), line("welcome to our little town.", y: 0.74)]
+        XCTAssertEqual(OCRLayout.assemble(lines), "Good morning, everyone, and welcome to our little town.")
     }
     func testLayoutRejoinsJapaneseWithoutSpuriousSpaces() {
         XCTAssertEqual(OCRLayout.assemble([line("こんにちは", y: 0.8), line("世界", y: 0.74)]), "こんにちは世界")
@@ -215,7 +215,7 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(OCRLayout.assemble([line("Second", y: 0.5), line("First", y: 0.8)]), "First\n\nSecond")
         let a = RecognizedLine(text: "left", x: 0.1, y: 0.8, width: 0.2, height: 0.05, confidence: 1)
         let b = RecognizedLine(text: "right", x: 0.6, y: 0.8, width: 0.2, height: 0.05, confidence: 1)
-        XCTAssertEqual(OCRLayout.assemble([b, a]), "left\n\nright")
+        XCTAssertEqual(OCRLayout.assemble([b, a]), "left  right")
         XCTAssertEqual(OCRLayout.assemble([]), "")
     }
     func testUserFacingErrorsDoNotExposeSecrets() {

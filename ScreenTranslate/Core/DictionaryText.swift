@@ -68,6 +68,15 @@ enum DictionaryAIKind: String, CaseIterable, Codable, Identifiable, Sendable {
         case .synonyms: return "arrow.left.arrow.right"
         }
     }
+    var loadingTitle: String {
+        switch self {
+        case .inContext: return "正在结合句子讲解"
+        case .forms: return "正在整理变形"
+        case .explain: return "正在写详解"
+        case .examples: return "正在写例句"
+        case .synonyms: return "正在找近义词"
+        }
+    }
 }
 
 enum DictionaryPrompts {
@@ -129,5 +138,71 @@ enum DictionaryPrompts {
         }
         if kind == .inContext, let context { lines.append("Sentence: \(String(context.prefix(600)))") }
         return lines.joined(separator: "\n")
+    }
+}
+
+/// Character-safe ranges in the displayed strings, never in a folded copy.
+struct DictionaryHit: Equatable {
+    var headword: [Range<String.Index>] = []
+    var reading: [Range<String.Index>] = []
+    var meaning: [Range<String.Index>] = []
+
+    static func ranges(_ query: String, in text: String) -> [Range<String.Index>] {
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !term.isEmpty else { return [] }
+        var matches: [Range<String.Index>] = []
+        var start = text.startIndex
+        while start < text.endIndex,
+              let range = text.range(of: term, options: .caseInsensitive, range: start..<text.endIndex),
+              !range.isEmpty {
+            matches.append(range)
+            start = range.upperBound
+        }
+        return matches
+    }
+
+    static func find(_ query: String, headword: String, reading: String?, language: DictionaryLanguage,
+                     reverseMeaning: String? = nil) -> Self {
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !term.isEmpty else { return Self() }
+        if let reverseMeaning { return Self(meaning: ranges(term, in: reverseMeaning)) }
+        let direct = ranges(term, in: headword)
+        if !direct.isEmpty { return Self(headword: direct) }
+        guard language == .japanese else {
+            if language == .english, term.contains("’") || term.contains("'") {
+                let alternate = term.contains("’") ? term.replacingOccurrences(of: "’", with: "'")
+                    : term.replacingOccurrences(of: "'", with: "’")
+                return Self(headword: ranges(alternate, in: headword))
+            }
+            return Self()
+        }
+
+        let phonetic = reading ?? ""
+        let literal = ranges(term, in: phonetic)
+        if !literal.isEmpty { return Self(reading: literal) }
+
+        // Transliterate the query only. An unrelated kana/kanji in a
+        // different entry is not evidence of a matching stem.
+        var kana = term
+        if term.allSatisfy({ $0.isASCII && $0.isLetter }) {
+            kana = term.lowercased().applyingTransform(.latinToHiragana, reverse: false) ?? term
+        }
+        let hira = kana.applyingTransform(.hiraganaToKatakana, reverse: true) ?? kana
+        let kata = hira.applyingTransform(.hiraganaToKatakana, reverse: false) ?? hira
+        for spelling in [hira, kata] {
+            let word = ranges(spelling, in: headword)
+            if !word.isEmpty { return Self(headword: word) }
+            let sound = ranges(spelling, in: phonetic)
+            if !sound.isEmpty { return Self(reading: sound) }
+        }
+        guard hira.count <= 64 else { return Self() }
+        let bases = JapaneseDeinflection.candidates(hira)
+        for value in [headword, phonetic] where !value.isEmpty && bases.contains(where: { $0.term == value }) {
+            let prefix = value.commonPrefix(with: hira)
+            guard !prefix.isEmpty else { continue }
+            let matched = value.startIndex..<value.index(value.startIndex, offsetBy: prefix.count)
+            return value == headword ? Self(headword: [matched]) : Self(reading: [matched])
+        }
+        return Self()
     }
 }

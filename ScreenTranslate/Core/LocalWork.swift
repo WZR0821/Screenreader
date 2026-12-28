@@ -30,12 +30,27 @@ enum LocalLanguage {
 /// IDs belong to the original request, including when only the missing cells are resubmitted.
 struct LocalWork {
     typealias Request = LocalTranslationPlan.Request
+    static let missingWarning = "标有〔未译〕的内容保留了原文，可只重试未译部分。"
+    static let partialWarningPrefix = "〔未译〕保留了原文。"
     struct Result {
         var output: TranslationOutput
         var successes: Int
         var retries: Int
         var failures: Int
         var error: Error?
+
+        var recovery: LocalRecovery? {
+            guard failures > 0, let error else { return nil }
+            if case TranslationError.systemLanguageUnsupported = error { return .changeLanguage }
+            if case LocalIssue.pack = error { return .pack }
+            return nil
+        }
+
+        var warning: String? {
+            guard recovery != nil, let error else { return output.warning }
+            return LanguageIdentification.joined(LocalWork.partialWarningPrefix + error.localizedDescription,
+                ProfessionalLayout.numberMismatchWarning(for: output.blocks ?? []))
+        }
     }
     let text: LocalTranslationPlan
     let image: LocalImageTranslationPlan?
@@ -49,27 +64,46 @@ struct LocalWork {
         image = blocks.flatMap { $0.isEmpty ? nil : LocalImageTranslationPlan($0) }
     }
 
-    private func retained(_ previous: [ReadingBlock]?) -> [Int: String] {
-        guard let previous else { return [:] }
-        var answers = [Int: String]()
+    private struct Retained {
+        var replies: [Int: String] = [:]
+        // A repeated source cell shares a request ID, but its previous
+        // translation can differ by position (e.g. an AI-translated table).
+        var cells: [Int: [Int: String]] = [:]
+    }
+
+    private func retained(_ previous: [ReadingBlock]?) -> Retained {
+        var saved = Retained()
+        guard let previous else { return saved }
         if let image {
-            guard previous.count == image.blocks.count else { return [:] }
+            guard previous.count == image.blocks.count else { return saved }
+            var pending = Set<Int>()
             for (i, block) in previous.enumerated() {
-                guard block.id == image.blocks[i].id, block.original == image.blocks[i].text else { return [:] }
+                guard block.id == image.blocks[i].id, block.original == image.blocks[i].text else { return Retained() }
                 let values = LocalImageTranslationPlan.cells(block.text)
-                guard values.count == image.cellIDs[i].count else { return [:] }
-                for (j, key) in image.cellIDs[i].enumerated() {
-                    guard let key, block.untranslatedCells?.contains(j) != true else { continue }
-                    answers[key] = values[j]
+                let ids = image.cellIDs[i]
+                let missing = Set(block.untranslatedCells ?? [])
+                // AI validation marks a whole block. Only a nonempty, valid
+                // list of cell positions can narrow that request.
+                let whole = values.count != ids.count || (block.untranslated == true &&
+                    (missing.isEmpty || !missing.allSatisfy { ids.indices.contains($0) && ids[$0] != nil }))
+                for (j, key) in ids.enumerated() {
+                    guard let key else { continue }
+                    guard !whole, !missing.contains(j), !values[j].allSatisfy(\.isWhitespace) else {
+                        pending.insert(key)
+                        continue
+                    }
+                    saved.cells[i, default: [:]][j] = values[j]
+                    saved.replies[key] = values[j]
                 }
             }
+            for key in pending { saved.replies[key] = nil }
         } else {
             for block in previous where block.untranslated != true {
                 guard let key = text.sourceIndices[block.id], block.original == text.parts[block.id].text else { continue }
-                answers[key] = block.text
+                saved.replies[key] = block.text
             }
         }
-        return answers
+        return saved
     }
 
     @MainActor
@@ -78,13 +112,19 @@ struct LocalWork {
              batch: @MainActor ([Request], @MainActor (Int, String) -> Void) async throws -> Void,
              single: @MainActor (Request) async throws -> String) async throws -> Result {
         try Task.checkCancellation()
-        var replies = retained(previous), retries = 0, failure: Error?
-        let rows = requests.filter { replies[$0.index] == nil }
+        let saved = retained(previous)
+        var replies = saved.replies, retries = 0, failure: Error?
+        let rows = (image?.translationRequests ?? requests).filter { replies[$0.index] == nil }
         let keys = Set(rows.map(\.index))
         func accept(_ id: Int, _ value: String) {
             guard keys.contains(id), replies[id] == nil,
                   !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-            replies[id] = value
+            if let image {
+                guard let restored = image.filenames.restored(value, id: id) else { return }
+                replies[id] = restored
+            } else {
+                replies[id] = value
+            }
             progress(replies.count, replies)
         }
         func handle(_ error: Error) throws -> Bool {
@@ -111,23 +151,29 @@ struct LocalWork {
         try Task.checkCancellation()
         if !retry, replies.isEmpty, let failure { throw failure }
         let missing = Set(requests.lazy.map(\.index)).subtracting(replies.keys)
-        let failed = slots.filter { missing.contains($0) }.count
-        let output = try render(replies, missing: missing)
+        let output = try render(replies, missing: missing, kept: saved.cells, retrying: previous != nil)
+        let failed = image == nil ? slots.filter { missing.contains($0) }.count :
+            (output.blocks ?? []).reduce(0) { $0 + ($1.untranslatedCells?.count ?? 0) }
         return Result(output: output, successes: slots.count - failed, retries: retries, failures: failed, error: failure)
     }
 
-    private func render(_ responses: [Int: String], missing: Set<Int>) throws -> TranslationOutput {
+    private func render(_ responses: [Int: String], missing: Set<Int>, kept: [Int: [Int: String]],
+                        retrying: Bool) throws -> TranslationOutput {
         var answers = responses
         for row in requests where missing.contains(row.index) { answers[row.index] = "〔未译〕" + row.text }
-        let warning = missing.isEmpty ? nil : "标有〔未译〕的内容保留了原文，可只重试未译部分。"
+        let warning = missing.isEmpty ? nil : Self.missingWarning
         if let image {
-            var blocks = try image.restored(answers, missing: missing)
+            var blocks = try image.restored(answers, missing: missing, kept: kept)
             for i in blocks.indices {
-                let cells = image.cellIDs[i].indices.filter { image.cellIDs[i][$0].map(missing.contains) == true }
+                let cells = image.cellIDs[i].indices.filter { kept[i]?[$0] == nil && image.cellIDs[i][$0].map(missing.contains) == true }
                 blocks[i].untranslated = cells.isEmpty ? nil : true
                 blocks[i].untranslatedCells = cells.isEmpty ? nil : cells
+                if retrying {
+                    blocks[i].checkNumbers = ProfessionalLayout.hasNumberMismatch(blocks[i]) ? true : nil
+                }
             }
-            return .init(text: blocks.map(\.text).joined(separator: "\n\n"), warning: warning, blocks: blocks)
+            let notes = LanguageIdentification.joined(warning, ProfessionalLayout.numberMismatchWarning(for: blocks))
+            return .init(text: blocks.map(\.text).joined(separator: "\n\n"), warning: notes, blocks: blocks)
         }
         let blocks: [ReadingBlock]? = missing.isEmpty ? nil : text.parts.enumerated().map { i, part in
             let id = text.sourceIndices[i]

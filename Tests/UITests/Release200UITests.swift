@@ -1,6 +1,6 @@
 import XCTest
 
-/// 2.0: the three parts, more languages, and the dictionary.
+/// 2.0–3.0: the three parts, more languages, and the dictionary.
 final class Release200UITests: XCTestCase {
     private var app: XCUIApplication!
 
@@ -23,39 +23,29 @@ final class Release200UITests: XCTestCase {
         editor.tap(); editor.typeText(text)
     }
 
-    /// The keyboard covers the tab bar and the rows under the editor.
-    @MainActor private func doneTyping() {
-        let done = app.buttons["完成"].firstMatch
-        if done.waitForExistence(timeout: 2) { done.tap() }
-    }
-
     @MainActor func testOpensOnAIWithAKeyAndOnQuickWithout() {
         launch()
-        XCTAssertTrue(app.segmentedControls["translationModePicker"].buttons["AI"].isSelected)
+        let translate = app.buttons["translateButton"].firstMatch
+        XCTAssertTrue(translate.waitForExistence(timeout: 5))
+        XCTAssertTrue(translate.label.contains("AI"), translate.label)
         attach("2.0-AI首页")
         app.terminate()
         launch(["--fixture-defaults"])
-        XCTAssertTrue(app.segmentedControls["translationModePicker"].buttons["快速"].isSelected)
-        XCTAssertTrue(app.buttons["quickToAI"].exists)
+        let quickTranslate = app.buttons["translateButton"].firstMatch
+        XCTAssertTrue(quickTranslate.waitForExistence(timeout: 5))
+        XCTAssertTrue(quickTranslate.label.contains("快速"), quickTranslate.label)
         attach("2.0-快速首页")
     }
 
-    @MainActor func testQuickShowsTheTranslationAndASingleWordsEntry() {
+    @MainActor func testQuickShowsTheTranslationInPlace() {
         launch(["--fixture-module=quick"])
         type("children")
-        let output = app.staticTexts["quickOutput"]
-        XCTAssertTrue(output.waitForExistence(timeout: 5))
-        XCTAssertTrue(output.label.contains("children"))
-        doneTyping()
-        let word = app.buttons["singleWordEntry"]
-        XCTAssertTrue(word.waitForExistence(timeout: 5))
-        XCTAssertTrue(word.label.contains("child"), word.label)
+        let output = app.textViews["quickOutput"].firstMatch
+        XCTAssertTrue(output.waitForExistence(timeout: 8))
+        let rendered = (output.value as? String) ?? output.label
+        XCTAssertTrue(rendered.contains("children"), rendered)
+        app.dismissKeyboard()
         attach("2.0-快速单词")
-        word.tap()
-        XCTAssertTrue(app.staticTexts["dictionaryHeadword"].firstMatch.waitForExistence(timeout: 5))
-        XCTAssertEqual(app.staticTexts["dictionaryHeadword"].firstMatch.label, "child")
-        XCTAssertTrue(app.staticTexts["dictionaryFormNote"].firstMatch.label.contains("复数"))
-        attach("2.0-单词词典卡")
     }
 
     @MainActor func testALanguageThatIsOffIsNamedAndCanBeSwitchedOn() {
@@ -65,10 +55,10 @@ final class Release200UITests: XCTestCase {
         XCTAssertTrue(notice.waitForExistence(timeout: 5))
         XCTAssertTrue(notice.label.contains("韩语"), notice.label)
         attach("2.0-未开启语言")
-        doneTyping()
+        app.dismissKeyboard()
         XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
         app.buttons["enableLanguageButton"].tap()
-        XCTAssertTrue(app.staticTexts["quickOutput"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.textViews["quickOutput"].firstMatch.waitForExistence(timeout: 8))
         app.tabBars.buttons["设置"].tap(); app.buttons["languagesSettingsLink"].tap()
         XCTAssertEqual(app.switches["languageToggle-ko"].value as? String, "1")
         attach("2.0-语言设置")
@@ -86,30 +76,27 @@ final class Release200UITests: XCTestCase {
     @MainActor func testDictionaryTabFindsTheBaseFormAndAsksTheModelOnRequest() {
         launch()
         app.tabBars.buttons["词典"].tap()
-        let search = app.textFields["dictionarySearchField"]
-        XCTAssertTrue(search.waitForExistence(timeout: 5))
-        search.tap(); search.typeText("went")
-        let result = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'dictionaryResult-'")).firstMatch
-        XCTAssertTrue(result.waitForExistence(timeout: 5))
-        result.tap()
-        XCTAssertEqual(app.staticTexts["dictionaryHeadword"].firstMatch.label, "go")
+        app.openDictionaryEntry("went")
+        let headword = app.staticTexts["dictionaryHeadword"].firstMatch
+        XCTAssertEqual(headword.label, "go")
         attach("2.0-词典卡")
         app.buttons["dictionaryAI-examples"].firstMatch.tap()
         XCTAssertTrue(app.staticTexts["dictionaryAIText"].firstMatch.waitForExistence(timeout: 15))
         app.buttons["dictionarySaveWord"].firstMatch.tap()
-        app.navigationBars.buttons.firstMatch.tap()
-        app.buttons["openWordbook"].tap()
+        app.returnToDictionaryHome()
+        app.buttons["openWordbook"].firstMatch.tap()
         XCTAssertTrue(app.staticTexts["go"].waitForExistence(timeout: 5))
-        attach("2.0-生词本")
+        attach("2.0-收藏")
     }
 
     @MainActor func testWordsOfAResultCanBeLookedUp() {
         launch()
         type("The children were running home.")
-        doneTyping()
+        app.dismissKeyboard()
         app.buttons["translateButton"].tap()
+        app.openExpandedTranslationReader(timeout: 20)
         let lookUp = app.buttons["lookUpWords"]
-        XCTAssertTrue(lookUp.waitForExistence(timeout: 20))
+        XCTAssertTrue(lookUp.waitForExistence(timeout: 10))
         lookUp.tap()
         // The id is the word's offset in the text: "children" starts at 4. Words are buttons.
         let token = app.descendants(matching: .any).matching(identifier: "dictionaryToken-4").firstMatch

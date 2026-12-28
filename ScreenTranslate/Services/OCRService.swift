@@ -15,6 +15,8 @@ struct OCRResult {
     var refinementAttempts: Int = 0
     var recoveredLineCount: Int = 0
     var lines: [RecognizedLine] = []
+    /// For each block, the lines it was read from. Empty for vertical pages.
+    var blockLines: [[Int]] = []
     var reviewItems: [OCRReviewItem] = []
     var recognitionSeconds: TimeInterval = 0
     var refinementSeconds: TimeInterval = 0
@@ -22,6 +24,15 @@ struct OCRResult {
     var reviewTimedOut = false
     var suspectAmounts: [OCRTextBox] {
         reviewItems.filter { $0.reasons.contains("金额或货币符号") }.map(\.box)
+    }
+
+    func applyNotices(to value: inout TranslationResult) {
+        value.uncertainOCR = lowConfidence
+        if !rawText.isEmpty && rawText != text { value.rawOCR = rawText }
+        let note = reviewTimedOut ? TranslationResult.reviewTimedOutNote :
+            (lowConfidence ? TranslationResult.lowConfidenceNote : nil)
+        value.warning = LanguageIdentification.joined(value.warning, note)
+        value.markAmounts(suspectAmounts)
     }
 
     func reviewing(_ corrections: [Int: String]) -> OCRResult {
@@ -32,8 +43,16 @@ struct OCRResult {
             value.lines[index].text = clean
             value.reviewItems.removeAll { $0.id == index }
         }
-        value.text = OCRLayout.assemble(value.lines)
-        value.blocks = OCRLayout.readingBlocks(value.lines)
+        if value.blockLines.count == value.blocks.count, !value.blocks.isEmpty {
+            // Corrected words stay where the screen has them.
+            for (index, members) in value.blockLines.enumerated() where members.contains(where: { corrections[$0] != nil }) {
+                value.blocks[index].text = ScreenArrangement.joined(members.map { value.lines[$0].text })
+            }
+            value.text = ScreenArrangement.plainText(value.blocks)
+        } else {
+            value.text = OCRLayout.assemble(value.lines)
+            value.blocks = OCRLayout.readingBlocks(value.lines)
+        }
         value.lowConfidence = !value.reviewItems.isEmpty || !OCRFieldReview.regions(in: value.lines).isEmpty
         return value
     }
@@ -89,9 +108,16 @@ struct OCRService {
         return value ?? ""
     }
 
+    private struct LabelCrop: Sendable {
+        let line: Int
+        let range: NSRange
+        let pixels: CGRect
+    }
+
     private struct FirstPass: Sendable {
         let image: CGImage
         let lines: [RecognizedLine]
+        let labels: [LabelCrop]
         let language: SourceLanguage
         let mode: TranslationMode
         let recognitionWords: [String]
@@ -124,6 +150,7 @@ struct OCRService {
             throw TranslationError.invalidImage
         }
         var lines: [RecognizedLine] = []
+        var labels: [LabelCrop] = []
         let tileHeight = 3_072
         let overlap = 256
         var offset = 0
@@ -173,6 +200,31 @@ struct OCRService {
                         width: script.width, height: script.height * Double(count) / Double(image.height))
                 }
                 line.alternatives = observation.topCandidates(3).map(\.string)
+                if mode == .professional, direction != .vertical {
+                    line.commandBoxes = OCRScriptReview.commandRanges(in: line.text).map { range in
+                        guard let b = try? candidate.boundingBox(for: range)?.boundingBox else { return nil }
+                        return OCRTextBox(x: b.minX,
+                            y: (Double(image.height - offset - count) + b.minY * Double(count)) / Double(image.height),
+                            width: b.width, height: b.height * Double(count) / Double(image.height))
+                    }
+                }
+                if language == .automatic, mode == .professional, direction != .vertical {
+                    for range in OCRScriptReview.chineseLabelRanges(line) {
+                        guard let label = try? candidate.boundingBox(for: range)?.boundingBox else { continue }
+                        let pixels = CGRect(x: label.minX * Double(image.width), y: (1 - label.maxY) * Double(count) + Double(offset),
+                                            width: label.width * Double(image.width), height: label.height * Double(count))
+                        labels.append(LabelCrop(line: lines.count, range: NSRange(range, in: line.text), pixels: pixels))
+                    }
+                }
+                // Icons read as signs at either end are not part of the text.
+                let words = ScreenArrangement.trimmed(candidate.string)
+                if words != candidate.string, let range = candidate.string.range(of: words),
+                   let observation = try? candidate.boundingBox(for: range) {
+                    line.textBox = OCRTextBox(x: observation.boundingBox.minX, y: globalY, width: observation.boundingBox.width, height: line.height)
+                }
+                let rise = Double(observation.topRight.y - observation.topLeft.y) * Double(count)
+                let run = Double(observation.topRight.x - observation.topLeft.x) * Double(image.width)
+                if run > 0 { line.slope = rise / run }
                 lines.append(line)
             }
             if offset + count == image.height { break }
@@ -187,7 +239,7 @@ struct OCRService {
                 languages = ["ja-JP"] + languages.filter { $0 != "ja-JP" }
             }
             let vertical = try VerticalOCR.recognize(image, forced: direction == .vertical,
-                limit: mode == .quick ? 4 : 16, languages: languages)
+                limit: mode == .quick ? 4 : 16, languages: languages, firstPass: lines)
             if !vertical.isEmpty {
                 lines.removeAll { line in
                     let overlap = vertical.reduce(0.0) { total, column in
@@ -200,7 +252,7 @@ struct OCRService {
                 lines.append(contentsOf: vertical)
             }
         }
-        return FirstPass(image: image, lines: lines, language: language, mode: mode, recognitionWords: recognitionWords,
+        return FirstPass(image: image, lines: lines, labels: labels, language: language, mode: mode, recognitionWords: recognitionWords,
                          enabled: enabled, seconds: ProcessInfo.processInfo.systemUptime - started)
     }
 
@@ -219,8 +271,11 @@ struct OCRService {
         // 2.3: the AI part's general retries stop sooner (at most 1.2 s, was
         // 2 s); the four most critical lines are still read again regardless.
         let refinementBudget = mode == .quick ? 0.8 : min(1.2, max(0.5, recognitionSeconds * 0.5))
-        let rawText = OCRLayout.assemble(lines)
+        let rawText = OCRLayout.assemble(lines, aspect: Double(image.height) / Double(image.width))
         var attempts = 0, recovered = 0
+        // Local ink only. This also runs on the single-pass and timeout
+        // paths, where another Vision request cannot be assumed to finish.
+        OCRIsolatedGlyphs.quantities(in: &lines, image: image)
         let japaneseContext = language == .japanese || (language == .automatic && lines.filter { JapaneseText.kanaCount($0.text) >= 2 }.count >= 2)
         // 快速 reads once, apart from one small crop when a number is missing
         // beside its label. Professional mode reviews at most eight local regions overall.
@@ -261,6 +316,38 @@ struct OCRService {
                 } catch is CancellationError { throw CancellationError() }
                 catch { /* Empty or unrecognisable fields remain empty. */ }
             }
+            if !first.labels.isEmpty, OCRScriptReview.hasChineseContext(first.lines) {
+                // A vertical pass can renumber lines. hasChineseContext rejects
+                // those pages. Leave date and price reviews alone as well.
+                let labels = first.labels.filter { !reviewedLineIndices.contains($0.line) }.prefix(min(4, 8 - attempts))
+                let crops = labels.compactMap { label -> (LabelCrop, CGImage)? in
+                    let rect = label.pixels
+                    let padded = rect.insetBy(dx: -max(4, rect.height * 0.12), dy: -max(4, rect.height * 0.30))
+                        .intersection(CGRect(x: 0, y: 0, width: image.width, height: image.height)).integral
+                    guard padded.width <= 800, padded.height <= 180, let crop = image.cropping(to: padded) else { return nil }
+                    return (label, crop)
+                }
+                attempts += crops.count
+                do {
+                    let firstRead = try readChineseLabels(crops.map(\.1), scale: 2)
+                    let secondRead = try readChineseLabels(crops.map(\.1), scale: 3)
+                    var byLine: [Int: [OCRScriptReview.LabelReadings]] = [:]
+                    for (slot, pair) in crops.enumerated() {
+                        guard let a = firstRead[slot], let b = secondRead[slot] else { continue }
+                        byLine[pair.0.line, default: []].append((pair.0.range, a, b))
+                    }
+                    for (index, labels) in byLine {
+                        let updated = OCRScriptReview.reviewingChineseLabels(lines[index], labels) { range, original, candidate in
+                            guard let label = crops.first(where: { $0.0.line == index && $0.0.range == range }) else { return false }
+                            return OCRIsolatedGlyphs.confirmsLabel(original: original, candidate: candidate,
+                                                                   image: image, in: label.0.pixels)
+                        }
+                        if updated.text != lines[index].text && reviewedLineIndices.insert(index).inserted { recovered += 1 }
+                        lines[index] = updated
+                    }
+                } catch is CancellationError { throw CancellationError() }
+                catch { /* Optional local reads cannot invalidate first-pass text. */ }
+            }
             let candidates = lines.indices.filter { mode == .professional && !lines[$0].vertical && !reviewedFieldIndices.contains($0) && !reviewedLineIndices.contains($0)
                 && (OCRRefinementPolicy.needsReview(lines[$0], imageHeight: image.height)
                     || OCRCurrencyReview.needsReview(lines[$0], in: lines)
@@ -277,17 +364,120 @@ struct OCRService {
             }
         }
         try Task.checkCancellation()
+        for index in lines.indices {
+            OCRIsolatedGlyphs.reviewClosingQuote(&lines[index], image: image)
+            OCRIsolatedGlyphs.reviewFilename(&lines[index], image: image)
+        }
         OCRBulletRecovery.restore(in: &lines, image: image)
-        let selected = cleanScreenText ? OCRLayout.readableLines(lines, aspectRatio: Double(image.height) / Double(image.width)) : lines
-        let text = OCRLayout.assemble(selected)
+        let aspect = Double(image.height) / Double(image.width)
+        var selected = cleanScreenText ? OCRLayout.readableLines(lines, aspectRatio: aspect) : lines
+        var blocks: [ReadingBlock] = [], blockLines: [[Int]] = []
+        if selected.contains(where: \.vertical) {
+            blocks = OCRLayout.readingBlocks(selected)
+        } else {
+            let pixels = ScreenPixels(image)
+            func arrange() { (blocks, blockLines) = ScreenArrangement.blocks(selected, aspect: aspect, pixels: pixels, clean: cleanScreenText) }
+            arrange()
+            let count = selected.count
+            if OCRIsolatedGlyphs.code(in: &selected, image: image, blocks: blocks, members: blockLines) {
+                lines.append(contentsOf: selected.dropFirst(count))
+                arrange()
+            }
+            if review, mode == .professional, blocks.first?.place?.page != .code {
+                var changed = false
+                for i in selected.indices where !selected[i].commandBoxes.isEmpty && attempts < 8 {
+                    let source = selected[i].text
+                    let matches = OCRScriptReview.commandRanges(in: source)
+                    guard !matches.isEmpty, matches.count == selected[i].commandBoxes.count else { continue }
+                    var confirmed = 0
+                    for (range, box) in zip(matches, selected[i].commandBoxes).reversed() {
+                        try Task.checkCancellation()
+                        guard attempts < 8, let box, box.isValid else { continue }
+                        let rect = CGRect(x: box.x * Double(image.width), y: (1 - box.y - box.height) * Double(image.height),
+                                          width: box.width * Double(image.width), height: box.height * Double(image.height))
+                        attempts += 1
+                        do {
+                            let original = String(source[range])
+                            guard let verified = try OCRIsolatedGlyphs.inlineCommand(original, image: image, in: rect,
+                                joinedLeft: ScreenArrangement.isCJK(source[..<range.lowerBound].last),
+                                joinedRight: ScreenArrangement.isCJK(source[range.upperBound...].first), readings: readCommand)
+                            else { continue }
+                            confirmed += 1
+                            if verified != original {
+                                selected[i].text.replaceSubrange(range, with: verified)
+                                changed = true
+                            }
+                        } catch is CancellationError { throw CancellationError() }
+                        catch { /* Keep the first pass and its explicit command review item. */ }
+                    }
+                    selected[i].commandsVerified = confirmed == matches.count
+                    if selected[i].text != source {
+                        if !selected[i].alternatives.contains(source) { selected[i].alternatives.append(source) }
+                        recovered += 1
+                    }
+                }
+                if changed { arrange() }
+            }
+            // One icon of an evenly spaced bar without its name: look there again.
+            if review, let gap = ScreenArrangement.missingCell(blocks, aspect: aspect) {
+                attempts += 1
+                do {
+                    if let found = try recoverCell(gap, image: image, language: language, enabled: enabled) {
+                        lines.append(found); selected.append(found); recovered += 1
+                        arrange()
+                    }
+                } catch is CancellationError { throw CancellationError() }
+                catch { /* The bar stays as it was read. */ }
+            }
+        }
+        let text = blockLines.isEmpty ? OCRLayout.assemble(selected) : ScreenArrangement.plainText(blocks)
         guard !text.isEmpty else { throw TranslationError.noText }
         let reviews = OCRReview.items(selected, imageWidth: image.width, imageHeight: image.height, japanese: japaneseContext)
         return OCRResult(text: text, languages: language == .automatic ? LanguageDetector.describe(text) : language.title,
                          lowConfidence: !OCRFieldReview.regions(in: selected).isEmpty || !reviews.isEmpty, rawText: rawText,
-                         filteredLineCount: lines.count - selected.count, blocks: OCRLayout.readingBlocks(selected),
-                         refinementAttempts: attempts, recoveredLineCount: recovered, lines: selected, reviewItems: reviews,
+                         filteredLineCount: lines.count - selected.count, blocks: blocks,
+                         refinementAttempts: attempts, recoveredLineCount: recovered, lines: selected, blockLines: blockLines, reviewItems: reviews,
                          recognitionSeconds: recognitionSeconds,
                          refinementSeconds: ProcessInfo.processInfo.systemUptime - refinementStarted)
+    }
+
+    /// Pale letters on a colour can be lost in one mix of the three colours and
+    /// plain in another, so each is read by itself.
+    private static func recoverCell(_ cell: ScreenArrangement.Cell, image: CGImage, language: SourceLanguage,
+                                    enabled: [TargetLanguage]) throws -> RecognizedLine? {
+        let w = Double(image.width), h = Double(image.height), box = cell.box
+        let rect = CGRect(x: box.x * w, y: (1 - box.y - box.height) * h, width: box.width * w, height: box.height * h)
+            .intersection(CGRect(x: 0, y: 0, width: w, height: h)).integral
+        guard rect.width >= 8, rect.height >= 8, let crop = image.cropping(to: rect) else { return nil }
+        let scale = min(4, 1_600 / max(rect.width, rect.height))
+        var best: RecognizedLine?
+        for channel in 0..<3 {
+            try Task.checkCancellation()
+            var weights = [CGFloat](repeating: 0, count: 4); weights[channel] = 1
+            let vector = CIVector(values: weights, count: 4)
+            let gray = CIImage(cgImage: crop).applyingFilter("CIColorMatrix", parameters: [
+                "inputRVector": vector, "inputGVector": vector, "inputBVector": vector])
+                .transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+            guard let enlarged = VisionWork.context.createCGImage(gray, from: gray.extent) else { continue }
+            let request = VNRecognizeTextRequest()
+            request.recognitionLevel = .accurate; request.usesLanguageCorrection = false
+            let supported = try request.supportedRecognitionLanguages()
+            request.recognitionLanguages = language.recognitionLanguages(enabled: enabled).filter { supported.contains($0) }
+            request.automaticallyDetectsLanguage = language == .automatic
+            try VisionWork.perform(request, image: enlarged)
+            for observation in request.results ?? [] {
+                guard let candidate = observation.topCandidates(1).first, candidate.confidence >= 0.5 else { continue }
+                let found = observation.boundingBox
+                let line = RecognizedLine(text: candidate.string, x: (rect.minX + found.minX * rect.width) / w,
+                    y: (h - rect.maxY + found.minY * rect.height) / h, width: found.width * rect.width / w,
+                    height: found.height * rect.height / h, confidence: candidate.confidence)
+                // A name like the others beside it, on their line.
+                guard candidate.string.filter(\.isLetter).count >= 2, (0.6...1.7).contains(line.height / cell.height),
+                      abs(line.y + line.height / 2 - cell.middle) < cell.height * 0.8 else { continue }
+                if line.confidence > best?.confidence ?? 0 { best = line }
+            }
+        }
+        return best
     }
 
     private static func recoverField(_ box: OCRTextBox, image: CGImage, language: SourceLanguage,
@@ -473,6 +663,60 @@ struct OCRService {
         guard confidence >= 0.85 else { return nil }
         return (candidates.map(\.string).joined(separator: " "), confidence)
     }
+
+    /// Keep each short label in its own band. Two requests cover all selected
+    /// words, independent of the number of separators or products on screen.
+    private static func readChineseLabels(_ crops: [CGImage], scale: Int) throws -> [Int: OCRScriptReview.Reading] {
+        guard let width = crops.map(\.width).max(), let height = crops.map(\.height).max() else { return [:] }
+        let step = (height + 16) * scale
+        guard let context = CGContext(data: nil, width: width * scale, height: step * crops.count,
+            bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return [:] }
+        context.setFillColor(gray: 1, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: context.width, height: context.height))
+        context.interpolationQuality = .high
+        for (index, crop) in crops.enumerated() {
+            let top = index * step + (step - crop.height * scale) / 2
+            context.draw(crop, in: CGRect(x: 0, y: top, width: crop.width * scale, height: crop.height * scale))
+        }
+        guard let image = context.makeImage() else { return [:] }
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        request.usesLanguageCorrection = true
+        request.automaticallyDetectsLanguage = false
+        request.recognitionLanguages = SourceLanguage.chinese.recognitionLanguages
+        request.minimumTextHeight = 0.001
+        try VisionWork.perform(request, image: image)
+        let rows = Dictionary(grouping: request.results ?? []) { Int($0.boundingBox.midY * Double(crops.count)) }
+        return rows.compactMapValues { row in
+            guard row.count == 1, let candidate = row[0].topCandidates(1).first else { return nil }
+            return (candidate.string, candidate.confidence)
+        }
+    }
+
+    /// Limit recognition to the command. Keep alternatives from both
+    /// resamplings, since identical narrow strokes may rank differently.
+    private static func readCommand(_ crop: CGImage) throws -> [Set<String>] {
+        try [2, 3].map { scale in
+            try Task.checkCancellation()
+            guard let context = CGContext(data: nil, width: crop.width * scale, height: crop.height * scale,
+                bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return [] }
+            context.interpolationQuality = .high
+            context.draw(crop, in: CGRect(x: 0, y: 0, width: context.width, height: context.height))
+            guard let image = context.makeImage() else { return [] }
+            let request = VNRecognizeTextRequest()
+            request.recognitionLevel = .accurate
+            request.automaticallyDetectsLanguage = false
+            request.recognitionLanguages = ["en-US"]
+            request.usesLanguageCorrection = true
+            try VisionWork.perform(request, image: image)
+            guard let row = request.results?.first, request.results?.count == 1 else { return [] }
+            return Set(row.topCandidates(8).map { $0.string.filter { !$0.isWhitespace } })
+        }
+    }
+
+
 
     private static func readJapanese(_ crop: CGImage, scale: Int) throws -> (text: String, confidence: Float)? {
         guard let context = CGContext(data: nil, width: crop.width * scale, height: crop.height * scale,

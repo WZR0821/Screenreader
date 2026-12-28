@@ -281,7 +281,7 @@ final class Build55VisualAndFlowUITests: XCTestCase {
         app.selectTab("设置")
         XCTAssertTrue(app.staticTexts["appVersionLabel"].firstMatch.waitForExistence(timeout: 5))
         let versionLabel = app.staticTexts["appVersionLabel"].firstMatch.label
-        XCTAssertTrue(versionLabel.contains("3.0.0"), versionLabel)
+        XCTAssertTrue(versionLabel.contains("3.0.1（56）"), versionLabel)
         XCTAssertTrue(versionLabel.contains("（"), "Version label must include build number: \(versionLabel)")
         app.buttons["settingsFlowNode-action"].firstMatch.tap()
         wait(0.35)

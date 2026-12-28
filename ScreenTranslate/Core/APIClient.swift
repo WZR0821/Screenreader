@@ -92,9 +92,13 @@ struct APIClient {
         }
         if let blocks = output.blocks {
             output.warning = LanguageIdentification.joined(output.warning, ScreenFilenames.missingWarning(for: blocks),
+                                                            NumberedLines.missingWarning(for: blocks),
                                                             ProfessionalLayout.numberMismatchWarning(for: blocks))
         }
-        try Self.validateOutputLanguage(output.text, target: settings.target, fromImage: imageJPEG != nil)
+        // Intentionally retained source rows do not describe the language
+        // of the translation. Do not reject the warning along with them.
+        let translated = output.blocks?.filter { $0.untranslated != true }.map(\.text).joined(separator: "\n") ?? output.text
+        try Self.validateOutputLanguage(translated, target: settings.target, fromImage: imageJPEG != nil)
         return output
     }
 
@@ -125,8 +129,10 @@ struct APIClient {
         guard let found = answer.blocks, found.count == missing.count else { return blocks }
         var result = blocks
         for (index, block) in zip(missing, found) where block.untranslated != true {
+            guard !block.text.allSatisfy(\.isWhitespace) else { continue }
             result[index].text = block.text
-            if !block.text.isEmpty { result[index].untranslated = nil }
+            result[index].untranslated = nil
+            result[index].missingLine = nil
         }
         return result
     }
@@ -149,7 +155,11 @@ struct APIClient {
             }
             // Plain fallback must never erase a failed filename check in
             // another chunk. Keep those blocks and their retry positions.
-            let hasMissing = outputs.contains { $0.blocks?.contains { $0.untranslated == true } == true }
+            let hasMissing = outputs.contains { output in
+                guard let blocks = output.blocks else { return false }
+                return blocks.contains { $0.untranslated == true || $0.missingLine == true }
+                    || !NumberedLines.unanswered(blocks).isEmpty
+            }
             if !hasMissing && outputs.contains(where: { $0.blocks == nil }) {
                 return TranslationOutput(text: outputs.map { output in
                     output.blocks.map { NumberedLines.completed($0).map(\.text).joined(separator: "\n\n") } ?? output.text
@@ -303,13 +313,18 @@ struct APIClient {
             output.text = blocks.map(\.text).joined(separator: "\n\n")
         } else if let lines {
             // Unfolded: pieces left empty are resolved once all requests are in.
-            if let blocks = lines.restoreBlocks(output.text, filenames: files) {
+            if let blocks = lines.restoreBlocks(output.text, filenames: files, allowGaps: true) {
                 output.blocks = blocks
-            } else if !files.isEmpty {
+            } else if !files.isEmpty || lines.needsFallbackBlocks(output.text) {
                 output.blocks = lines.fallbackBlocks(output.text, filenames: files)
             } else {
                 output.text = NumberedLines.plainText(output.text)
                 guard !output.text.isEmpty else { throw TranslationError.emptyResponse }
+                let unpaired = lines.source.count > 1 && !output.text.contains("\n")
+                let numbers = !ProfessionalLayout.equivalentNumbersMatch(source: clean, translated: output.text)
+                output.warning = LanguageIdentification.joined(output.warning,
+                    unpaired ? "本次只返回整段译文，无法逐行对照，请核对原文。" : nil,
+                    numbers ? "译文中的数字和原文不完全一样，请核对。" : nil)
             }
         }
         return output
@@ -749,7 +764,7 @@ struct APIClient {
         if style == .anthropicMessages {
             guard let content = root["content"] as? [[String: Any]] else { throw TranslationError.malformedResponse }
             text = content.filter { $0["type"] as? String == "text" }.compactMap { $0["text"] as? String }.joined(separator: "\n")
-            if root["stop_reason"] as? String == "max_tokens" { throw TranslationError.incompleteTranslation }
+            if let reason = root["stop_reason"] as? String, !["end_turn", "stop_sequence", "refusal"].contains(reason) { throw TranslationError.incompleteTranslation }
             if root["stop_reason"] as? String == "refusal" { throw TranslationError.emptyResponse }
         } else if style == .chatCompletions {
             guard let choices = root["choices"] as? [[String: Any]], let first = choices.first,

@@ -138,11 +138,16 @@ final class QuickTranslator: ObservableObject {
         output = ""; result = nil; status = .idle; enableSuggestion = nil
     }
 
+    /// Ignore a late reader update if a different input has taken its place.
+    func adoptReaderRevision(_ revision: TranslationResult) {
+        guard status == .done, let job, result?.id == revision.id, result != revision else { return }
+        adoptSaved(revision, settings: job.settings, origin: job.origin)
+    }
+
     /// Displays a previously saved result from 最近翻译 verbatim without re-translating
     /// or writing a duplicate history entry (fix #5).
-    func adoptSaved(_ saved: TranslationResult, settings: AppSettings) {
+    func adoptSaved(_ saved: TranslationResult, settings: AppSettings, origin: LanguageGuess.Origin = .keyboard) {
         let clean = saved.original.trimmingCharacters(in: .whitespacesAndNewlines)
-        let origin: LanguageGuess.Origin = .keyboard
         let resolution = settings.resolvingTarget(for: clean, origin: origin)
         let target = saved.resolvedTarget ?? resolution.settings.target
         let source = saved.detectedSource ?? settings.source.targetLanguage

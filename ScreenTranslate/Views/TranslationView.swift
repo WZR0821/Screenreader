@@ -297,12 +297,6 @@ struct TranslationView: View {
             if !isPresented && focusSourceOnReturn {
                 focusSourceOnReturn = false
                 editingSource = true
-                Task { @MainActor in
-                    try? await Task.sleep(for: .milliseconds(160))
-                    if !showTranslationReader && router.tab == .translate && module != .image {
-                        editingSource = true
-                    }
-                }
             }
         }
         .onChange(of: router.pendingImage?.id) { _, id in
@@ -314,11 +308,12 @@ struct TranslationView: View {
         .onChange(of: router.readyImage, initial: true) { _, id in
             guard let id, !model.showReview, blockReview == nil,
                   let request = router.consumeImage(id) else { return }
-            model.cancel()
+            model.prepareForImageHandoff()
             editingSource = false
             wordPairs.clear()
             if module != .image {
                 moduleChangedByApp = true
+                suppressModuleChangeSideEffect = true
                 module = .image
             }
             openInlineImage(request.data)
@@ -376,6 +371,9 @@ struct TranslationView: View {
                     transition.markAISweepTriggered()
                     handoffStageWordsToSweep()
                 }
+            }
+            .onChange(of: model.result) { _, revision in
+                if module == .quick, let revision { quick.adoptReaderRevision(revision) }
             }
             .onChange(of: model.result?.id) { _, newID in
                 if newID != nil && module == .ai && !transition.aiSweepTriggeredForJob {
@@ -1123,7 +1121,8 @@ struct TranslationView: View {
                             handleWordTap(at: offset, side: .target)
                         },
                         onTapBlank: {
-                            if showTextSizeSlider { closeTextSizeSlider() }
+                            if editingSource { editingSource = false }
+                            else if showTextSizeSlider { closeTextSizeSlider() }
                             else { wordPairs.clear() }
                         },
                         onLookupDictionary: { word, sentence in
@@ -1159,7 +1158,8 @@ struct TranslationView: View {
                             handleWordTap(at: offset, side: .target)
                         },
                         onTapBlank: {
-                            if showTextSizeSlider { closeTextSizeSlider() }
+                            if editingSource { editingSource = false }
+                            else if showTextSizeSlider { closeTextSizeSlider() }
                             else { wordPairs.clear() }
                         },
                         onLookupDictionary: { word, sentence in
@@ -1180,6 +1180,8 @@ struct TranslationView: View {
                         .accessibilityIdentifier("targetNote")
                 }
             }
+        } else if editingSource {
+            Color.clear.contentShape(Rectangle()).onTapGesture { editingSource = false }
         } else {
             Color.clear
         }
@@ -1695,7 +1697,8 @@ struct TranslationView: View {
                     .accessibilityIdentifier("imageModuleNotice")
             }
 
-            if let note = imageModule.result?.cardNotices.note {
+            if let notices = imageModule.result?.cardNotices,
+               let note = LanguageIdentification.joined(notices.note, notices.inline) {
                 Label(note, systemImage: "arrow.triangle.branch")
                     .font(.caption).foregroundStyle(theme.lowerSecondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -2020,6 +2023,7 @@ struct TranslationView: View {
         showModePopover = false
         wordPairs.clear()
         model.clear()
+        imageModule.clear()
         quick.reset()
         customSplitY = nil
         finishTranslationTransition(reason: .cleared)
@@ -2032,10 +2036,13 @@ struct TranslationView: View {
         finishTranslationTransition(reason: .openedHistory)
         if module == .image {
             moduleChangedByApp = true
+            suppressModuleChangeSideEffect = true
             module = .ai
         }
         editingSource = false
         wordPairs.clear()
+        imageModule.clear()
+        model.clear()
         model.text = saved.original
         if module == .quick {
             transition.markQuickSweepPending()
@@ -2637,6 +2644,7 @@ struct TranslationView: View {
     private func openExpandedReader() {
         editingSource = false
         if module == .quick, let qResult = quick.result {
+            quick.recordIfNeeded()
             model.adoptResult(qResult, preserveImage: true)
         }
         showTranslationReader = true
@@ -2654,6 +2662,7 @@ struct TranslationView: View {
             suppressModuleChangeSideEffect = true
             module = desiredModule
         }
+        imageModule.clear()
         model.adoptResult(saved, preserveImage: false)
         if desiredModule == .quick {
             quick.adoptSaved(saved, settings: store.settings)
@@ -2719,6 +2728,9 @@ struct TranslationView: View {
         if quick.status == .done,
            let job = quick.job,
            job.text == trimmed,
+           job.origin == (model.imageData == nil ? .keyboard : .external),
+           job.settings.smartTarget == store.settings.smartTarget,
+           job.settings.languagePriority == store.settings.languagePriority,
            job.settings.source == store.settings.source,
            job.settings.enabledLanguages == store.settings.enabledLanguages,
            job.settings.target == store.settings.target {
@@ -2743,8 +2755,9 @@ struct TranslationView: View {
 
     private func imageArrived(_ data: Data?) {
         guard let data else { return }
+        let revision = model.imageRevision
         DispatchQueue.main.async {
-            guard model.imageData == data, router.pendingImage == nil else { return }
+            guard revision == model.imageRevision, model.imageData == data, router.pendingImage == nil else { return }
             switch module {
             case .image:
                 openInlineImage(data)

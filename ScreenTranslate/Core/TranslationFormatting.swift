@@ -279,13 +279,14 @@ struct ScreenFilenames: Sendable {
         var hasWords: Bool
         var menuActions: [String: Int]
     }
+    func protects(row: Int) -> Bool { expected[row] != nil }
     private var expected: [Int: [Cell]] = [:]
     private var rowIDs: [Int] = []
     var isEmpty: Bool { names.isEmpty }
     var hasMenuActions: Bool { expected.values.contains { $0.contains { !$0.menuActions.isEmpty } } }
 
     static func missingWarning(for blocks: [ReadingBlock]) -> String? {
-        let missing = blocks.filter { $0.untranslated == true }.map { String($0.id) }
+        let missing = blocks.filter { $0.untranslated == true && $0.missingLine != true }.map { String($0.id) }
         guard !missing.isEmpty else { return nil }
         return "第 \(missing.joined(separator: "、")) 段的文件名未能核对，已保留原文。"
     }

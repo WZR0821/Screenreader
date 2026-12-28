@@ -143,6 +143,7 @@ struct SplitInteractiveTextView: UIViewRepresentable {
         view.placeholderLabel.font = scaledFont
         view.placeholderLabel.isHidden = !text.isEmpty
 
+        view.alwaysBounceVertical = shouldEdit
         if shouldEdit {
             view.isEditable = true
             view.isSelectable = true
@@ -153,6 +154,9 @@ struct SplitInteractiveTextView: UIViewRepresentable {
                 }
             }
         } else if leftEditable {
+            // End only the current composition when leaving the editor. No
+            // marked range should be inherited by the next editing session.
+            if view.markedTextRange != nil { view.unmarkText() }
             if view.isFirstResponder { view.resignFirstResponder() }
             view.isEditable = false
             view.isSelectable = true
@@ -232,6 +236,11 @@ struct SplitInteractiveTextView: UIViewRepresentable {
                     reduceMotion: reduceMotion
                 )
             }
+            // An empty attributed string has no run to inherit on the first
+            // keystroke. Restore after selection updates, outside marked text.
+            if shouldEdit && (becameEditable || (view.typingAttributes[.font] as? UIFont) != scaledFont) {
+                view.typingAttributes = baseAttributes
+            }
         }
 
         // E3: Scroll source back to the top when a new translation finishes sweeping in
@@ -258,7 +267,7 @@ struct SplitInteractiveTextView: UIViewRepresentable {
         return (lineHeight * ratio).rounded()
     }
 
-    private func buildAttributedText(words: [Range<Int>]) -> NSAttributedString {
+    private var baseAttributes: [NSAttributedString.Key: Any] {
         let paragraph = NSMutableParagraphStyle()
         paragraph.minimumLineHeight = scaledLineHeight
         paragraph.maximumLineHeight = scaledLineHeight
@@ -266,15 +275,12 @@ struct SplitInteractiveTextView: UIViewRepresentable {
 
         let font = scaledFont
         let baselineOffset = max(0, (scaledLineHeight - font.lineHeight) / 4)
-        let attributed = NSMutableAttributedString(
-            string: text,
-            attributes: [
-                .font: font,
-                .foregroundColor: textColor,
-                .paragraphStyle: paragraph,
-                .baselineOffset: baselineOffset
-            ]
-        )
+        return [.font: font, .foregroundColor: textColor,
+                .paragraphStyle: paragraph, .baselineOffset: baselineOffset]
+    }
+
+    private func buildAttributedText(words: [Range<Int>]) -> NSAttributedString {
+        let attributed = NSMutableAttributedString(string: text, attributes: baseAttributes)
         let totalLength = attributed.length
         for range in words where range.lowerBound >= 0 && range.upperBound <= totalLength {
             attributed.addAttribute(.foregroundColor, value: highlightTextColor, range: NSRange(range))
@@ -313,6 +319,14 @@ struct SplitInteractiveTextView: UIViewRepresentable {
 
         @objc func handlePinch(_ recognizer: UIPinchGestureRecognizer) {
             parent.onPinchScale?(recognizer.scale, recognizer.state)
+        }
+
+        func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+            guard let textView, scrollView === textView,
+                  parent.allowEditing, parent.isEditing, textView.isFirstResponder,
+                  textView.contentOffset.y <= -textView.adjustedContentInset.top + 1,
+                  textView.panGestureRecognizer.velocity(in: textView).y > 0 else { return }
+            parent.isEditing = false
         }
 
         func textViewDidBeginEditing(_ textView: UITextView) {

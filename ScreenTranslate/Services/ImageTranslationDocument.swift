@@ -41,7 +41,8 @@ enum ImageTranslationDocument {
                                                         annotations: annotations(item), bold: ownBold[index])
             return .init(line: placement.line, size: natural.fontSize, heading: item.heading,
                          background: index < scene.surfaces.count ? scene.surfaces[index]?.background : nil, bold: ownBold[index],
-                         left: placement.text.minX, leading: placement.alignment == .leading)
+                         left: placement.text.minX, leading: placement.alignment == .leading,
+                         columnLeft: item.columnLeft.map { $0 * width })
         }
         let shared = ImageOverlayTypography.harmonized(kinds)
         let edges = ImageOverlayTypography.sharedLeftEdges(kinds, tolerance: max(2, width * 0.012))

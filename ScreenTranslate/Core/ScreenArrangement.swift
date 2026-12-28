@@ -100,6 +100,8 @@ struct ScreenPlace: Codable, Equatable, Sendable {
     var codeVerbatim: Bool? = nil
     /// Region-level page kind inside a partitioned screen.
     var region: Page? = nil
+    /// Vision supplied separate word bounds and the original bullet lies outside the overlay.
+    var outsideBullet: Bool? = nil
 }
 
 /// One text on the screen: a line, or a sentence whose wrapped lines are
@@ -493,6 +495,18 @@ enum ScreenArrangement {
         }
         lazy var hasCodeSyntax = measured.contains { ScreenPages.confirmsCodeSyntax($0.text) }
 
+        // A small recurring label followed by a count is a caption on a
+        // card. Its title may fill the entire column without wrapping into it.
+        func countLabel(_ value: String) -> String? {
+            guard value.count <= 22, value.last?.isNumber == true,
+                  let start = value.firstIndex(where: \.isNumber),
+                  value[start...].allSatisfy({ $0.isNumber || $0 == "," }) else { return nil }
+            let name = value[..<start].trimmingCharacters(in: .whitespaces)
+            return name.count >= 2 && name.allSatisfy(\.isLetter) ? name : nil
+        }
+        let labels = Dictionary(grouping: measured.compactMap { countLabel($0.text) }, by: { $0 })
+
+
         func continues(_ line: Line, _ upper: ScreenText, upperRawX: Double) -> Bool {
             let latin = !isCJK(upper.text.last) && !isCJK(line.text.first), short = line.text.count <= (latin ? 6 : 2)
             // A word left over at the end may have no tall letter to measure.
@@ -506,6 +520,8 @@ enum ScreenArrangement {
             // The same step down as between the lines before.
             let steady = upper.pitch.map { abs(line.top + line.height / 2 - upper.last - $0) < 0.12 * $0 } == true && abs(line.x - upper.x) < 0.3 * height
             guard gap < max(height, upper.size) || steady else { return false }
+            if line.height < 0.94 * upper.size, (line.right - line.x) < 0.7 * (upper.right - upper.x),
+               let label = countLabel(line.text), (labels[label]?.count ?? 0) >= 2 { return false }
             // Code lines, star-rating rows, and standalone centered lyric lines must never merge into prose.
             // Short statements stand alone in code and in lists of
             // adjacent labels, but may also finish a wrapped sentence.
@@ -1226,9 +1242,23 @@ extension ScreenArrangement {
             let (row, text) = item
             let sources = text.lines.map { lines[$0] }
             let box: OCRTextBox? = sources.first.map { first in
-                let merged = sources.dropFirst().reduce(first.textBox ?? first.box) { $0.union($1.textBox ?? $1.box) }
+                var start = first.textBox ?? first.box
+                // Semantic prefixes are drawn with the translated row. A
+                // recovered dot on a timeline remains in the original pixels.
+                if first.textBox != nil, text.text.range(of: #"^(?:\[[xX\s]\]|//|/\*)"#, options: .regularExpression) != nil {
+                    start = first.box
+                } else if text.timeline != nil, let marker = first.text.first, "•・·●○".contains(marker),
+                          let body = pixels?.timelineBody(first) {
+                    start = body
+                }
+                let merged = sources.dropFirst().reduce(start) { $0.union($1.textBox ?? $1.box) }
                 return merged.isValid ? merged : nil
             } ?? nil
+            let outsideBullet = sources.first.flatMap { first -> Bool? in
+                guard let box, first.textBox != nil, let mark = text.text.first, "•・·●▪◦‣".contains(mark),
+                      box.x - first.x >= first.height * aspect * 0.45 else { return nil }
+                return true
+            }
             return ReadingBlock(id: order + 1, text: text.text, kind: kind(text, body: body),
                                 sourceBox: box, sourceLineHeight: sources.map(\.height).max(), sourceLineCount: text.count,
                                 place: ScreenPlace(row: row, edge: text.edge, line: text.line, far: text.far, boxed: text.boxed,
@@ -1238,7 +1268,8 @@ extension ScreenArrangement {
                                                    section: text.section ? true : nil, stanza: text.stanza ? true : nil,
                                                    monospaced: text.monospaced ? true : nil,
                                                    accent: text.accent ? true : nil, timeline: text.timeline,
-                                                   codeVerbatim: text.codeVerbatim ? true : nil, region: text.region))
+                                                   codeVerbatim: text.codeVerbatim ? true : nil, region: text.region,
+                                                   outsideBullet: outsideBullet))
         }
         return (blocks, texts.map(\.1.lines))
     }

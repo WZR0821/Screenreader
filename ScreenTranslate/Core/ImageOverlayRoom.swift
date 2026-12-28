@@ -91,7 +91,10 @@ enum ImageOverlayRoom {
             let otherTop = 1 - box.y - box.height
             let across = min(spanRight, box.x + box.width) - max(spanLeft, box.x)
             guard across > 0, otherTop >= bottom - line * 0.3 else { continue }
-            downLimit = min(downLimit, otherTop - bottom - line * 0.35)
+            // Leave both lines' normal 12% padding clear. Count the last
+            // quarter-line only when the background can be checked below.
+            let separation = pixels != nil && item.background != nil ? 0.25 : 0.35
+            downLimit = min(downLimit, otherTop - bottom - line * separation)
         }
         room.down = max(0, downLimit)
         if let pixels, let background = item.background, room.down > 0 {
@@ -99,6 +102,12 @@ enum ImageOverlayRoom {
             var reach = 0.0
             while reach + step <= room.down,
                   plain(pixels, x0: spanLeft, x1: spanRight, y0: bottom + reach, y1: bottom + reach + step, background: background) { reach += step }
+            // A final partial strip can be the difference between one and two
+            // lines at the minimum font size. Check it with the same pixel test.
+            if room.down > reach, room.down - reach < step,
+               plain(pixels, x0: spanLeft, x1: spanRight, y0: bottom + reach, y1: bottom + room.down, background: background) {
+                reach = room.down
+            }
             room.down = reach
         }
         return room

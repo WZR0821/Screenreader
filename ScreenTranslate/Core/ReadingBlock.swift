@@ -22,6 +22,9 @@ struct ReadingBlock: Codable, Equatable, Identifiable, Sendable {
     var checkAmount: Bool? = nil
     var checkNumbers: Bool? = nil
     var untranslated: Bool? = nil
+    /// The provider omitted a numbered line or changed the table shape.
+    /// Distinct from a failed filename check or an offline missing cell.
+    var missingLine: Bool? = nil
     /// Zero-based positions in the original OCR row. Plain text uses the part ID.
     var untranslatedCells: [Int]? = nil
     /// Where it sits on its screen; results from before 3.0.0 (54) have none.

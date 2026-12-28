@@ -11,7 +11,7 @@
 
 | 平台 | 当前版本 | 开发者 | 许可 |
 |---|---|---|---|
-| iOS 18+（iPhone） | 3.0.0（build 55） | Jerry Wong | [MIT](LICENSE) |
+| iOS 18+（iPhone） | 3.0.1（build 56） | Jerry Wong | [MIT](LICENSE) |
 
 ## 主要功能
 
@@ -100,7 +100,7 @@
 
 ## 下载与安装
 
-在 [GitHub Releases](https://github.com/WZR0821/Screenreader/releases/tag/v3.0.0) 下载 `Screenreader-iOS-v3.0.0-build55-unsigned.ipa`。这是 iPhone 用的未签名 Release 包，含文字共享和默认翻译两个扩展。请先核对 SHA-256，再用支持这些扩展的工具自行签名安装。
+在 [GitHub Releases](https://github.com/WZR0821/Screenreader/releases/tag/v3.0.1) 下载 `Screenreader-iOS-v3.0.1-build56-unsigned.ipa`。这是 iPhone 用的未签名 Release 包，含文字共享和默认翻译两个扩展。请先核对 SHA-256，再用支持这些扩展的工具自行签名安装。
 
 使用 SideStore 时，请选安装源里的兼容包。它带本地临时签名，安装时仍要重签。开发者也可按下文自行构建。
 
@@ -132,7 +132,7 @@ xcodebuild build -project ScreenTranslate.xcodeproj -scheme ScreenTranslate \
 
 python3 Scripts/package_unsigned_ipa.py --sidestore \
   work/DeviceBuild/Build/Products/Release-iphoneos/ScreenTranslate.app \
-  work/Release-3.0.0/Screenreader-iOS-v3.0.0-build55-sidestore.ipa
+  work/Release-3.0.1/Screenreader-iOS-v3.0.1-build56-sidestore.ipa
 ```
 
 去掉 `--sidestore` 可生成含两个扩展的未签名包。用 `--sidestore --no-extensions` 可生成不占用额外扩展 App ID 的备用包。完整 Xcode 工程保留两个扩展。
@@ -164,6 +164,7 @@ SR_REUSE_BUILD=1 bash Scripts/regression.sh "$SIMULATOR_UDID" -only-testing:Scre
 
 ## 版本记录
 
+- **3.0.1（56）**　修复首次输入时字号变小、键盘难以收起的问题。识图翻译时，同一栏的标题、说明和参数按原图对齐。加强漏译和数字检查，修复快速翻译重译时切换引擎的问题。详见[更新记录](Docs/CHANGELOG.md)。
 - **3.0.0（55）**　重做词典、翻译和设置界面。原文和译文上下对照，支持点词联动、长按选字和拖动分隔线。卡片、全文和 App 内阅读共用截图排版。详见[逐版更新记录](Docs/CHANGELOG.md)。
 
 以下 2.5.0 至 2.6.3 均未单独发布到 GitHub，这些改动随 3.0.0 一起发布。

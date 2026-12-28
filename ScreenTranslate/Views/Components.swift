@@ -231,6 +231,23 @@ struct ResultContent: View {
     var onLanguageChange: ((TranslationResult, TranslationResult) throws -> Void)? = nil
     var externalLanguageDraft: Binding<ReaderLanguagePair?>? = nil
     var readerSession: ReaderSession? = nil
+    @ViewBuilder private var retranslateButton: some View {
+        if let onRetranslate {
+            let inReader = store != nil && onLanguageChange != nil
+            Button {
+                // The screen's generic refresh starts an AI request. Keep
+                // system translations on their original service and pair.
+                if inReader && (result.usesSystemReader || result.manuallyTranslated == true) {
+                    languageRefresh += 1
+                } else if !result.usesSystemReader {
+                    onRetranslate()
+                }
+            } label: { Label("重新翻译", systemImage: "arrow.clockwise") }
+                .disabled(isWorking || languageBusy || (result.usesSystemReader && !inReader))
+                .accessibilityIdentifier("retranslateResult")
+        }
+    }
+
     @State private var languageRefresh = 0
     @State private var languageBusy = false
     @State private var lookingUp = false
@@ -501,14 +518,7 @@ struct ResultContent: View {
             ShareLink(item: result.translated) { Label("分享译文", systemImage: "square.and.arrow.up") }
             Button { showInformation = true } label: { Label("翻译信息", systemImage: "info.circle") }
                 .accessibilityIdentifier("showTranslationInformation")
-            if let onRetranslate {
-                Button {
-                    if result.manuallyTranslated == true && onLanguageChange != nil { languageRefresh += 1 }
-                    else { onRetranslate() }
-                } label: { Label("重新翻译", systemImage: "arrow.clockwise") }
-                    .disabled(isWorking || languageBusy)
-                    .accessibilityIdentifier("retranslateResult")
-            }
+            retranslateButton
         } label: {
             compactPillContent(title: "更多", systemImage: "ellipsis")
                 .scaledFont(size: 17, weight: .semibold, relativeTo: .body, maxSize: 22)
@@ -565,14 +575,7 @@ struct ResultContent: View {
             ShareLink(item: result.translated) { Label("分享译文", systemImage: "square.and.arrow.up") }
             Button { showInformation = true } label: { Label("翻译信息", systemImage: "info.circle") }
                 .accessibilityIdentifier("showTranslationInformation")
-            if let onRetranslate {
-                Button {
-                    if result.manuallyTranslated == true && onLanguageChange != nil { languageRefresh += 1 }
-                    else { onRetranslate() }
-                } label: { Label("重新翻译", systemImage: "arrow.clockwise") }
-                    .disabled(isWorking || languageBusy)
-                    .accessibilityIdentifier("retranslateResult")
-            }
+            retranslateButton
         } label: {
             Image(systemName: "ellipsis.circle").font(.system(size: 17)).frame(width: 44, height: 44)
         }.foregroundStyle(.secondary).accessibilityLabel("更多译文操作").accessibilityIdentifier("translationActions")

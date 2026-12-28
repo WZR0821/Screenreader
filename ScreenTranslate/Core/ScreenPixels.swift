@@ -82,6 +82,29 @@ struct ScreenPixels {
         max(abs(a.0 - b.0), abs(a.1 - b.1), abs(a.2 - b.2)) > limit
     }
 
+    /// A shipping status can start with a coloured dot recognised as part
+    /// of the sentence. Locate the gap after the dot, including when Vision
+    /// gave the whole line instead of separate bounds for its words.
+    func timelineBody(_ line: RecognizedLine) -> OCRTextBox? {
+        guard line.box.isValid, line.x >= 0, line.x < 1, line.y >= 0,
+              line.y + line.height <= 1, line.width <= 1 else { return nil }
+        let width = Double(Self.width), scale = Double(height)
+        let top = Int((1 - line.y - line.height) * scale), bottom = Int((1 - line.y) * scale)
+        let h = bottom - top
+        guard (8...110).contains(h) else { return nil }
+        let start = max(1, Int(line.x * width) - 2)
+        let end = min(Self.width - 1, Int((line.x + line.width) * width), start + h * 3)
+        guard end > start + h else { return nil }
+        let bg = at(start, top - 2)
+        func ink(_ x: Int) -> Bool { (top..<bottom).contains { differs(at(x, $0), bg, by: 42) } }
+        guard let first = (start..<end).first(where: ink), first - start <= h / 2,
+              let gap = (first..<end).first(where: { !ink($0) }), gap - first <= h * 2 / 3,
+              let body = (gap..<end).first(where: ink), body - gap >= max(3, h / 5) else { return nil }
+        let x = Double(body - 1) / width
+        guard x > line.x, line.x + line.width - x > line.height * scale / width * 0.5 else { return nil }
+        return OCRTextBox(x: x, y: line.y, width: line.x + line.width - x, height: line.height)
+    }
+
     /// Measures ink stroke fill ratio inside a line's tight glyph columns (0–1),
     /// used to distinguish bold short lines from regular body text of similar height.
     func inkDensity(of text: ScreenText) -> Double? {

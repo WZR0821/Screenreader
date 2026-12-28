@@ -21,6 +21,8 @@ enum ImageTranslationLayout {
         /// Source lines inside `box`.
         var rows: Int = 1
         var alignment: Alignment = .leading
+        /// Normalised start shared by neighbouring rows, independent of type style.
+        var columnLeft: Double? = nil
         var id: String { "\(blockID)-\(cell)" }
     }
 
@@ -113,7 +115,10 @@ enum ImageTranslationLayout {
             // Use the upper quartile. One oversized box should not enlarge
             // the whole column, and a pair takes the taller of its two boxes.
             let lines = group.map { result[$0].line }.sorted()
-            let target = lines[lines.count * 3 / 4]
+            let upper = lines[lines.count * 3 / 4], median = lines[lines.count / 2]
+            // With three or four peers the quartile can still be a single
+            // two-line OCR box. Do not double the size of the neighbouring rows.
+            let target = upper > median * 1.6 ? median : upper
             for i in group {
                 var p = result[i]
                 let delta = target - p.text.height
@@ -209,10 +214,58 @@ enum ImageTranslationLayout {
         return .init(x: left, y: bottom, width: right - left, height: top - bottom)
     }
 
+    /// Follow the OCR reading order within each column. Grouping by font alone
+    /// can push consecutive lines in opposite directions at a style change.
+    private static func columnEdges(in blocks: [ReadingBlock]) -> [Int: Double] {
+        let tolerance = 0.012
+        let byOrder = Dictionary(grouping: blocks, by: { $0.place?.order })
+        var root = [Int: Int]()
+        var columns = [Int: [(id: Int, x: Double)]]()
+        for block in blocks.sorted(by: { ($0.place?.row ?? 0) < ($1.place?.row ?? 0) }) {
+            guard let p = block.place, p.edge != .center, let above = p.above,
+                  let parents = byOrder[above], parents.count == 1, let other = parents.first,
+                  let q = other.place, q.edge == p.edge, q.row < p.row,
+                  p.page == q.page, p.region == q.region, p.page != .chat,
+                  p.pill != true, q.pill != true, abs(p.line - q.line) <= tolerance,
+                  block.sourceVertical != true, other.sourceVertical != true,
+                  block.sourceCellBoxes == nil, other.sourceCellBoxes == nil,
+                  let source = block.sourceBox, let parent = other.sourceBox,
+                  let a = clipped(source), let b = clipped(parent), abs(a.x - b.x) <= tolerance,
+                  b.y - (a.y + a.height) < 4 * max(a.height, b.height)
+            else { continue }
+            if p.edge == .right {
+                // A price field is normally right-aligned. An original and a
+                // crossed-out price can instead start at the very same x.
+                guard p.price == true, q.price == true,
+                      abs((a.x + a.width) - (b.x + b.width)) > 0.05 else { continue }
+            } else if abs(a.width - b.width) < 0.035,
+                      alignment(of: a) != .leading, alignment(of: b) != .leading {
+                continue
+            }
+            let key = root[other.id] ?? other.id
+            if columns[key] == nil { columns[key] = [(other.id, b.x)] }
+            columns[key, default: []].append((block.id, a.x))
+            root[block.id] = key
+        }
+        var edges = [Int: Double]()
+        for column in columns.values {
+            let xs = column.map(\.x).sorted()
+            guard let low = xs.first, let high = xs.last else { continue }
+            // Bound every correction. On a slanted photo keep the original
+            // progression instead of snapping the rows into a staircase.
+            let edge = min(low + tolerance, max(high - tolerance, xs[xs.count / 2]))
+            for row in column { edges[row.id] = high - low <= 2 * tolerance ? edge : row.x }
+        }
+        return edges
+    }
+
     static func items(in result: TranslationResult) -> [Item] {
         guard result.mode != .visual, result.imageMode != .visual,
               let blocks = result.blocks, Set(blocks.map(\.id)).count == blocks.count else { return [] }
         let canStack = result.resolvedTarget.map { [.simplifiedChinese, .traditionalChinese, .japanese].contains($0) } ?? false
+        // A short translation must keep the left edge shared by its source
+        // and a neighbouring row. Resolve this before room and text fitting.
+        let leftEdges = columnEdges(in: blocks)
         return blocks.flatMap { block -> [Item] in
             guard let original = block.original, !original.isEmpty, !block.text.isEmpty,
                   let source = block.sourceBox, let box = clipped(source) else { return [] }
@@ -240,11 +293,19 @@ enum ImageTranslationLayout {
                 }
             }
             let vertical = block.sourceVertical == true && canStack
-            return [Item(blockID: block.id, cell: 0, text: block.text.replacingOccurrences(of: "\t", with: "  "),
+            let words = block.place?.outsideBullet == true
+                ? block.text.replacingOccurrences(of: #"^\s*[•●・·▪◦‣]\s*(?=\S)"#, with: "", options: .regularExpression) : block.text
+            // The column in a code snippet is its indentation. Never align
+            // a shortened comment to the centre of the whole screenshot.
+            let code = block.place?.page == .code || block.place?.region == .code
+            let left = code && block.place?.edge == .left ? box.x : leftEdges[block.id]
+            let centered = block.place?.edge == .center && (block.place?.pill == true || block.place?.page == .stats)
+            let resolvedAlignment: Alignment = vertical || left != nil ? .leading : centered ? .center : alignment(of: box)
+            return [Item(blockID: block.id, cell: 0, text: words.replacingOccurrences(of: "\t", with: "  "),
                          original: original, box: box, vertical: vertical, heading: block.kind == .heading,
                          lineHeight: vertical ? block.sourceLineHeight : line,
                          rows: vertical || line != nil ? block.sourceLineCount ?? 1 : 1,
-                         alignment: vertical ? .leading : alignment(of: box))]
+                         alignment: resolvedAlignment, columnLeft: left)]
         }
     }
 }

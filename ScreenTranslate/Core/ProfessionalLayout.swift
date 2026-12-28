@@ -164,6 +164,7 @@ struct ProfessionalLayout {
 
     private enum SemanticValue: Hashable {
         case number(String)
+        case discount(String)
         case time(Int)
     }
 
@@ -421,7 +422,7 @@ struct ProfessionalLayout {
             claim(match.range)
             items.append(SemanticNumberItem(values: discountPercentValues(offPercent: p)))
         }
-        let offPctPattern = #"(?i)\b(?:off|save)\s+([0-9]+(?:\.[0-9]+)?)\s*%"#
+        let offPctPattern = #"(?i)(?:\b(?:off|save)\s+|(?:减免|立减|优惠|节省|折扣为)\s*)([0-9]+(?:\.[0-9]+)?)\s*%"#
         for match in matches(offPctPattern) where !isClaimed(match.range) {
             guard let numStr = group(match, 1), let p = Double(numStr) else { continue }
             claim(match.range)
@@ -434,7 +435,7 @@ struct ProfessionalLayout {
             guard let token = group(match, 1) else { continue }
             let w: Double? = Double(token) ?? parseHanNumber(token).map(Double.init)
             guard let value = w else { continue }
-            if isSource && Double(token) == nil { continue }
+            if isSource && Double(token) == nil && group(match, 2) == nil { continue }
             let isOff = group(match, 2) != nil
             var vals: Set<SemanticValue> = [
                 .number(formatCanonical(value)),
@@ -442,7 +443,7 @@ struct ProfessionalLayout {
                 .number(formatCanonical(value / 10))
             ]
             if isOff {
-                vals.formUnion(discountPercentValues(offPercent: value * 10))
+                vals = discountPercentValues(offPercent: value * 10)
             }
             claim(match.range)
             items.append(SemanticNumberItem(values: vals))
@@ -453,12 +454,10 @@ struct ProfessionalLayout {
         for match in matches(zhePattern) where !isClaimed(match.range) {
             guard let token = group(match, 1) else { continue }
             let numeric = Double(token)
-            if isSource && numeric == nil { continue }
             guard let z = numeric ?? parseHanDiscountZhe(token), z > 0, z < 100 else { continue }
             let payPercent = z < 10 ? z * 10 : z
             let offPercent = 100 - payPercent
-            var vals = discountPercentValues(offPercent: offPercent)
-            vals.insert(.number(formatCanonical(z)))
+            let vals = discountPercentValues(offPercent: offPercent)
             claim(match.range)
             items.append(SemanticNumberItem(values: vals))
         }
@@ -468,12 +467,12 @@ struct ProfessionalLayout {
             let halfPricePattern = #"半[价價額额]|(?i)\bhalf[\s-](?:price|off)\b"#
             for match in matches(halfPricePattern) where !isClaimed(match.range) {
                 claim(match.range)
-                items.append(SemanticNumberItem(values: [.number("50"), .number("0.5"), .number("5")]))
+                items.append(SemanticNumberItem(values: [.discount("50"), .number("50"), .number("0.5"), .number("5")]))
             }
         }
 
         // 3e. Plain percentage: "50%", "1%"
-        let plainPctPattern = #"(?<![A-Za-z0-9])([0-9]+(?:\.[0-9]+)?)\s*%"#
+        let plainPctPattern = #"(?<![A-Za-z0-9])([+-]?[0-9]+(?:\.[0-9]+)?)\s*%"#
         for match in matches(plainPctPattern) where !isClaimed(match.range) {
             guard let numStr = group(match, 1), let p = Double(numStr) else { continue }
             claim(match.range)
@@ -597,17 +596,7 @@ struct ProfessionalLayout {
     }
 
     private static func discountPercentValues(offPercent p: Double) -> Set<SemanticValue> {
-        var vals: Set<SemanticValue> = [
-            .number(formatCanonical(p)),
-            .number(formatCanonical(p / 100.0))
-        ]
-        if p > 0 && p < 100 {
-            let pay = 100.0 - p
-            vals.insert(.number(formatCanonical(pay)))
-            vals.insert(.number(formatCanonical(pay / 10.0)))
-            vals.insert(.number(formatCanonical(pay / 100.0)))
-        }
-        return vals
+        [.discount(formatCanonical(p))]
     }
 
     private static func parseHanDiscountZhe(_ token: String) -> Double? {
@@ -1063,31 +1052,37 @@ struct ProfessionalLayout {
             return nil
         }
 
+        func adding(_ base: Int, _ amount: Int, times scale: Int = 1) -> Int? {
+            guard amount <= (Int.max - base) / scale else { return nil }
+            return base + amount * scale
+        }
         var total = 0
         var section = 0
         var current = 0
         var hasUnit = false
         for ch in token {
             if let d = digits[ch] {
-                current = current * 10 + d
+                guard let value = adding(d, current, times: 10) else { return nil }
+                current = value
             } else if let u = units[ch] {
                 hasUnit = true
                 if u == 10_000 || u == 100_000_000 {
-                    section += current
-                    if section == 0 { section = 1 }
-                    total += section * u
+                    guard let amount = adding(section, current),
+                          let next = adding(total, max(1, amount), times: u) else { return nil }
+                    total = next
                     section = 0
                     current = 0
                 } else {
                     let multiplier = current == 0 ? 1 : current
-                    section += multiplier * u
+                    guard let next = adding(section, multiplier, times: u) else { return nil }
+                    section = next
                     current = 0
                 }
             } else {
                 return nil
             }
         }
-        let value = total + section + current
+        guard let sum = adding(total, section), let value = adding(sum, current) else { return nil }
         return hasUnit || token.count <= 4 ? value : nil
     }
 }

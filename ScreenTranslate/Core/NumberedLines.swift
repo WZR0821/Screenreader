@@ -37,16 +37,19 @@ struct NumberedLines {
     /// and geometry. A piece the reply skipped or left empty has empty text
     /// (see `completed`). nil when the reply does not follow the protocol well
     /// enough to trust the pairing; the caller then keeps the plain text.
-    func restoreBlocks(_ output: String, filenames: ScreenFilenames = .init()) -> [ReadingBlock]? {
+    func restoreBlocks(_ output: String, filenames: ScreenFilenames = .init(), allowGaps: Bool = false) -> [ReadingBlock]? {
         guard !source.isEmpty else { return nil }
         var texts = [String?](repeating: nil, count: source.count)
         var current: Int?
         var tagged = false
+        var monotone = true, lastID = 0
         let padding = CharacterSet.whitespaces.subtracting(.init(charactersIn: "\t"))
         for raw in output.components(separatedBy: "\n") {
             let line = raw.trimmingCharacters(in: padding)
             if let (id, rest) = Self.tag(line) {
                 tagged = true
+                if id <= lastID || !(1...source.count).contains(id) { monotone = false }
+                lastID = id
                 guard (1...source.count).contains(id) else { current = nil; continue }
                 current = id - 1
                 let value = rest.trimmingCharacters(in: source[id - 1].tableCells == nil ? .whitespaces : padding)
@@ -58,10 +61,27 @@ struct NumberedLines {
                 texts[index] = existing.isEmpty ? line : existing + "\n" + line
             }
         }
+        // Some replies put prose before the first marker on the same
+        // line. Preserve it only when every row still has its own, ordered
+        // marker. A stray [1] in prose cannot repair an ambiguous mapping.
+        if allowGaps, tagged, monotone, texts[0] == nil,
+           texts.dropFirst().allSatisfy({ $0 != nil }) {
+            let rows = output.components(separatedBy: "\n").filter { !Self.isBlank($0) }
+            if rows.count == source.count, let first = rows.first,
+               let token = first.range(of: " [1] "),
+               first[..<token.lowerBound].contains(where: { !$0.isWhitespace }),
+               !first[token.upperBound...].isEmpty,
+               !first[token.upperBound...].contains("[1]"),
+               !first[..<token.lowerBound].contains("[1]") {
+                texts[0] = first.replacingCharacters(in: token, with: " ")
+            }
+        }
         let answered = texts.compactMap { $0 }
-        // Most pieces must carry their tag; otherwise the pairing is a guess.
-        guard tagged, answered.count * 10 >= source.count * 7,
-              answered.contains(where: { !$0.isEmpty }) else { return nil }
+        // Allow sparse replies only for unambiguous IDs. Missing rows are
+        // repaired in one batch or retained as visibly incomplete originals.
+        if allowGaps && tagged && !monotone { return nil }
+        guard tagged, allowGaps || (answered.count * 10 >= source.count * 7 &&
+            answered.contains(where: { !$0.isEmpty })) else { return nil }
         return zip(source, texts).enumerated().map { index, pair in
             let (piece, text) = pair
             let restored = filenames.restored(text ?? "", id: index + 1)
@@ -73,8 +93,33 @@ struct NumberedLines {
                 kind: piece.kind, original: piece.text)
             block.copyGeometry(from: piece)
             if restored == nil && piece.place?.codeVerbatim != true { block.untranslated = true }
+            if !Self.validShape(of: block, source: piece) {
+                block.text = ""
+                block.missingLine = true
+            }
             return block
         }
+    }
+
+    private static func validShape(of block: ReadingBlock, source: ReadingBlock) -> Bool {
+        guard let before = source.tableCells, let after = block.tableCells else { return true }
+        return before.count == after.count && zip(before, after).allSatisfy { $0.isEmpty == $1.isEmpty }
+    }
+
+    static func missingWarning(for blocks: [ReadingBlock]) -> String? {
+        let missing = blocks.filter { $0.untranslated == true && $0.missingLine == true }.map { String($0.id) }
+        guard !missing.isEmpty else { return nil }
+        return "第 \(missing.joined(separator: "、")) 段未完整翻译，已保留原文。"
+    }
+
+    /// If uncertain, retain source geometry instead of joining unmatched
+    /// translations into a complete-looking reply.
+    func needsFallbackBlocks(_ output: String) -> Bool {
+        let rows = output.components(separatedBy: "\n").filter { !Self.isBlank($0) }
+        // A provider can return a single continuous translation instead of
+        // line pairs. Keep that prose intact, without guessing any geometry.
+        return (rows.count != 1 && rows.count != source.count) || source.contains { $0.tableCells != nil }
+            || rows.contains { Self.tag($0.trimmingCharacters(in: .whitespaces)) != nil }
     }
 
     /// The reply with its tags removed, for the plain-text fallback and for
@@ -100,7 +145,12 @@ struct NumberedLines {
             if aligned, let value = filenames.unpaired(rows[index], row: index + 1) {
                 block.text = TranslationFormatting.professionalText(value, source: piece.text, kind: piece.kind)
             } else if !LocalTranslationPlan.passthrough(piece.text) {
-                block.untranslated = true
+                if !filenames.protects(row: index + 1) { block.text = ""; block.missingLine = true }
+                else { block.untranslated = true }
+            }
+            if !Self.validShape(of: block, source: piece) {
+                block.text = ""
+                block.missingLine = true
             }
             return block
         }
@@ -111,7 +161,8 @@ struct NumberedLines {
     static func unanswered(_ blocks: [ReadingBlock]) -> [Int] {
         blocks.indices.filter { index in
             let block = blocks[index]
-            return isBlank(block.text) && block.original?.contains(where: \.isLetter) == true
+            guard isBlank(block.text), let original = block.original, block.place?.codeVerbatim != true else { return false }
+            return block.missingLine == true || !LocalTranslationPlan.passthrough(original)
         }
     }
 
@@ -121,7 +172,15 @@ struct NumberedLines {
     static func completed(_ blocks: [ReadingBlock]) -> [ReadingBlock] {
         var result: [ReadingBlock] = []
         for var block in blocks {
-            if isBlank(block.text) { block.text = block.original ?? "" }
+            if isBlank(block.text) {
+                block.text = block.original ?? ""
+                if block.place?.codeVerbatim != true, block.untranslated != true,
+                   block.missingLine == true || !LocalTranslationPlan.passthrough(block.text) {
+                    block.untranslated = true
+                    block.missingLine = true
+                }
+            } else if block.untranslated != true { block.missingLine = nil }
+            block.checkNumbers = ProfessionalLayout.hasNumberMismatch(block) ? true : nil
             guard !isBlank(block.text) else { continue }
             block.id = result.count + 1
             result.append(block)

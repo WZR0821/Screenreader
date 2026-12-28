@@ -151,14 +151,13 @@ struct LocalWork {
         try Task.checkCancellation()
         if !retry, replies.isEmpty, let failure { throw failure }
         let missing = Set(requests.lazy.map(\.index)).subtracting(replies.keys)
-        let output = try render(replies, missing: missing, kept: saved.cells, retrying: previous != nil)
+        let output = try render(replies, missing: missing, kept: saved.cells)
         let failed = image == nil ? slots.filter { missing.contains($0) }.count :
             (output.blocks ?? []).reduce(0) { $0 + ($1.untranslatedCells?.count ?? 0) }
         return Result(output: output, successes: slots.count - failed, retries: retries, failures: failed, error: failure)
     }
 
-    private func render(_ responses: [Int: String], missing: Set<Int>, kept: [Int: [Int: String]],
-                        retrying: Bool) throws -> TranslationOutput {
+    private func render(_ responses: [Int: String], missing: Set<Int>, kept: [Int: [Int: String]]) throws -> TranslationOutput {
         var answers = responses
         for row in requests where missing.contains(row.index) { answers[row.index] = "〔未译〕" + row.text }
         let warning = missing.isEmpty ? nil : Self.missingWarning
@@ -168,9 +167,7 @@ struct LocalWork {
                 let cells = image.cellIDs[i].indices.filter { kept[i]?[$0] == nil && image.cellIDs[i][$0].map(missing.contains) == true }
                 blocks[i].untranslated = cells.isEmpty ? nil : true
                 blocks[i].untranslatedCells = cells.isEmpty ? nil : cells
-                if retrying {
-                    blocks[i].checkNumbers = ProfessionalLayout.hasNumberMismatch(blocks[i]) ? true : nil
-                }
+                blocks[i].checkNumbers = ProfessionalLayout.hasNumberMismatch(blocks[i]) ? true : nil
             }
             let notes = LanguageIdentification.joined(warning, ProfessionalLayout.numberMismatchWarning(for: blocks))
             return .init(text: blocks.map(\.text).joined(separator: "\n\n"), warning: notes, blocks: blocks)

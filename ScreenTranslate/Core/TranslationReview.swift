@@ -75,6 +75,7 @@ enum TranslationReview {
         // Line metrics are derived from the same OCR as the box; keep them even
         // when a caller built the replacement from the box alone.
         var stored = replacement
+        stored.missingLine = nil
         stored.sourceLineHeight = source.sourceLineHeight; stored.sourceLineCount = source.sourceLineCount
         stored.place = source.place
         if let old = result.blocks?[index], old.original == stored.original, old.checkAmount == true {
@@ -85,6 +86,7 @@ enum TranslationReview {
         let before = result.blocks ?? [], after = updated.blocks ?? []
         let oldNumbers = ProfessionalLayout.numberMismatchWarning(for: before)
         let oldFiles = ScreenFilenames.missingWarning(for: before)
+        let oldLines = NumberedLines.missingWarning(for: before)
         // A failure before the first reply may have no marked rows. Editing
         // one paragraph cannot resolve that failure for the whole document.
         let completed = result.hasMissingRows && !updated.hasMissingRows
@@ -93,6 +95,7 @@ enum TranslationReview {
             let lines = text?.components(separatedBy: "\n").compactMap { line -> String? in
                 if line == oldNumbers { return nil }
                 if line == oldFiles { return ScreenFilenames.missingWarning(for: after) }
+                if line == oldLines { return NumberedLines.missingWarning(for: after) }
                 if !updated.hasMissingRows && line == LocalWork.missingWarning { return nil }
                 if completed && line.hasPrefix(LocalWork.partialWarningPrefix) { return nil }
                 return line

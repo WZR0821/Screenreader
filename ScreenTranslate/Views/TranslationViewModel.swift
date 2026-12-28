@@ -313,6 +313,15 @@ final class TranslationViewModel: ObservableObject {
         return settings.resolvingTarget(for: text, origin: imageData == nil ? .keyboard : .external)
     }
 
+    /// A routed picture is owned by ImageModuleModel. An older attachment
+    /// must not be imported again when switching modules, even on a later turn.
+    func prepareForImageHandoff() {
+        guard imageData != nil else { cancel(); return }
+        let draft = textCameFromOCR ? "" : text
+        clear()
+        installText(draft)
+    }
+
     func clear() {
         cancel()
         recognizedOCR = nil; textCameFromOCR = false

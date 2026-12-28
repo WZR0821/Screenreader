@@ -26,6 +26,7 @@ resources = ['ScreenTranslate/Resources/读屏弹窗.shortcut', 'ScreenTranslate
 test_resources = ['Tests/Fixtures/upgrade-263.json', 'Tests/Fixtures/drawn-menu-ja.png', 'Tests/Fixtures/dictionary/ja-zh-sample.sqlite']
 test_resources += sorted(str(p.relative_to(root)) for p in (root / 'Tests/Fixtures/generated-ja-en-v1').glob('*.png'))
 test_resources += sorted(str(p.relative_to(root)) for p in (root / 'Tests/Fixtures/screen-priority-v1').glob('*.png'))
+test_resources += ['Tests/Fixtures/screens-v1/' + name for name in ('pages.json', '左右错开.png', '商品参数.png')]
 for source in app_sources + extra_files + unit_sources + ui_sources + resources + test_resources:
     filetype = 'sourcecode.swift' if source.endswith('.swift') else ('folder.assetcatalog' if source.endswith('.xcassets') else ('text.xml' if source.endswith('.xcprivacy') else ('folder' if source.endswith('.lproj') else 'file')))
     obj('file:' + source, f'isa = PBXFileReference; lastKnownFileType = {filetype}; path = {q(source)}; sourceTree = SOURCE_ROOT;')
@@ -80,7 +81,7 @@ for name, sources, product_type in [
             'SWIFT_STRICT_CONCURRENCY': 'complete',
             # Single source of the version. Test bundles carry it too, so UI tests
             # and the packaging script read it instead of hard-coding it.
-            'MARKETING_VERSION': '3.0.0', 'CURRENT_PROJECT_VERSION': '55',
+            'MARKETING_VERSION': '3.0.1', 'CURRENT_PROJECT_VERSION': '56',
         }
         if name == 'ScreenTranslate':
             settings.update({'INFOPLIST_FILE': 'ScreenTranslate/Info.plist', 'GENERATE_INFOPLIST_FILE': 'NO',

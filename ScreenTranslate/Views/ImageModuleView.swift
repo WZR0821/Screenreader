@@ -63,11 +63,10 @@ final class ImageModuleModel: ObservableObject {
     var direction = OCRTextDirection.automatic
 
     func open(_ data: Data, direction: OCRTextDirection = .automatic) {
-        supersede()
+        clear()
         let id = openID
         self.direction = direction
-        self.data = data; image = nil; pixels = nil; result = nil; error = nil; notice = nil; enableSuggestion = nil
-        recognizedBoxes = []
+        self.data = data
         decode = Task { [weak self] in
             let worker = Task.detached(priority: .userInitiated) { () -> (SourceImagePresentation?, ImageOverlayPalette.Pixels?) in
                 guard !Task.isCancelled, let source = SourceImagePresentation.prepare(data),
@@ -86,6 +85,14 @@ final class ImageModuleModel: ObservableObject {
         image = prepared.flatMap { UIImage(data: $0.data) }
         self.pixels = pixels
         if image == nil { error = TranslationError.invalidImage.localizedDescription }
+    }
+
+    func clear() {
+        supersede()
+        data = nil; image = nil; pixels = nil; result = nil
+        error = nil; notice = nil; enableSuggestion = nil
+        detectedSourceLanguage = nil
+        recognition = nil
     }
 
     func supersede() {
@@ -279,7 +286,7 @@ final class ImageModuleModel: ObservableObject {
         guard let job = provisionalJob, job.id == id, id == jobID, stage == .translating, result == nil else { return }
         var value = TranslationResult(original: job.recognition.text, translated: TranslationFormatting.normalized(output.text),
             sourceLanguages: LanguageDetector.describe(job.recognition.text), target: job.settings.target.title, engine: "系统翻译",
-            elapsed: Date().timeIntervalSince(started), warning: nil)
+            elapsed: Date().timeIntervalSince(started), warning: output.warning)
         value.blocks = output.blocks; value.mode = .quick; value.imageMode = .text; value.module = .image
         value.recognitionSeconds = recognition; value.requestSeconds = output.translationSeconds
         value.targetNote = job.note

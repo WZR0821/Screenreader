@@ -398,7 +398,8 @@ final class ImageTranslationCanvasView: UIView {
             guard !tile.item.vertical, !(index < scene.unchanged.count && scene.unchanged[index]),
                   let size = tile.naturalSize(at: placement.local) else { return nil }
             return .init(line: placement.line, size: size, heading: tile.item.heading, background: tile.surface?.background,
-                         bold: tile.bold, left: placement.text.minX, leading: placement.alignment == .leading)
+                         bold: tile.bold, left: placement.text.minX, leading: placement.alignment == .leading,
+                         columnLeft: tile.item.columnLeft.map { $0 * bounds.width })
         }
         let sizes = ImageOverlayTypography.harmonized(lines)
         let edges = ImageOverlayTypography.sharedLeftEdges(lines, tolerance: max(2, bounds.width * 0.012))
@@ -709,6 +710,8 @@ enum ImageOverlayTypography {
             let ends = "。！？".contains(character) || (".!?".contains(character) && (next == nil || next == " "))
             if ends {
                 let piece = current.trimmingCharacters(in: .whitespaces)
+                // A step number belongs to its instruction, never on a row of its own.
+                if character == ".", next == " ", piece.count > 1, piece.dropLast().allSatisfy(\.isNumber) { continue }
                 if !piece.isEmpty { pieces.append(piece) }
                 current = ""
             }
@@ -732,6 +735,7 @@ enum ImageOverlayTypography {
         /// Where the source text starts, and whether it is set from there.
         var left: CGFloat = 0
         var leading = false
+        var columnLeft: CGFloat? = nil
     }
 
     /// Lines set alike in the source keep one size in the translation, as a
@@ -759,9 +763,9 @@ enum ImageOverlayTypography {
     /// other start at one edge, the middle of theirs: a recognised box starts
     /// a point or two off the ink, which shows down a list.
     static func sharedLeftEdges(_ lines: [Kind?], tolerance: CGFloat) -> [CGFloat?] {
-        var output = [CGFloat?](repeating: nil, count: lines.count)
+        var output = lines.map { $0?.columnLeft }
         for group in groups(lines) {
-            let starts = group.filter { lines[$0]?.leading == true }.sorted { lines[$0]!.left < lines[$1]!.left }
+            let starts = group.filter { lines[$0]?.leading == true && output[$0] == nil }.sorted { lines[$0]!.left < lines[$1]!.left }
             var first = 0
             while first < starts.count {
                 var last = first
@@ -966,11 +970,31 @@ enum ImageOverlayTypography {
 
         // A longer translation: smaller type set close together, centred on a
         // single source line or from the top of a paragraph.
-        let area = (room ?? text.insetBy(dx: -placement.padding / 2, dy: -placement.padding / 2)).intersection(placement.tile)
+        var area = (room ?? text.insetBy(dx: -placement.padding / 2, dy: -placement.padding / 2)).intersection(placement.tile)
         let natural = item.vertical || !annotations.isEmpty
+        if !natural, placement.alignment == .leading, item.columnLeft != nil, area.minX < text.minX {
+            area.size.width = max(0, area.maxX - text.minX)
+            area.origin.x = text.minX
+        }
         func spacing(_ size: CGFloat) -> CGFloat? { natural ? nil : size * 1.2 }
         let size = largest(smallest...max(smallest, cap)) { complete(frame($0, lineHeight: spacing($0), size: area.size)) } ?? smallest
         let result = frame(size, lineHeight: spacing(size), size: area.size)
+        // A tight OCR box can be shorter than one line at the minimum size.
+        // Use the existing tile's vertical padding before showing overflow.
+        if !natural, !complete(result) {
+            let available = CGRect(x: area.minX, y: placement.tile.minY, width: area.width, height: placement.tile.height)
+            var steps = [size * 1.2, size * 1.1]
+            if item.text.utf8.allSatisfy({ $0 < 128 }) { steps.append(size) }
+            for step in steps {
+                let fitted = frame(size, lineHeight: step, size: available.size)
+                if complete(fitted) {
+                    let height = usedHeight(fitted, height: available.height)
+                    let shift = min(max(0, available.height - height), max(0, text.midY - available.minY - height / 2))
+                    return .init(frame: fitted, rect: available.offsetBy(dx: 0, dy: shift), fontSize: size,
+                                 lineHeight: step, truncated: false, text: item.text)
+                }
+            }
+        }
         var rect = area
         if placement.single, !item.vertical, room == nil {
             rect.origin.y += max(0, (area.height - usedHeight(result, height: area.height)) / 2)

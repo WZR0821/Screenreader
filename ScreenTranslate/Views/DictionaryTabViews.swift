@@ -38,7 +38,7 @@ struct DictionaryTabView: View {
     @ObservedObject var dictionary = DictionaryService.shared
     @ObservedObject var store: SettingsStore
     @ObservedObject private var router = AppRouter.shared
-    @ObservedObject private var stage = SplitStageCoordinator.shared
+    @ObservedObject var stage = SplitStageCoordinator.shared
 
     @State private var query = ""
     @State private var results = DictionarySearchResults()
@@ -79,7 +79,7 @@ struct DictionaryTabView: View {
 
     var body: some View {
         NavigationStack {
-            SplitStageView(tab: .dictionary) { metrics in
+            SplitStageView(stage: stage, tab: .dictionary) { metrics in
                 upperContent(metrics)
             } lower: { metrics in
                 lowerContent(metrics)
@@ -91,7 +91,7 @@ struct DictionaryTabView: View {
                 keyboardHeight = 0
             }
             .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in
-                guard let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
+                guard router.tab == .dictionary, let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
                 let overlap = max(0, UIScreen.main.bounds.height - frame.minY)
                 if abs(keyboardHeight - overlap) > 1 { keyboardHeight = overlap }
             }

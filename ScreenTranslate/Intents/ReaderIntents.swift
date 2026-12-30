@@ -79,12 +79,14 @@ struct ReaderSnippet: View {
     let changed: Bool
     let busy: Bool
     let canApply: Bool
+    let isIncomplete: Bool
     let retryTitle: String?
     let original: Bool?
 
     @MainActor init(session: ReaderSession?, picture: UIImage? = nil) {
         self.picture = picture
-        retryTitle = session?.canRetry == true ? (session?.result.hasMissingRows == true ? "重试未译部分" : "重试本机翻译") : nil
+        isIncomplete = session?.result.incomplete == true
+        retryTitle = session?.canRetry == true ? session?.result.recoveryTitle : nil
         supportsImage = session?.supportsImage == true
         comparingPicture = session?.presentation == .sourceImage
         japanese = JapaneseFurigana.isJapanese(target: session?.result.target ?? "")
@@ -103,8 +105,9 @@ struct ReaderSnippet: View {
         if let session {
             let manual = session.pair.source.targetLanguage
             let detected = session.result.sourceChoice?.targetLanguage == nil ? session.result.detectedSource : nil
-            source = "原（" + ((manual ?? detected)?.cardAbbreviation ?? "自动") + "）"
-            sourceLabel = "原文语言，" + (manual.map { "手动指定为" + $0.cardTitle }
+            let mixed = manual == nil && session.result.sourceLanguages == "日语、英语"
+            source = mixed ? "原（日英）" : "原（" + ((manual ?? detected)?.cardAbbreviation ?? "自动") + "）"
+            sourceLabel = mixed ? "原文语言，自动识别为日语和英语" : "原文语言，" + (manual.map { "手动指定为" + $0.cardTitle }
                 ?? detected.map { "自动识别为" + $0.cardTitle } ?? "自动识别，尚未确定")
             target = "译（" + session.pair.target.cardAbbreviation + "）"
             targetLabel = "译文语言，" + session.pair.target.cardTitle
@@ -206,10 +209,14 @@ struct ReaderSnippet: View {
                             choice("取消", "reset")
                         }
                     }
-                    if let retryTitle { choice(retryTitle, "retry") }
+                    if let retryTitle, page == .result {
+                        choice(retryTitle, "retry")
+                            .padding(.vertical, 6).frame(maxWidth: .infinity)
+                            .background(ink.opacity(0.10), in: RoundedRectangle(cornerRadius: 14))
+                    }
                 }
                 if let message { Text(message).font(.caption).foregroundStyle(.secondary) }
-                if original == nil {
+                if original == nil && !isIncomplete {
                     Text(canCopySource ? "原文与译文相同，无需对照。" : "没有可用的原文，无法对照。")
                         .font(.caption).foregroundStyle(.secondary)
                 }

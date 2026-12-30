@@ -12,7 +12,7 @@ struct ScreenTranslateApp: App {
 
     var body: some Scene {
         WindowGroup {
-            RootView(store: store)
+            RootView(store: store, stage: .shared)
                 .onChange(of: scenePhase) { _, phase in
                     if phase == .background { store.finishPendingHistoryClear() }
                     if phase == .active { store.refreshRecent() }
@@ -34,24 +34,29 @@ struct ScreenTranslateApp: App {
 struct RootView: View {
     @ObservedObject var store: SettingsStore
     @ObservedObject private var router = AppRouter.shared
-    @ObservedObject private var splitStage = SplitStageCoordinator.shared
+    // Only the three tabs in this host share geometry. A newly mounted
+    // window must not inherit the previous window's in-flight divider or mask.
+    @StateObject private var splitStage: SplitStageCoordinator
     @Environment(\.readerReduceMotion) private var reduceMotion
 
-    init(store: SettingsStore) { self.store = store }
+    init(store: SettingsStore, stage: SplitStageCoordinator? = nil) {
+        self.store = store
+        _splitStage = StateObject(wrappedValue: stage ?? SplitStageCoordinator())
+    }
 
     /// For tests: 0 is 翻译, 1 is 设置, 2 is 词典.
     init(store: SettingsStore, selection: Int) {
-        self.store = store
+        self.init(store: store)
         AppRouter.shared.tab = selection == 1 ? .settings : (selection == 2 ? .dictionary : .translate)
     }
 
     var body: some View {
         TabView(selection: $router.tab) {
-            DictionaryTabView(store: store)
+            DictionaryTabView(store: store, stage: splitStage)
                 .tabItem { Label("词典", systemImage: "book") }.tag(AppRouter.Tab.dictionary)
-            TranslationView(store: store)
+            TranslationView(store: store, stage: splitStage)
                 .tabItem { Label("翻译", systemImage: "doc.text") }.tag(AppRouter.Tab.translate)
-            SettingsView(store: store)
+            SettingsView(stage: splitStage, store: store)
                 .tabItem { Label("设置", systemImage: "slider.horizontal.3") }.tag(AppRouter.Tab.settings)
         }
         .onChange(of: router.tab) { _, newTab in
@@ -66,10 +71,10 @@ struct RootView: View {
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
             ReaderSession.releaseImages()
         }
-        .alert("语言选择链接已失效", isPresented: $router.invalidReaderLink) {
+        .alert("这次翻译已过期", isPresented: $router.invalidReaderLink) {
             Button("好", role: .cancel) {}
         } message: {
-            Text("请重新读屏，在五分钟内打开最新结果，并选择已开启的语言。")
+            Text("请重新截屏翻译，并在五分钟内打开最新结果。")
         }
         .alert("截图已过期，请重新读屏", isPresented: $router.imageExpired) { Button("好") {} }
         .sheet(item: $router.reader) { session in

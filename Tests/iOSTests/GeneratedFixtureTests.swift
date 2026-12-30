@@ -128,7 +128,7 @@ final class GeneratedFixtureTests: XCTestCase {
         XCTAssertLessThanOrEqual(stats["width"] as! Double, stats["viewport"] as! Double + 1)
         XCTAssertEqual((stats["cells"] as! [[String]])[1], ["成人票", "2", "¥4,800"])
         XCTAssertEqual(stats["ending"] as? String, "最后一行：不可再次入场。")
-        let screenshot = try await view.takeSnapshot(configuration: nil)
+        let screenshot = try await view.readerSnapshotAfterFade()
         let attachment = XCTAttachment(image: screenshot)
         attachment.name = "三列表格大字体320宽排版-1.9.1"; attachment.lifetime = .keepAlways; add(attachment)
     }

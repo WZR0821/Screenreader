@@ -20,6 +20,9 @@ enum TranslationDocument {
             <div class="choices"><span>\(inPlace ? "在本页重译，仅本次生效" : "点选后打开读屏重译，仅本次生效")</span>\(targets)<a href="\(base)">指定原文和译文语言</a></div></div>
             """
         } ?? ""
+        let recoveryLink = result.incomplete && !inPlace ? readerID.map {
+            "<p class=\"reader-warning\"><a href=\"screenreader-translate://reader/\($0.uuidString)\">在读屏中继续翻译</a></p>"
+        } ?? "" : ""
         let reader = settings.reader
         let japanese = JapaneseFurigana.isJapanese(target: result.target)
         // 3.0.0 (52): routine remarks (a changed target, unclear characters) are not
@@ -318,7 +321,7 @@ enum TranslationDocument {
         \(Self.entrance)
         \(appearance)
         \(imageContent.isEmpty ? "" : ImageTranslationDocument.css)
-        </style></head><body><div class="reader">\(header)<div lang="zh-Hans">\(targetNote)\(warning)</div>\(imageContent)<main\(screenClass)>\(content)</main>\(originalSection)\(footer.map { "<p class=\"reader-footer\" lang=\"zh-Hans\">\(escaped($0))</p>" } ?? "")</div></body></html>
+        </style></head><body><div class="reader">\(header)<div lang="zh-Hans">\(targetNote)\(warning)\(recoveryLink)</div>\(imageContent)<main\(screenClass)>\(content)</main>\(originalSection)\(footer.map { "<p class=\"reader-footer\" lang=\"zh-Hans\">\(escaped($0))</p>" } ?? "")</div></body></html>
         """
         return Data(document.utf8)
     }

@@ -365,6 +365,9 @@ struct OCRService {
         }
         try Task.checkCancellation()
         for index in lines.indices {
+            if japaneseContext && language == .automatic {
+                OCRIsolatedGlyphs.reviewName(&lines[index], image: image)
+            }
             OCRIsolatedGlyphs.reviewClosingQuote(&lines[index], image: image)
             OCRIsolatedGlyphs.reviewFilename(&lines[index], image: image)
         }

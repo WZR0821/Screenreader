@@ -185,7 +185,7 @@ final class Release134IntegrationTests: XCTestCase {
         XCTAssertLessThan(value("noteHeight"), 24, "One line at 390 pt")
         XCTAssertLessThanOrEqual(value("width"), value("viewport"))
         XCTAssertEqual(layout["font"] as? String, "13px")
-        let screenshot = try await view.takeSnapshot(configuration: nil)
+        let screenshot = try await view.readerSnapshotAfterFade()
         let attachment = XCTAttachment(image: screenshot); attachment.name = "1.3.4-全文窗口里的改译说明"
         attachment.lifetime = .keepAlways; add(attachment)
     }

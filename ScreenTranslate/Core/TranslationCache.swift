@@ -1,6 +1,32 @@
 import Foundation
 import CryptoKit
 
+/// Issued on the main actor. Cache actors check the same ticket at the
+/// write itself, without suspending between the check and the mutation.
+final class ScreenshotGate: @unchecked Sendable {
+    static let shared = ScreenshotGate()
+    private let lock = NSLock()
+    private var current = UUID()
+
+    @MainActor @discardableResult func advance() -> UUID {
+        lock.lock(); defer { lock.unlock() }
+        current = UUID()
+        return current
+    }
+
+    func accepts(_ ticket: UUID?) -> Bool {
+        guard let ticket else { return true }
+        lock.lock(); defer { lock.unlock() }
+        return ticket == current
+    }
+
+    func commit(_ ticket: UUID?, _ write: () -> Void) {
+        guard let ticket else { write(); return }
+        lock.lock(); defer { lock.unlock() }
+        if current == ticket { write() }
+    }
+}
+
 /// Bounded, process-local cache. No screenshots, credentials or cache files are stored.
 actor TranslationCache {
     struct Statistics: Equatable, Sendable {
@@ -24,8 +50,9 @@ actor TranslationCache {
                     readingBlocks: [ReadingBlock]?, fromImageText: Bool, engine: String = "api") throws -> String {
         let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
         if engine == "AppleTranslation" {
-            return digest(try encoder.encode(["version": "AppleTranslation-3", "engine": engine,
+            return digest(try encoder.encode(["version": "AppleTranslation-5", "engine": engine,
                 "text": text, "source": settings.source.rawValue, "target": settings.target.rawValue,
+                "enabled": settings.enabledLanguages.map(\.rawValue).joined(separator: ","), "fixed": String(settings.keepChineseTarget),
                 "mode": settings.mode.rawValue, "image": String(fromImageText),
                 "blocks": String(decoding: try encoder.encode(readingBlocks), as: UTF8.self)]))
         }
@@ -34,7 +61,8 @@ actor TranslationCache {
         let blocks = String(decoding: try encoder.encode(readingBlocks), as: UTF8.self)
         let identity = ["version": TranslationPrompts.revision, "engine": engine, "text": text, "blocks": blocks,
             "provider": settings.activeID, "configuration": config, "source": settings.source.rawValue,
-            "target": settings.target.rawValue, "mode": settings.mode.rawValue, "tone": settings.tone.rawValue,
+            "target": settings.target.rawValue, "fixed": String(settings.keepChineseTarget),
+            "mode": settings.mode.rawValue, "tone": settings.tone.rawValue,
             "prompt": settings.customPrompt, "glossary": settings.glossary, "fromImage": String(fromImageText),
             // 2.3: a translation drawn on the picture is asked to stay short.
             "overlay": String(settings.imageOverlay),
@@ -53,15 +81,18 @@ actor TranslationCache {
     }
 
     func insert(_ output: TranslationOutput, for key: String, now: TimeInterval = ProcessInfo.processInfo.systemUptime,
-                generation expected: Int? = nil) {
+                generation expected: Int? = nil, screenshotTicket: UUID? = nil) {
         guard expected == nil || expected == generation else { return }
         expire(now: now)
-        guard !output.text.isEmpty, output.blocks?.contains(where: { $0.untranslated == true }) != true,
+        guard !output.text.isEmpty, !output.unverifiedCoverage,
+              output.blocks?.contains(where: { $0.untranslated == true }) != true,
               let data = try? JSONEncoder().encode(output.blocks), capacity > 0 else { return }
         let size = output.text.utf8.count + data.count + (output.warning?.utf8.count ?? 0) + (output.engine?.utf8.count ?? 0)
         guard size <= byteLimit else { return }
-        sequence += 1
-        entries[key] = Entry(output: output, created: now, access: sequence, bytes: size)
+        ScreenshotGate.shared.commit(screenshotTicket) {
+            sequence += 1
+            entries[key] = Entry(output: output, created: now, access: sequence, bytes: size)
+        }
         while entries.count > capacity || entries.values.reduce(0, { $0 + $1.bytes }) > byteLimit {
             guard let oldest = entries.min(by: { $0.value.access < $1.value.access })?.key else { break }
             entries.removeValue(forKey: oldest)

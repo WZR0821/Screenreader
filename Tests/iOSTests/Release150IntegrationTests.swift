@@ -92,7 +92,7 @@ final class Release150IntegrationTests: XCTestCase {
             && c.getBoundingClientRect().top < r.children[i - 1].getBoundingClientRect().bottom - 1)).length,
           styled: document.querySelectorAll('main [style*="text-align"], main [style*="font-size"]').length}))()
         """) as! [String: Any]
-        let image = try await view.takeSnapshot(configuration: nil)
+        let image = try await view.readerSnapshotAfterFade()
         let attachment = XCTAttachment(image: image); attachment.name = name; attachment.lifetime = .keepAlways; add(attachment)
         let page = XCTAttachment(data: html, uniformTypeIdentifier: "public.html"); page.name = name + ".html"; page.lifetime = .keepAlways; add(page)
         return stats

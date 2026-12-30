@@ -15,11 +15,11 @@ struct TranslationView: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @ObservedObject var store: SettingsStore
     @ObservedObject private var router = AppRouter.shared
-    @ObservedObject private var stage = SplitStageCoordinator.shared
+    @ObservedObject private var stage: SplitStageCoordinator
     @StateObject private var model: TranslationViewModel
     @StateObject private var quick: QuickTranslator
     @StateObject private var imageModule: ImageModuleModel
-    @StateObject private var wordPairs = WordPairController()
+    @StateObject private var wordPairs: WordPairController
     @State private var previewLifecycle = TranslationPreviewLifecycle()
 
     @State private var module: AppModule
@@ -114,8 +114,10 @@ struct TranslationView: View {
         let image: Image
     }
 
-    init(store: SettingsStore) {
+    init(store: SettingsStore, stage: SplitStageCoordinator = .shared) {
         self.store = store
+        self.stage = stage
+        _wordPairs = StateObject(wrappedValue: WordPairController(stage: stage))
         let model = TranslationViewModel(store: store)
         #if DEBUG
         if DebugFixtures.enabled && ProcessInfo.processInfo.arguments.contains("--fixture-image") {
@@ -125,7 +127,7 @@ struct TranslationView: View {
         _model = StateObject(wrappedValue: model)
         _quick = StateObject(wrappedValue: QuickTranslator(store: store))
         _imageModule = StateObject(wrappedValue: ImageModuleModel(store: store, pipeline: model.pipeline))
-        let hasKey = !store.apiKey(for: store.settings.activeID).isEmpty
+        let hasKey = store.activeKeyConfigured
         var opening = store.settings.openingModule(hasAIKey: hasKey)
         #if DEBUG
         if let argument = ProcessInfo.processInfo.arguments.first(where: { $0.hasPrefix("--fixture-module=") }),
@@ -138,7 +140,7 @@ struct TranslationView: View {
 
     private var hasText: Bool { !model.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     private var hasContent: Bool { model.imageData != nil || !model.text.isEmpty }
-    private var hasAIKey: Bool { !store.apiKey(for: store.settings.activeID).isEmpty }
+    private var hasAIKey: Bool { store.activeKeyConfigured }
 
     private var activeResult: TranslationResult? {
         switch module {
@@ -161,10 +163,15 @@ struct TranslationView: View {
         }
     }
 
+    private var editorLanguages: AppSettings {
+        module == .image ? imageModule.languageSettings : store.settings
+    }
+
     /// Detected source language when automatic recognition is active.
     private var detectedSourceLanguage: TargetLanguage? {
-        if let explicit = store.settings.source.targetLanguage { return explicit }
+        if let explicit = editorLanguages.source.targetLanguage { return explicit }
         if let resultDetected = activeResult?.detectedSource { return resultDetected }
+        if module == .image { return imageModule.detectedSourceLanguage }
         if module == .quick, let jobSource = quick.job?.source { return jobSource }
         let trimmed = model.text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
@@ -180,6 +187,7 @@ struct TranslationView: View {
 
     private var effectiveTargetLanguage: TargetLanguage {
         if let resultTarget = activeResult?.resolvedTarget { return resultTarget }
+        if module == .image { return editorLanguages.target }
         if module == .quick, let jobTarget = quick.job?.target { return jobTarget }
         if hasText {
             return model.targetResolution(store.settings).settings.target
@@ -188,13 +196,15 @@ struct TranslationView: View {
     }
 
     private var sourceHeaderLabel: String {
-        if let explicit = store.settings.source.targetLanguage { return explicit.title }
+        if let explicit = editorLanguages.source.targetLanguage { return explicit.title }
+        if let result = activeResult, result.sourceChoice == .automatic, result.sourceLanguages.contains("、"),
+           result.resolvedTarget == .simplifiedChinese { return result.sourceLanguages }
         if let detected = detectedSourceLanguage { return detected.title }
         return "自动识别"
     }
 
     private var showAutoBadge: Bool {
-        store.settings.source == .automatic && detectedSourceLanguage != nil
+        editorLanguages.source == .automatic && detectedSourceLanguage != nil
     }
 
     private var isTargetJapanese: Bool {
@@ -316,7 +326,7 @@ struct TranslationView: View {
                 suppressModuleChangeSideEffect = true
                 module = .image
             }
-            openInlineImage(request.data)
+            openInlineImage(request.data, languages: request.actionLanguages, ticket: request.screenshotTicket)
         }
     }
 
@@ -325,7 +335,7 @@ struct TranslationView: View {
     }
 
     private var splitBase: some View {
-        SplitStageView(tab: .translate, customSplitLayer: module == .image,
+        SplitStageView(stage: stage, tab: .translate, customSplitLayer: module == .image,
                        stopMotion: reduceMotion ? nil : stopMotion) { metrics in
             if module == .image {
                 imageModeLayers(metrics)
@@ -422,8 +432,9 @@ struct TranslationView: View {
             .onChange(of: quick.status) { _, newStatus in
                 handleQuickStatusChanged(newStatus)
             }
-            .onChange(of: imageModule.result?.id) { _, newID in
-                guard module == .image, let newID, newID != lastSweptImageResultID else { return }
+            .onChange(of: imageModule.result?.date) { _, _ in
+                // Successful direction changes retain the history ID.
+                guard module == .image, let newID = imageModule.result?.id, newID != lastSweptImageResultID else { return }
                 lastSweptImageResultID = newID
                 performImageFirstSweep()
             }
@@ -465,6 +476,10 @@ struct TranslationView: View {
     private var observingSettingsB: some View {
         observingSettingsA
             .onChange(of: store.settings.smartTarget) { _, _ in model.invalidateTranslation() }
+            .onChange(of: store.settings.keepChineseTarget) { _, _ in
+                model.invalidateTranslation()
+                if module == .quick { quick.reset() }
+            }
             .onChange(of: store.settings.languagePriority) { _, _ in
                 if isHandledLanguageSnapshot() { return }
                 handledLanguageSnapshot = nil
@@ -517,7 +532,7 @@ struct TranslationView: View {
             .onDisappear {
                 interruptStop()
                 quick.recordIfNeeded()
-                if quick.status == .translating { quick.reset() }
+                if quick.status == .translating && router.tab == .translate { quick.reset() }
                 wordPairs.clear()
             }
     }
@@ -546,6 +561,7 @@ struct TranslationView: View {
                 LanguagePickerSheet(
                     store: store,
                     detectedSource: detectedSourceLanguage,
+                    actionLanguages: module == .image ? imageModule.actionLanguages : nil,
                     hasInputText: hasText,
                     onCommit: { newSource, newTarget in
                         handleLanguageSelection(source: newSource, target: newTarget)
@@ -634,10 +650,9 @@ struct TranslationView: View {
             if let result = imageModule.result {
                 NavigationStack {
                     ScrollView {
-                        ResultContent(result: result, store: store, compactHeading: true, isWorking: imageModule.busy,
-                            onRetranslate: { retranslateImageAfterReader = true; showImageReader = false },
-                            sourceImageData: imageModule.data, direction: imageModule.direction,
-                            onLanguageChange: { try imageModule.applyReview($1, expected: $0) })
+                        ResultContent.imageReader(result, model: imageModule, store: store) {
+                            retranslateImageAfterReader = true; showImageReader = false
+                        }
                             .padding(20)
                     }.pageBackground(Theme.canvas).navigationTitle("阅读").navigationBarTitleDisplayMode(.inline)
                         .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { showImageReader = false } } }
@@ -1229,7 +1244,7 @@ struct TranslationView: View {
                         image: image,
                         pixels: imageModule.pixels,
                         items: imageModule.result.map { ImageTranslationLayout.items(in: $0) } ?? [],
-                        original: imageModule.result == nil || imageModule.activeScan != nil,
+                        original: imageModule.result == nil,
                         reader: store.settings.reader,
                         target: imageModule.result?.target ?? "",
                         enabled: !imageModule.busy,
@@ -1265,7 +1280,7 @@ struct TranslationView: View {
                     // Translating: 55% dark veil revealing lit recognized text boxes + StageWords 「正在翻译」
                     if imageModule.busy && !imageModule.provisional {
                         let isReading = imageModule.showsReading(reduceMotion: reduceMotion)
-                        let srcLang = store.settings.source.targetLanguage ?? imageModule.detectedSourceLanguage
+                        let srcLang = editorLanguages.source.targetLanguage ?? imageModule.detectedSourceLanguage
                         let words = StageWordsCatalog.pair(for: isReading ? .readingText : .translating, sourceLanguage: srcLang)
                         // The moving 82% veil is clipped to the actual photo in the zoom canvas.
                         let outerOpacity: Double = imageModule.activeScan == nil ? 0.55 : 0
@@ -1561,7 +1576,7 @@ struct TranslationView: View {
             DragGesture(minimumDistance: 0, coordinateSpace: .global)
                 .onChanged { value in
                     if dragStartY == nil {
-                        dragStartY = stage.lineY
+                        dragStartY = stage.displayedY
                         swapAllowedAtTouchDown = canSwapLanguages
                         #if DEBUG
                         if DebugFixtures.batchedQuick { DebugFixtures.quickDividerDown() }
@@ -1672,8 +1687,9 @@ struct TranslationView: View {
                         }
                         if let data = imageModule.data {
                             Button("重试") {
-                                if imageModule.image == nil { imageModule.open(data, direction: model.textDirection) }
-                                else { imageModule.translate(force: true) }
+                                if imageModule.image == nil {
+                                    imageModule.open(data, direction: imageModule.direction, languages: imageModule.actionLanguages)
+                                } else { imageModule.retry() }
                             }
                             .buttonStyle(.bordered).controlSize(.small)
                             .accessibilityIdentifier("retryImageModule")
@@ -1706,7 +1722,7 @@ struct TranslationView: View {
             }
 
             if imageModule.result?.hasMissingRows == true && imageModule.result?.localRecovery != .changeLanguage && !imageModule.busy {
-                Button("重试未译部分") { imageModule.retryMissing() }
+                Button(imageModule.result?.needsLanguagePack == true ? "准备语言包并续译" : "重试未译部分") { imageModule.retryMissing() }
                     .font(.caption.weight(.semibold))
             }
 
@@ -2172,7 +2188,19 @@ struct TranslationView: View {
 
     private func handleTabChanged(from oldTab: AppRouter.Tab, to newTab: AppRouter.Tab) {
         if oldTab == .translate && newTab != .translate {
+            if keyboardHeight > 0 {
+                keyboardHeight = 0
+                stage.recordDesiredY(currentRestingY(), for: .translate)
+            }
             interruptStop()
+            if sweepCleanupTask != nil {
+                sweepCleanupTask?.cancel()
+                sweepCleanupTask = nil
+                if !isTextBusy {
+                    transition.completeSweepCleanup()
+                    showKnob = true
+                }
+            }
             transition.handleLeftTranslateTab()
             stage.preferDarkTabBar = false
             return
@@ -2185,22 +2213,18 @@ struct TranslationView: View {
             isImageTransitionBusy: isImageBusy,
             at: Date().timeIntervalSinceReferenceDate,
             reduceMotion: reduceMotion,
-            isLineDisplaced: stage.isLineDisplaced(from: targetY)
+            // The previous tab's divider is a valid starting position.
+            isLineDisplaced: stage.holdLowerAtY != nil
         )
         syncTabBarAppearance()
         switch action {
         case .lowerToFullScreenDark:
-            stage.recordDesiredY(targetY, for: .translate)
             showKnob = false
-            stage.setImmediate(stage.screenSize.height, for: .translate, activeTab: router.tab, rememberAsDesired: false, holdLowerAt: targetY)
-            stage.setPersistentGlow(true, reason: "translating")
-        case .restoreToRest(let fadeWords):
+            stage.resumeBusyTranslation(rest: targetY, reduceMotion: reduceMotion)
+        case .restoreToRest:
             stage.setPersistentGlow(false, reason: "translating")
-            if fadeWords && !reduceMotion {
-                stage.move(to: targetY, for: .translate, activeTab: router.tab, duration: 0.32, glow: false, reduceMotion: false)
-            } else {
-                stage.setImmediate(targetY, for: .translate, activeTab: router.tab, rememberAsDesired: true, holdLowerAt: nil)
-            }
+            stage.setDesiredY(targetY, for: .translate, activeTab: router.tab, animated: true,
+                              duration: TabDividerMotion.duration, reduceMotion: reduceMotion)
             showKnob = true
         case .none, .sweepToRest, .recordRestInBackground:
             if isTextBusy && !showStageWords && stageDelayTask == nil {
@@ -2518,9 +2542,14 @@ struct TranslationView: View {
     }
 
     private func handleLanguageSelection(source: SourceLanguage, target: TargetLanguage) {
-        let oldSource = store.settings.source
-        let oldTarget = store.settings.target
+        let oldSource = editorLanguages.source
+        let oldTarget = editorLanguages.target
         guard oldSource != source || oldTarget != target else { return }
+        if module == .image, imageModule.actionLanguages != nil {
+            imageModule.selectActionLanguages(source: source, target: target)
+            lastSweptImageResultID = nil
+            return
+        }
         // Publishing the new settings synchronously retires the old stream.
         // Decide whether to restart while its state is still available.
         let replacingStream = module == .ai && model.isTranslating
@@ -2610,11 +2639,11 @@ struct TranslationView: View {
         }
     }
 
-    private func openInlineImage(_ data: Data) {
+    private func openInlineImage(_ data: Data, languages: ActionLanguages? = nil, ticket: UUID? = nil) {
         lastSweptImageResultID = nil
         let topY = SplitLineMetrics.imageTopY(topInset: stage.topInset)
         stage.setDesiredY(topY, for: .translate, activeTab: router.tab, animated: true, duration: 0.42, reduceMotion: reduceMotion)
-        imageModule.open(data, direction: model.textDirection)
+        imageModule.open(data, direction: model.textDirection, languages: languages, ticket: ticket)
     }
 
     private func switchToImageWithCurrentData() {
@@ -2730,6 +2759,7 @@ struct TranslationView: View {
            job.text == trimmed,
            job.origin == (model.imageData == nil ? .keyboard : .external),
            job.settings.smartTarget == store.settings.smartTarget,
+           job.settings.keepChineseTarget == store.settings.keepChineseTarget,
            job.settings.languagePriority == store.settings.languagePriority,
            job.settings.source == store.settings.source,
            job.settings.enabledLanguages == store.settings.enabledLanguages,
@@ -2737,6 +2767,7 @@ struct TranslationView: View {
             return
         }
         if let job = quick.job, job.text != trimmed
+            || job.settings.keepChineseTarget != store.settings.keepChineseTarget
             || job.settings.source != store.settings.source || job.settings.enabledLanguages != store.settings.enabledLanguages
             || job.target != store.settings.resolvingTarget(for: model.text, origin: job.origin).settings.target {
             quick.reset()
@@ -2804,9 +2835,9 @@ struct TranslationView: View {
     }
 
     private func updateKeyboardHeight(_ newHeight: CGFloat) {
-        guard abs(keyboardHeight - newHeight) > 1 else { return }
+        guard router.tab == .translate, module != .image,
+              abs(keyboardHeight - newHeight) > 1 else { return }
         keyboardHeight = newHeight
-        guard router.tab == .translate, module != .image else { return }
         let target = currentRestingY()
         stage.setDesiredY(target, for: .translate, activeTab: router.tab, animated: true, duration: 0.28, reduceMotion: reduceMotion)
     }
@@ -2836,11 +2867,12 @@ private struct QuickInput: Equatable {
     var text: String
     var module: AppModule
     var source: SourceLanguage, target: TargetLanguage
-    var priority: [TargetLanguage], smart: Bool, enabled: [TargetLanguage]
+    var priority: [TargetLanguage], smart: Bool, keepChinese: Bool, enabled: [TargetLanguage]
     var image: Bool
     init(text: String, module: AppModule, settings: AppSettings, image: Bool) {
         self.text = text; self.module = module; source = settings.source; target = settings.target
         priority = settings.languagePriority; smart = settings.smartTarget; enabled = settings.enabledLanguages
+        keepChinese = settings.keepChineseTarget
         self.image = image
     }
 }

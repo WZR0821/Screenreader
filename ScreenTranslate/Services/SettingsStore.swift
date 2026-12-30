@@ -21,6 +21,15 @@ final class SettingsStore: ObservableObject {
     /// Provider entries that have an API key. Filled by `refreshKeys()`, which
     /// the settings pages call; nothing reads the keychain at launch.
     @Published private(set) var keyedIDs: Set<String> = []
+    // This is a view hint only. Translation always reads the actual credential.
+    private var keyHint: (id: String, configured: Bool)?
+    var activeKeyConfigured: Bool {
+        let id = settings.activeID
+        if keyHint?.id == id, let hint = keyHint { return hint.configured }
+        let configured = !apiKey(for: id).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        keyHint = (id, configured)
+        return configured
+    }
     var recentResult: TranslationResult? { history.first }
 
     // Only the visible list changes during the grace period. Cold launches
@@ -126,9 +135,11 @@ final class SettingsStore: ObservableObject {
         ids.insert(settings.activeID)
         do {
             let keyed = try ids.filter { try !keychain.read(account: $0).isEmpty }
+            keyHint = (settings.activeID, keyed.contains(settings.activeID))
             if keyed != keyedIDs { keyedIDs = keyed }
             if keychainUnavailable { keychainUnavailable = false }
         } catch {
+            keyHint = nil
             if !keychainUnavailable { keychainUnavailable = true }
         }
     }
@@ -186,6 +197,15 @@ final class SettingsStore: ObservableObject {
         history = updated
     }
 
+    // A review made in history can be newer than the still-open picture.
+    // A local edit whose disk write failed takes precedence over its old row.
+    func newerReview(of visible: TranslationResult) -> TranslationResult? {
+        guard unsaved?.visible != visible,
+              let saved = history.first(where: { $0.id == visible.id }),
+              saved != visible, saved.preservesReaderText else { return nil }
+        return saved
+    }
+
     /// Revisions replace the existing row, without reviving a deleted record.
     @discardableResult
     func replaceRecordedResult(_ expected: TranslationResult, with replacement: TranslationResult) throws -> Bool {
@@ -202,8 +222,16 @@ final class SettingsStore: ObservableObject {
     }
 
     /// Apply the same version and persistence rules in every reader.
-    func commitRevision(_ replacement: TranslationResult, replacing expected: TranslationResult) throws -> TranslationResult {
+    func commitRevision(_ replacement: TranslationResult, replacing expected: TranslationResult,
+                        fromReader: Bool = false) throws -> TranslationResult {
         guard replacement.id == expected.id else { throw TranslationError.reviewConflict }
+        // Reject before changing either the visible revision or the retry
+        // baseline. A partially repaired document can still be repaired in steps.
+        if fromReader || expected.module == .image || expected.imageMode != nil || replacement.manuallyTranslated == true,
+           !expected.incomplete, replacement.incomplete || replacement.translated.allSatisfy(\.isWhitespace) {
+            let reason = ProfessionalLayout.numberMismatchWarning(for: replacement.blocks ?? [])
+            throw ReaderRetranslation.Notice(message: (reason ?? "") + "本次重译未完成，已保留上次完整译文。请重试或取消修改。")
+        }
         var result = replacement
         let previous = unsaved?.visible == expected ? unsaved?.persisted ?? expected : expected
         if result.incomplete {

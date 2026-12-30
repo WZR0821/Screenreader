@@ -26,6 +26,14 @@ enum DebugFixtures {
         let suite = "ScreenTranslate.UITest"
         let defaults = UserDefaults(suiteName: suite)!
         defaults.removePersistentDomain(forName: suite)
+        // A system snippet can retry several network calls internally. Keep
+        // replying with blanks until the UI test has seen the retry button.
+        if ProcessInfo.processInfo.arguments.contains("--fixture-card-empty") {
+            var token: Int32 = -1
+            notify_register_dispatch("com.raydon.ScreenTranslate.uitest.card.resume", &token, .main) { _ in
+                UserDefaults(suiteName: "ScreenTranslate.UITest")?.set(true, forKey: "resumeCardReplies")
+            }
+        }
         Task { await TranslationPipeline.clearCaches() }
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("ScreenTranslate.UITest")
         try? FileManager.default.removeItem(at: directory)
@@ -339,6 +347,8 @@ enum DebugFixtures {
         }
     }
 
+    @MainActor private static var cardImageIndex = 0
+
     @MainActor static func image() -> Data {
         if ProcessInfo.processInfo.arguments.contains("--fixture-card-layout") {
             let format = UIGraphicsImageRendererFormat(); format.scale = 1
@@ -349,6 +359,15 @@ enum DebugFixtures {
                         (cell as NSString).draw(at: CGPoint(x: 55 + column * 930 / cells.count, y: y),
                             withAttributes: [.font: UIFont.systemFont(ofSize: 36), .foregroundColor: UIColor.black])
                     }
+                }
+                if ProcessInfo.processInfo.arguments.contains("--fixture-card-series") {
+                    let pages = [["Breakfast menu", "Freshly made every morning."],
+                                 ["Drinks", "Orange juice"], ["Information", "Order before 11:30."]]
+                    let page = pages[cardImageIndex % pages.count]
+                    cardImageIndex += 1
+                    row([page[0]], y: 90)
+                    row([page[1]], y: 170)
+                    return
                 }
                 row(["Breakfast menu"], y: 90)
                 row(["Freshly made every morning."], y: 155)
@@ -494,6 +513,24 @@ private final class DebugFixtureURLProtocol: URLProtocol, @unchecked Sendable {
             var translated = prompt.contains("Translate every part into Japanese") || prompt.contains("scene in Japanese") ? "こんにちは、世界。これは確認用の翻訳です。"
                 : prompt.contains("Translate every part into English") || prompt.contains("scene in English") ? "Hello, world. This is a verified translation."
                 : "你好，世界。这是一次经过验证的翻译。"
+            if ProcessInfo.processInfo.arguments.contains("--fixture-checkout-paste") {
+                let input = (body?["messages"] as? [[String: Any]])?.last?["content"] as? String
+                if input == "数量  2  在庫  7\n\n購入手続きへ / Checkout",
+                   prompt.contains("Translate every part into Simplified Chinese"),
+                   prompt.contains("Detect the language of each part") {
+                    translated = "数量 2 库存 7\n去结算"
+                } else { status = 400 }
+            }
+            if ProcessInfo.processInfo.arguments.contains("--fixture-caption-paste") {
+                let captions = ["パスワードをお忘れの方 / Forgot password": "忘记密码",
+                                "詳細はこちら / See details": "查看详情", "お会計 / Bill": "结账"]
+                if let input = (body?["messages"] as? [[String: Any]])?.last?["content"] as? String,
+                   let reply = captions[input],
+                   prompt.contains("Translate every part into Simplified Chinese"),
+                   prompt.contains("Detect the language of each part") {
+                    translated = reply
+                } else { status = 400 }
+            }
             if prompt.contains("VISION MODE:") { translated = "蓝色杯子。\n\n画面大意：白色背景上放着一个蓝色杯子。" }
             if prompt.contains("VISION MODE:"), ProcessInfo.processInfo.arguments.contains("--fixture-japanese") {
                 translated = "文字大意\n午餐菜单，套餐含税价1,100日元。\n• 咖啡：450日元（含税）\n• 红茶：400日元（含税）\n\n数量1。仅限会员使用，优惠券不可叠加。如需去除其中任一种配料，将不加酱汁。\n\n画面大意\n餐饮下单页面，可选择饮料和数量，然后加入购物车。"
@@ -558,6 +595,10 @@ private final class DebugFixtureURLProtocol: URLProtocol, @unchecked Sendable {
                 translated = pieces.map { id, source in
                     "[\(id)] " + fixtureText(id: id, source: source, isLast: id == pieces.last?.0, translated: translated)
                 }.joined(separator: "\n")
+            }
+            if ProcessInfo.processInfo.arguments.contains("--fixture-card-empty"),
+               UserDefaults(suiteName: "ScreenTranslate.UITest")?.bool(forKey: "resumeCardReplies") != true {
+                translated = "  "
             }
             let data = try! JSONSerialization.data(withJSONObject: ["choices": [["message": ["content": translated], "finish_reason": "stop"]]])
             text = String(decoding: data, as: UTF8.self)

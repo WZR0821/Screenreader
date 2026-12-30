@@ -240,8 +240,8 @@ final class Release134Tests: XCTestCase {
         let resolvedKey = try TranslationCache.key(text: "这个东西多少钱？", settings: resolved, apiKey: "k",
                                                    readingBlocks: nil, fromImageText: false)
         XCTAssertNotEqual(selectedKey, resolvedKey, "A Chinese reply cached earlier must not come back as the Japanese one")
-        // The prompts themselves did not change, so translations cached by 1.3.3 stay valid.
-        XCTAssertEqual(TranslationPrompts.revision, "2026-11-screenreader-1.3.3-b31")
+        // The mixed-language instruction must expire translations made with the old prompt.
+        XCTAssertEqual(TranslationPrompts.revision, "2026-11-screenreader-1.3.3-b31+mixed-20261228")
     }
 
     // MARK: Saved settings and records

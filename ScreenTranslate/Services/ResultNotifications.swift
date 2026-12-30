@@ -14,6 +14,7 @@ enum ResultNotifications {
     static let identifier = "screenreader.action.result"
     static let thread = "screenreader.action"
     static let resultKey = "resultID"
+    static let recoveryKey = "recoverySession"
     /// The banner shows a few lines; pressing it shows much more, but a very
     /// long page reads better in the app.
     static let bodyLimit = 1_200
@@ -68,22 +69,30 @@ enum ResultNotifications {
         return cut.trimmingCharacters(in: .whitespacesAndNewlines) + "…" + (more ? "\n（点开读屏看全文）" : "")
     }
 
-    static func post(_ result: TranslationResult, saved: Bool) async throws {
-        try await post(content(for: result, saved: saved))
+    static func post(_ result: TranslationResult, saved: Bool, image: Data? = nil, ticket: UUID? = nil) async throws {
+        let message = content(for: result, saved: saved)
+        if result.incomplete {
+            let token = try await ReaderSession.presentScreenshot(ticket, result: result, image: image, store: .shared, resultCard: false).id
+            message.title = "读屏 · 翻译未完成"
+            message.body = "已保留原文。轻点打开读屏，继续翻译。"
+            message.userInfo = [recoveryKey: token.uuidString]
+        }
+        try await post(message, ticket: ticket)
     }
 
     /// A notice instead of a translation (a language that is not turned on).
-    static func post(notice: String) async throws {
+    static func post(notice: String, ticket: UUID? = nil) async throws {
         let content = UNMutableNotificationContent()
         content.title = "读屏"
         content.body = notice
         content.threadIdentifier = thread
-        try await post(content)
+        try await post(content, ticket: ticket)
     }
 
-    private static func post(_ content: UNMutableNotificationContent) async throws {
+    private static func post(_ content: UNMutableNotificationContent, ticket: UUID? = nil) async throws {
         let center = UNUserNotificationCenter.current()
         guard await canShow() else { throw TranslationError.notificationsOff }
+        try await ReaderSession.requireScreenshot(ticket)
         center.removeDeliveredNotifications(withIdentifiers: [identifier])
         try await center.add(UNNotificationRequest(identifier: identifier, content: content, trigger: nil))
     }
@@ -105,10 +114,14 @@ final class NotificationRouting: NSObject, UNUserNotificationCenterDelegate, UIA
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
                                             withCompletionHandler completionHandler: @escaping @Sendable () -> Void) {
+        let recovery = response.notification.request.content.userInfo[ResultNotifications.recoveryKey] as? String
         let value = response.notification.request.content.userInfo[ResultNotifications.resultKey] as? String
         let id = value.flatMap(UUID.init(uuidString:))
         Task { @MainActor in
-            AppRouter.shared.openResult(id)
+            if let recovery {
+                if let session = ReaderSession.find(recovery) { AppRouter.shared.openReader(session) }
+                else { AppRouter.shared.invalidReaderLink = true }
+            } else { AppRouter.shared.openResult(id) }
             completionHandler()
         }
     }

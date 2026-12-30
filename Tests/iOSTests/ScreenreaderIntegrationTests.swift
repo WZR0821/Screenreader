@@ -1,4 +1,5 @@
 import XCTest
+import UIKit
 import WebKit
 @testable import ScreenTranslate
 
@@ -98,7 +99,7 @@ final class RefinementReaderTests: XCTestCase {
         XCTAssertEqual(stats["price"] as? String, "¥1,100")
         XCTAssertEqual(stats["last"] as? String, "Final note: no substitutions.")
         XCTAssertTrue((stats["paragraphs"] as! [String]).contains("1.5 kg · 2026/10/06 · Thanks ❤️"))
-        let image = try await view.takeSnapshot(configuration: nil)
+        let image = try await view.readerSnapshotAfterFade()
         let attachment = XCTAttachment(image: image); attachment.name = "build17-English-reader-320-large"; attachment.lifetime = .keepAlways; add(attachment)
     }
 }
@@ -106,4 +107,59 @@ private final class RefinementReaderObserver: NSObject, WKNavigationDelegate {
     let done: () -> Void
     init(_ done: @escaping () -> Void) { self.done = done }
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { done() }
+}
+
+extension WKWebView {
+    // A detached web view can report the correct DOM geometry but never
+    // present the first frame of a reader-in animation. Host it only for
+    // capture, after the existing checks, without making it the key window.
+    @MainActor
+    func readerSnapshotAfterFade(file: StaticString = #filePath, line: UInt = #line) async throws -> UIImage {
+        var host: UIWindow?
+        if window == nil {
+            XCTAssertNil(superview, file: file, line: line)
+            let scene = try XCTUnwrap(UIApplication.shared.connectedScenes
+                .compactMap { $0 as? UIWindowScene }.first { $0.activationState == .foregroundActive })
+            let container = UIWindow(windowScene: scene)
+            container.frame = CGRect(origin: .zero, size: bounds.size)
+            let controller = UIViewController()
+            container.rootViewController = controller
+            controller.view.addSubview(self)
+            container.isHidden = false
+            host = container
+        }
+        defer {
+            if let host {
+                removeFromSuperview()
+                host.isHidden = true
+            }
+        }
+
+        let ready = try await callAsyncJavaScript("""
+            await document.fonts.ready;
+            const main = document.querySelector('main');
+            await Promise.all(document.getAnimations()
+              .filter(a => a.animationName === 'reader-in').map(a => a.finished));
+            return main.innerText.trim().length > 0 &&
+                Array.from(main.children).every(e => getComputedStyle(e).opacity === '1');
+            """, contentWorld: .defaultClient)
+        XCTAssertEqual(ready as? Bool, true, "Reader content did not finish appearing", file: file, line: line)
+
+        let capture = try await takeSnapshot(configuration: nil)
+        let image = try XCTUnwrap(capture.cgImage)
+        let side = 256
+        var pixels = [UInt8](repeating: 255, count: side * side)
+        try pixels.withUnsafeMutableBytes { buffer in
+            let canvas = try XCTUnwrap(CGContext(data: buffer.baseAddress, width: side, height: side,
+                bitsPerComponent: 8, bytesPerRow: side, space: CGColorSpaceCreateDeviceGray(),
+                bitmapInfo: CGImageAlphaInfo.none.rawValue))
+            let rect = CGRect(x: 0, y: 0, width: side, height: side)
+            canvas.setFillColor(gray: 1, alpha: 1)
+            canvas.fill(rect)
+            canvas.draw(image, in: rect)
+        }
+        let range = Int(pixels.max() ?? 0) - Int(pixels.min() ?? 0)
+        XCTAssertGreaterThan(range, 32, "Empty WebKit attachment", file: file, line: line)
+        return capture
+    }
 }

@@ -286,7 +286,7 @@ struct ScreenFilenames: Sendable {
     var hasMenuActions: Bool { expected.values.contains { $0.contains { !$0.menuActions.isEmpty } } }
 
     static func missingWarning(for blocks: [ReadingBlock]) -> String? {
-        let missing = blocks.filter { $0.untranslated == true && $0.missingLine != true }.map { String($0.id) }
+        let missing = blocks.filter { $0.untranslated == true && $0.missingLine != true && $0.untranslatedCells == nil }.map { String($0.id) }
         guard !missing.isEmpty else { return nil }
         return "第 \(missing.joined(separator: "、")) 段的文件名未能核对，已保留原文。"
     }

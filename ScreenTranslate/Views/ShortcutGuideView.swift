@@ -35,7 +35,17 @@ struct ShortcutGuideContent: View {
     ]
 
     private var action: (module: AppModule, note: String?) {
-        store.settings.actionModule(hasAIKey: !store.apiKey(for: store.settings.activeID).isEmpty)
+        store.settings.actionModule(hasAIKey: store.activeKeyConfigured)
+    }
+
+    private var actionDirectionNote: String {
+        guard store.settings.enabledLanguages.contains(.simplifiedChinese) else {
+            return "请先在“设置 → 语言”开启简体中文。当前跟随翻译页。"
+        }
+        if store.settings.actionToChinese {
+            return "截图和“读屏文字”自动识别 → 简体中文。日英混排分别翻译，已有中文保留原文。App 内仍用你选的语言。"
+        }
+        return "跟随翻译页，当前为\(store.settings.source.title) → \(store.settings.target.title)，使用翻译页的语言优先级。"
     }
 
     private var behavior: String {
@@ -57,6 +67,21 @@ struct ShortcutGuideContent: View {
                 // 2.3 #6: Three-step flow banner ("按一下 → 识别屏幕 → 弹出译文")
                 threeStepBanner
 
+                VStack(alignment: .leading, spacing: 8) {
+                    LineSectionHeader(title: "操作按钮翻译方向")
+                    LineCard {
+                        LineToggleRow(title: "操作按钮固定译成简体中文",
+                            subtitle: actionDirectionNote,
+                            isOn: Binding(get: {
+                                store.settings.actionToChinese && store.settings.enabledLanguages.contains(.simplifiedChinese)
+                            }, set: { value in
+                                do { try store.change { $0.actionToChinese = value } }
+                                catch { saveError = error.localizedDescription }
+                            }), identifier: "actionToChineseToggle")
+                            .disabled(!store.settings.enabledLanguages.contains(.simplifiedChinese))
+                    }
+                }
+
                 // 推荐入口
                 VStack(alignment: .leading, spacing: 8) {
                     LineSectionHeader(title: isIOS26 ? "推荐入口" : "当前模块")
@@ -71,7 +96,7 @@ struct ShortcutGuideContent: View {
                         }
 
                         VStack(alignment: .leading, spacing: 4) {
-                            Text("跟随翻译页")
+                            Text("翻译模块跟随翻译页")
                                 .scaledFont(size: 14, relativeTo: .caption, maxSize: 18)
                                 .foregroundStyle(theme.lowerSecondary)
                             Text(isIOS26 ? behavior : action.module.title)
@@ -189,7 +214,7 @@ struct ShortcutGuideContent: View {
                     conciseFooter(
                         id: "bind",
                         brief: "分享菜单里找不到“快捷指令”时，可先存储到“文件”再打开。",
-                        more: isIOS26 ? "如果之前绑的是旧版“读屏”，建议在系统设置里手动改绑一次“读屏弹窗”。" : ""
+                        more: isIOS26 ? "旧版“读屏”或“读屏快速”如果停在系统“翻译文本”这一步，读屏无法接收识别结果。请在系统设置中改绑“读屏弹窗”。" : ""
                     )
                 }
 
@@ -200,8 +225,13 @@ struct ShortcutGuideContent: View {
                         faqRow(id: "ai-fallback", q: "选了 AI，按下却用了快速？",
                                answers: ["还没在“设置 › AI 大模型”填好模型和密钥时，AI 用不了，读屏会改用快速并在窗口里说明。填好后就会用 AI。"])
                         LineDivider()
+                        faqRow(id: "mixed-translation", q: "同一张图的日语和英语怎么都译成中文？",
+                               answers: ["开启本页的“操作按钮固定译成简体中文”，在“设置 → 语言”里开启日语和英语。快速翻译需要相应的本机语言包。翻译页可以单独选中文译日语。"])
+                        LineDivider()
                         faqRow(id: "quick-lang", q: "快速译成了别的语言？",
-                               answers: ["系统的“翻译文本”默认译成手机的系统语言。想换语言，在快捷指令里点开这一步，把“目标语言”改掉即可。"])
+                               answers: ["旧版快捷指令里的“翻译文本”可能默认译成手机的系统语言。点开这一步，检查“目标语言”。",
+                                         "开启“操作按钮固定译成简体中文”时，选“简体中文”。关闭后，选和翻译页相同的目标语言。",
+                                         "读屏会核对收到的译文。如果系统提前停止翻译，iOS 26 及以上可改用“读屏弹窗”。"])
                         LineDivider()
                         faqRow(id: "close-stop", q: "原文、关闭与停止",
                                answers: ["全文窗口按截图原版式排布，点窗口里的“对照原文”可在每行译文上方显示原文。关闭键在窗口顶部，运行中可在灵动岛停止。"])

@@ -293,3 +293,48 @@ struct OCRScan: Equatable {
         return rows
     }
 }
+
+/// A tab can first appear halfway through another tab's movement. Use one
+/// monotonic clock for both surfaces, the stroke, its handle and the masks.
+struct TabDividerMotion: Equatable, Sendable {
+    static let duration: TimeInterval = 0.33
+    static let fade: TimeInterval = 0.15
+    let from: CGFloat
+    let to: CGFloat
+    let start: TimeInterval
+    let contentStart: TimeInterval
+    let localDuration: TimeInterval?
+
+    init(from: CGFloat, to: CGFloat, at start: TimeInterval, contentStart: TimeInterval? = nil,
+         localDuration: TimeInterval? = nil) {
+        self.localDuration = localDuration
+        self.from = from
+        self.to = to
+        self.start = start
+        self.contentStart = contentStart ?? start
+    }
+
+    func position(at time: TimeInterval) -> CGFloat {
+        let t = CGFloat(min(1, max(0, (time - start) / (localDuration ?? Self.duration))))
+        if localDuration != nil {
+            guard t > 0, t < 1 else { return t == 0 ? from : to }
+            // Sample the existing keyboard timing curve (0.45, 0, 0.55, 1).
+            // Invert its time axis before reading its position.
+            var lo: CGFloat = 0, hi: CGFloat = 1
+            for _ in 0..<14 {
+                let u = (lo + hi) / 2
+                let x = u * (1.35 + u * (-1.05 + 0.70 * u))
+                if x < t { lo = u } else { hi = u }
+            }
+            let u = (lo + hi) / 2
+            return from + (to - from) * u * u * (3 - 2 * u)
+        }
+        return from + (to - from) * (1 - (1 - t) * (1 - t) * (1 - t))
+    }
+
+    func opacity(at time: TimeInterval) -> Double {
+        if localDuration != nil { return 1 }
+        let t = min(1, max(0, (time - contentStart) / Self.fade))
+        return t * (2 - t)
+    }
+}

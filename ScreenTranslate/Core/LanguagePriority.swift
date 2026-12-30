@@ -178,8 +178,10 @@ enum LanguageGuess {
         return try? NSRegularExpression(pattern: pattern)
     }()
 
-    private static func withoutAddresses(_ text: String) -> String {
-        let start = String(text.unicodeScalars.prefix(limit))
+    static func withoutAddresses(_ text: String, fullScreen: Bool = false) -> String {
+        // Dominant-language guessing samples the start. A single foreign
+        // button at the end of a long screenshot still needs translating.
+        let start = fullScreen ? text : String(text.unicodeScalars.prefix(limit))
         guard let addresses else { return start }
         return addresses.stringByReplacingMatches(in: start, range: NSRange(start.startIndex..., in: start), withTemplate: " ")
     }
@@ -289,6 +291,8 @@ extension AppSettings {
     /// is a decision and is never overridden.
     func resolvingTarget(for text: String, origin: LanguageGuess.Origin) -> TargetResolution {
         var resolution = TargetResolution(settings: self, requested: target)
+        if source == .automatic, target == .simplifiedChinese,
+           keepChineseTarget || (ChineseScreen.recognizes(text) && ChineseScreen.hasEnglish(text)) { return resolution }
         guard smartTarget, source == .automatic, isWritten(text, in: target, origin: origin) else { return resolution }
         resolution.settings.source = SourceLanguage(target: target)
         resolution.settings.target = fallbackTarget(for: target)

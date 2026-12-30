@@ -6,6 +6,19 @@ import ImageIO
 @testable import ScreenTranslate
 #endif
 
+/// Optional test images stay outside the published fixtures.
+enum ScreenTestAssets {
+    static let root: URL = {
+        if let path = ProcessInfo.processInfo.environment["SCREENS_TEST_ASSETS"], !path.isEmpty {
+            return URL(fileURLWithPath: path, isDirectory: true)
+        }
+        return URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("work/ScreenTestAssets", isDirectory: true)
+    }()
+    static let privatePages = root.appendingPathComponent("private", isDirectory: true)
+}
+
 /// 3.0.0 (54): one set of rules sets the texts of a screen where the screen
 /// has them. The pages are stored as Vision read them, so a run never depends
 /// on recognition; `screens-v1/expected.json` was checked by eye, page by page.
@@ -79,7 +92,7 @@ final class ScreenArrangementTests: XCTestCase {
 
     /// Screenshots of other people's apps stay out of the public repository.
     func testThePrivatePagesKeepTheirArrangement() throws {
-        let folder = URL(fileURLWithPath: "/Volumes/T9/开发/Temp/Builds/读屏翻译/54-lab/private")
+        let folder = ScreenTestAssets.privatePages
         try XCTSkipUnless(FileManager.default.fileExists(atPath: folder.path), "Only on the development Mac")
         try check(pages: folder.appendingPathComponent("pages.json"), images: { folder.appendingPathComponent($1.image ?? $0) },
                   expected: folder.appendingPathComponent("expected.json"))
@@ -90,7 +103,7 @@ final class ScreenArrangementTests: XCTestCase {
     func testPrintTheArrangementOfAFile() throws {
         guard let path = ProcessInfo.processInfo.environment["SCREENS_PRINT"] else { throw XCTSkip("Only on request") }
         let pages = try JSONDecoder().decode([String: Page].self, from: Data(contentsOf: URL(fileURLWithPath: path)))
-        let kept = URL(fileURLWithPath: "/Volumes/T9/开发/Temp/Builds/读屏翻译/54-lab/private")
+        let kept = ScreenTestAssets.privatePages
         var lines: [String] = []
         for (name, page) in pages.sorted(by: { $0.key < $1.key }) {
             let image = (try? image(Self.folder.appendingPathComponent(page.image ?? name))) ?? (try? image(kept.appendingPathComponent(page.image ?? name)))

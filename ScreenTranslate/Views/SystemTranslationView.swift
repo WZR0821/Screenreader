@@ -18,7 +18,8 @@ struct SystemTranslationRequest: Identifiable {
     var preparePack = false
     var recognition: OCRResult? = nil
     var language: TargetLanguage? {
-        settings.source.targetLanguage ?? LanguageIdentification.quickSource(text, enabled: settings.enabledLanguages, origin: origin)
+        (try? LocalLanguage.resolve(text, settings: settings, origin: origin)) ??
+            settings.source.targetLanguage ?? LanguageIdentification.quickSource(text, enabled: settings.enabledLanguages, origin: origin)
     }
     var source: Locale.Language? {
         language.map { Locale.Language(identifier: $0.languageCode) }
@@ -46,6 +47,7 @@ struct SystemTranslationView: View {
     @State private var needsPreparation = false
     @State private var allowPreparation = false
     @State private var configuration: TranslationSession.Configuration?
+    @State private var pass: LocalSystem.Next?
     @State private var completedParts = 0
     @State private var totalParts = 0
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -98,10 +100,14 @@ struct SystemTranslationView: View {
 
     @MainActor private func run(_ session: TranslationSession?) async {
         do {
-            let output = try await LocalSystem.translate(request, session: session, prepare: allowPreparation || request.preparePack,
+            let output = try await LocalSystem.translate(request, session: session, prepare: allowPreparation || request.preparePack, continuing: pass,
                 stage: { stage = $0 }, progress: { done, total, _ in completedParts = done; totalParts = total })
             try Task.checkCancellation()
             completed(request.id, .success(output))
+        } catch let next as LocalSystem.Next {
+            guard next.id == request.id, !Task.isCancelled else { return }
+            pass = next
+            configuration = next.configuration
         } catch LocalIssue.pack(let from, let to) {
             stage = "\(from.title)→\(to.title) 需要本机语言包，取消后仍保留原文。"
             needsPreparation = true

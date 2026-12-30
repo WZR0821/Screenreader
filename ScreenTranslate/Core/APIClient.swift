@@ -73,7 +73,14 @@ struct APIClient {
         // Quick mode pairs screen pieces with numbered lines; professional mode
         // keeps its strict JSON protocol.
         let lineMode = layoutMode && settings.mode == .quick && readingBlocks?.isEmpty == false
-        let request = Request(settings: settings, apiKey: apiKey, timeout: timeout, fromImageText: fromImageText)
+        // OCR rows still need a coverage check when the user has explicitly
+        // chosen the source. Never change the language sent to the provider.
+        let checkChinese = imageJPEG == nil && settings.target == .simplifiedChinese &&
+            (fromImageText || readingBlocks?.isEmpty == false ||
+             (settings.source == .automatic && (settings.keepChineseTarget || ChineseScreen.recognizes(clean))))
+        let menu = checkChinese && layoutMode && Self.hasShortActions(readingBlocks, fromImageText: fromImageText)
+        let request = Request(settings: settings, apiKey: apiKey, timeout: timeout, fromImageText: fromImageText,
+                              menu: menu, checkChinese: checkChinese)
         var output: TranslationOutput
         if imageJPEG == nil, clean.count > TranslationChunking.threshold,
            let chunked = try await translateInChunks(clean, layoutMode: layoutMode, lineMode: lineMode, readingBlocks: readingBlocks,
@@ -85,12 +92,39 @@ struct APIClient {
             output = try await translateOnce(clean, layout: layout, lines: lines, request: request,
                                              imageJPEG: imageJPEG, imageDetails: imageDetails, onPartial: onPartial)
         }
-        if lineMode, let blocks = output.blocks {
-            let completed = NumberedLines.completed(try await askingAgain(blocks, request: request))
+        if lineMode || menu, let blocks = output.blocks {
+            let repaired = try await askingAgain(blocks, request: request, numbered: lineMode)
+            let completed = lineMode ? NumberedLines.completed(repaired) : repaired
             output.blocks = completed
             output.text = completed.map(\.text).joined(separator: "\n\n")
         }
+        if checkChinese, output.blocks == nil, ChineseScreen.untranslated(clean, output.text) {
+            throw TranslationError.unexpectedLanguage
+        }
+        if checkChinese, let blocks = output.blocks {
+            let checked = Self.checkedChinese(blocks)
+            if checked != blocks {
+                output.blocks = checked
+                output.text = checked.map(\.text).joined(separator: "\n\n")
+            }
+            output.warning = LanguageIdentification.joined(output.warning, ChineseScreen.missingWarning(for: checked))
+        }
+        // Manual single-line review also uses an explicit source language.
+        // Reject unsafe answers before the pipeline can cache them.
         if let blocks = output.blocks {
+            if blocks.contains(where: { block in
+                block.untranslated != true && block.place?.codeVerbatim != true &&
+                    ScreenLabels.invalidShortAnswer(block.original ?? "", block.text)
+            }) { throw TranslationError.incompleteLayout }
+        } else if layoutMode, ScreenLabels.invalidShortAnswer(clean, output.text) {
+            throw TranslationError.incompleteLayout
+        }
+        if let blocks = output.blocks {
+            // Inspect the final rows, after chunk assembly and any missing-row
+            // repair. A visible number warning also holds back cache and history.
+            if blocks.contains(where: { $0.checkNumbers == true }) {
+                output.unverifiedCoverage = true
+            }
             output.warning = LanguageIdentification.joined(output.warning, ScreenFilenames.missingWarning(for: blocks),
                                                             NumberedLines.missingWarning(for: blocks),
                                                             ProfessionalLayout.numberMismatchWarning(for: blocks))
@@ -108,33 +142,127 @@ struct APIClient {
         var apiKey: String
         var timeout: TimeInterval
         var fromImageText: Bool
+        var menu: Bool
+        var checkChinese: Bool
     }
 
-    /// Quick mode sometimes leaves a piece empty because it said its words
-    /// under the piece before. Ask for those alone, once; without an answer
-    /// the source is shown.
-    private func askingAgain(_ blocks: [ReadingBlock], request: Request) async throws -> [ReadingBlock] {
-        let missing = NumberedLines.unanswered(blocks)
-        guard !missing.isEmpty, missing.count * 2 <= blocks.count else { return blocks }
+    private static func hasShortActions(_ blocks: [ReadingBlock]?, fromImageText: Bool) -> Bool {
+        guard let blocks, blocks.count >= 3,
+              fromImageText || blocks.contains(where: { $0.sourceBox?.isValid == true }),
+              !blocks.contains(where: { $0.place?.codeVerbatim == true || $0.tableCells != nil })
+        else { return false }
+        let rows = blocks.map(\.text)
+        return rows.contains { ScreenLabels.shortActions[ScreenLabels.normalized($0)] != nil } &&
+            ScreenLabels.isControlList(rows)
+    }
+
+    /// Repair empty numbered rows and echoed button labels together, at
+    /// most once. Never resubmit a failed group or a partially translated cell.
+    private func askingAgain(_ blocks: [ReadingBlock], request: Request, numbered: Bool) async throws -> [ReadingBlock] {
+        let blanks = numbered ? NumberedLines.unanswered(blocks) : []
+        let buttons = Set(request.menu ? blocks.indices.filter { index in
+            let row = blocks[index]
+            guard let original = row.original, row.untranslated != true,
+                  row.place?.codeVerbatim != true, row.tableCells == nil else { return false }
+            return ScreenLabels.shortActions[ScreenLabels.normalized(original)] != nil
+        } : [])
+        var result = blocks
+        for index in buttons where ScreenLabels.invalidShortAnswer(blocks[index].original ?? "", blocks[index].text) {
+            result[index].text = blocks[index].original ?? ""
+        }
+        let echoes = buttons.filter { index in
+            ScreenLabels.normalized(result[index].text) == ScreenLabels.normalized(blocks[index].original ?? "")
+        }
+        let missing = echoes.union(blanks.count * 2 <= blocks.count ? blanks : []).sorted()
+        guard !missing.isEmpty else { return result }
+        try Task.checkCancellation()
         let sources = missing.map { index in
             var source = blocks[index]; source.text = source.original ?? ""; source.original = nil
             return source
         }
+        let text = sources.map(\.text).joined(separator: "\n\n")
+        var retry = request
+        if !echoes.isEmpty && missing.count == echoes.count { retry.timeout = min(request.timeout, 10) }
         let answer: TranslationOutput
         do {
-            answer = try await translateOnce(sources.map(\.text).joined(separator: "\n\n"), layout: nil, lines: NumberedLines(sources),
-                                             request: request, imageJPEG: nil, imageDetails: [], onPartial: nil)
+            answer = try await translateOnce(text, layout: numbered ? nil : ProfessionalLayout(text, readingBlocks: sources),
+                                             lines: numbered ? NumberedLines(sources) : nil, request: retry,
+                                             imageJPEG: nil, imageDetails: [], onPartial: nil)
         } catch is CancellationError { throw CancellationError() }
-        catch { return blocks }
-        guard let found = answer.blocks, found.count == missing.count else { return blocks }
-        var result = blocks
+        catch { try Task.checkCancellation(); return result }
+        try Task.checkCancellation()
+        guard let found = answer.blocks, found.count == missing.count else { return result }
         for (index, block) in zip(missing, found) where block.untranslated != true {
             guard !block.text.allSatisfy(\.isWhitespace) else { continue }
+            if buttons.contains(index) {
+                guard let original = blocks[index].original, !ChineseScreen.untranslated(original, block.text),
+                      !ProfessionalLayout.hasNumberMismatch(block) else { continue }
+            }
             result[index].text = block.text
             result[index].untranslated = nil
             result[index].missingLine = nil
         }
         return result
+    }
+
+    /// A failed group still owns exactly the same rows. Never submit it a
+    /// second time as an empty numbered response, or swallow cancellation.
+    static func protectGroup(_ group: [ReadingBlock], operation: () async throws -> TranslationOutput) async throws -> TranslationOutput {
+        do { return try await operation() }
+        catch {
+            try Task.checkCancellation()
+            guard let problem = error as? TranslationError, problem.retryableResult else { throw error }
+            let blocks = group.enumerated().map { offset, source -> ReadingBlock in
+                var block = source
+                block.id = offset + 1
+                block.original = source.text
+                if block.place?.codeVerbatim != true && !LocalTranslationPlan.passthrough(source.text) {
+                    block.untranslated = true
+                    block.missingLine = true
+                }
+                return block
+            }
+            return TranslationOutput(text: blocks.map(\.text).joined(separator: "\n\n"),
+                warning: problem.recoveryMessage, blocks: blocks)
+        }
+    }
+
+    /// Flag residual UI text cell by cell, preserving adjacent prices and
+    /// already translated cells. Let the reader explicitly request a repair.
+    static func checkedChinese(_ blocks: [ReadingBlock]) -> [ReadingBlock] {
+        blocks.map { block in
+            guard let original = block.original, block.place?.codeVerbatim != true,
+                  block.untranslated != true else { return block }
+            if ScreenLabels.invalidShortAnswer(original, block.text) {
+                var rejected = block
+                rejected.text = original
+                rejected.untranslated = true
+                rejected.untranslatedCells = [0]
+                return rejected
+            }
+            let source = LocalImageTranslationPlan.cells(original)
+            var values = LocalImageTranslationPlan.cells(block.text)
+            guard values.count == source.count else {
+                var incomplete = block
+                incomplete.untranslated = true
+                incomplete.missingLine = true
+                return incomplete
+            }
+            let missing = values.indices.filter { ChineseScreen.untranslated(source[$0], values[$0]) }
+            guard !missing.isEmpty else { return block }
+            var copy = block
+            var fragments: [String: String] = [:]
+            for index in missing {
+                let partial = ChineseScreen.retainedCell(source[index], values[index], id: index)
+                values[index] = partial?.text ?? ChineseScreen.retainedText(values[index], fallback: source[index])
+                if let partial { fragments.merge(partial.words) { first, _ in first } }
+            }
+            copy.translatedFragments = fragments.isEmpty ? nil : fragments
+            copy.text = values.joined(separator: "\t")
+            copy.untranslated = true
+            copy.untranslatedCells = missing
+            return copy
+        }
     }
 
     /// Returns nil when the text fits in one request.
@@ -149,21 +277,25 @@ struct APIClient {
             let outputs = try await TranslationChunking.run(count: groups.count) { index in
                 let group = groups[index]
                 let partial: PartialHandler? = collector.map { collector in { @Sendable text in collector.update(index, text) } }
-                return try await self.translateOnce(group.map(\.text).joined(separator: "\n\n"), layout: nil,
-                                                    lines: NumberedLines(group), request: request,
-                                                    imageJPEG: nil, imageDetails: [], onPartial: partial)
+                return try await Self.protectGroup(group) {
+                    try await self.translateOnce(group.map(\.text).joined(separator: "\n\n"), layout: nil,
+                                                 lines: NumberedLines(group), request: request,
+                                                 imageJPEG: nil, imageDetails: [], onPartial: partial)
+                }
             }
             // Plain fallback must never erase a failed filename check in
             // another chunk. Keep those blocks and their retry positions.
             let hasMissing = outputs.contains { output in
                 guard let blocks = output.blocks else { return false }
-                return blocks.contains { $0.untranslated == true || $0.missingLine == true }
+                return output.unverifiedCoverage || blocks.contains { $0.untranslated == true || $0.missingLine == true ||
+                    ProfessionalLayout.hasNumberMismatch($0) }
                     || !NumberedLines.unanswered(blocks).isEmpty
             }
             if !hasMissing && outputs.contains(where: { $0.blocks == nil }) {
                 return TranslationOutput(text: outputs.map { output in
                     output.blocks.map { NumberedLines.completed($0).map(\.text).joined(separator: "\n\n") } ?? output.text
-                }.joined(separator: "\n\n"), warning: Self.mergedWarning(outputs))
+                }.joined(separator: "\n\n"), warning: Self.mergedWarning(outputs),
+                   unverifiedCoverage: outputs.contains(where: \.unverifiedCoverage))
             }
             var blocks: [ReadingBlock] = []
             for (group, output) in zip(groups, outputs) {
@@ -171,7 +303,8 @@ struct APIClient {
             }
             for index in blocks.indices { blocks[index].id = index + 1 }
             return TranslationOutput(text: blocks.map(\.text).joined(separator: "\n\n"),
-                                     warning: Self.mergedWarning(outputs), blocks: blocks)
+                                     warning: Self.mergedWarning(outputs), blocks: blocks,
+                                     unverifiedCoverage: outputs.contains(where: \.unverifiedCoverage))
         }
         if layoutMode {
             let groups = TranslationChunking.blockGroups(readingBlocks ?? ReadingBlock.plainText(clean))
@@ -186,8 +319,10 @@ struct APIClient {
                 let group = groups[index]
                 let text = group.map(\.text).joined(separator: "\n\n")
                 let partial: PartialHandler? = collector.map { collector in { @Sendable text in collector.update(index, text) } }
-                return try await self.translateOnce(text, layout: ProfessionalLayout(text, readingBlocks: group),
-                                                    request: request, imageJPEG: nil, imageDetails: [], onPartial: partial)
+                return try await Self.protectGroup(group) {
+                    try await self.translateOnce(text, layout: ProfessionalLayout(text, readingBlocks: group),
+                                                 request: request, imageJPEG: nil, imageDetails: [], onPartial: partial)
+                }
             }
             var blocks: [ReadingBlock] = []
             for (index, output) in outputs.enumerated() {
@@ -235,6 +370,17 @@ struct APIClient {
         } else if let lines {
             input = lines.requestText(protecting: files)
             instructions += "\n" + NumberedLines.instructions
+        }
+        if options.menu {
+            // Only emit trusted roles and the current request's local IDs.
+            let rows = layout?.blocks.map(\.text) ?? lines?.source.map(\.text) ?? []
+            let roles = rows.enumerated().compactMap { index, text in
+                ScreenLabels.shortActions[ScreenLabels.normalized(text)].map { "\(index + 1): \($0)" }
+            }
+            if !roles.isEmpty {
+                instructions += "\nUI buttons by ID: " + roles.joined(separator: "; ") +
+                    ". Translate each of these standalone actions into a short Simplified Chinese label in Han characters. Do not copy their English initials or add explanations."
+            }
         }
         if !files.isEmpty { instructions += "\n" + ScreenFilenames.instructions }
         if files.hasMenuActions {
@@ -316,12 +462,31 @@ struct APIClient {
             if let blocks = lines.restoreBlocks(output.text, filenames: files, allowGaps: true) {
                 output.blocks = blocks
             } else if !files.isEmpty || lines.needsFallbackBlocks(output.text) {
+                // A blank placeholder for a lost price is a missing row.
+                // NumberedLines.completed checks the actual value after repair.
                 output.blocks = lines.fallbackBlocks(output.text, filenames: files)
             } else {
                 output.text = NumberedLines.plainText(output.text)
                 guard !output.text.isEmpty else { throw TranslationError.emptyResponse }
-                let unpaired = lines.source.count > 1 && !output.text.contains("\n")
-                let numbers = !ProfessionalLayout.equivalentNumbersMatch(source: clean, translated: output.text)
+                let rows = output.text.split(whereSeparator: \.isNewline).filter { !$0.allSatisfy(\.isWhitespace) }
+                // A plain paragraph is still useful to read. Without a
+                // one-to-one reply it cannot replace a verified screenshot.
+                let unpaired = lines.source.count > 1 && rows.count != lines.source.count
+                output.unverifiedCoverage = unpaired
+                if !unpaired, rows.count == lines.source.count {
+                    let aligned = lines.fallbackBlocks(output.text)
+                    // A document-wide number match cannot detect two products
+                    // trading prices. Retain the offending rows for review.
+                    let mismatched = aligned.contains(where: ProfessionalLayout.hasNumberMismatch)
+                    let checked = options.checkChinese ? Self.checkedChinese(aligned) : aligned
+                    if mismatched { output.unverifiedCoverage = true }
+                    if mismatched || checked.contains(where: { $0.untranslated == true || $0.missingLine == true ||
+                        ScreenLabels.invalidShortAnswer($0.original ?? "", $0.text) }) {
+                        output.blocks = checked
+                    }
+                }
+                let numbers = output.blocks == nil && !ProfessionalLayout.equivalentNumbersMatch(source: clean, translated: output.text)
+                if numbers { output.unverifiedCoverage = true }
                 output.warning = LanguageIdentification.joined(output.warning,
                     unpaired ? "本次只返回整段译文，无法逐行对照，请核对原文。" : nil,
                     numbers ? "译文中的数字和原文不完全一样，请核对。" : nil)
@@ -758,6 +923,7 @@ struct APIClient {
         guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw TranslationError.malformedResponse
         }
+        if style == .responses, root["status"] as? String == "failed" { throw TranslationError.modelFailed }
         if let error = root["error"], !(error is NSNull) { throw TranslationError.malformedResponse }
         var text: String
         let warning: String? = nil
@@ -765,12 +931,14 @@ struct APIClient {
             guard let content = root["content"] as? [[String: Any]] else { throw TranslationError.malformedResponse }
             text = content.filter { $0["type"] as? String == "text" }.compactMap { $0["text"] as? String }.joined(separator: "\n")
             if let reason = root["stop_reason"] as? String, !["end_turn", "stop_sequence", "refusal"].contains(reason) { throw TranslationError.incompleteTranslation }
-            if root["stop_reason"] as? String == "refusal" { throw TranslationError.emptyResponse }
+            if root["stop_reason"] as? String == "refusal" { throw TranslationError.modelRefused }
         } else if style == .chatCompletions {
             guard let choices = root["choices"] as? [[String: Any]], let first = choices.first,
                   let message = first["message"] as? [String: Any] else {
                 throw TranslationError.malformedResponse
             }
+            if first["finish_reason"] as? String == "content_filter" ||
+                (message["refusal"] as? String)?.isEmpty == false { throw TranslationError.modelRefused }
             if let content = message["content"] as? String { text = content }
             else if let content = message["content"] as? [[String: Any]] {
                 text = content.compactMap { $0["text"] as? String }.joined(separator: "\n")
@@ -780,6 +948,9 @@ struct APIClient {
             guard let output = root["output"] as? [[String: Any]] else {
                 throw TranslationError.malformedResponse
             }
+            if output.contains(where: { item in
+                (item["content"] as? [[String: Any]])?.contains { $0["type"] as? String == "refusal" } == true
+            }) { throw TranslationError.modelRefused }
             // A reasoning item may precede the output message; never assume output[0] is text.
             let parts = output.filter { $0["type"] as? String == "message" }
                 .flatMap { $0["content"] as? [[String: Any]] ?? [] }
@@ -787,7 +958,6 @@ struct APIClient {
                 .compactMap { $0["text"] as? String }
             text = parts.joined(separator: "\n")
             if let status = root["status"] as? String, status != "completed", status != "failed" { throw TranslationError.incompleteTranslation }
-            if root["status"] as? String == "failed" { throw TranslationError.emptyResponse }
         }
         text = TranslationFormatting.normalized(text)
         guard !text.isEmpty else { throw TranslationError.emptyResponse }

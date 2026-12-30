@@ -75,8 +75,10 @@ enum SpeedLog {
         save(run)
     }
 
-    static func endRun() {
+    static func endRun(_ completed: Run? = nil) {
         lock.lock(); defer { lock.unlock() }
+        if let completed, let data = defaults.data(forKey: runKey),
+           let current = try? JSONDecoder().decode(Run.self, from: data), current.start != completed.start { return }
         defaults.removeObject(forKey: runKey)
     }
 
@@ -97,6 +99,7 @@ struct TranslationDiagnostic: Codable {
     enum Failure: String, Codable {
         case cancelled, unsupported, missingPack, sameLanguage, unknownLanguage, disabled, missingKey
         case recognitionTimeout, noInput, network, timeout, incomplete, system
+        case emptySystem = "系统译文为空", emptyModel = "模型译文为空", refused = "模型拒答", provider = "模型请求失败"
     }
     let route: Route
     let module: AppModule
@@ -136,6 +139,12 @@ struct TranslationDiagnostic: Codable {
         case TranslationError.invalidImage, TranslationError.noText, TranslationError.emptyText: category = .noInput
         case TranslationError.network, is URLError: category = .network
         case TranslationError.timeout: category = .timeout
+        case TranslationError.incompleteSystemTranslation: category = .emptySystem
+        case TranslationError.emptyResponse: category = .emptyModel
+        case TranslationError.modelRefused: category = .refused
+        case TranslationError.incompleteTranslation, TranslationError.incompleteLayout: category = .incomplete
+        case TranslationError.modelFailed, TranslationError.malformedResponse, TranslationError.http,
+             TranslationError.httpDetail, TranslationError.streamFailure: category = .provider
         default: category = .system
         }
         if (error as? URLError)?.code == .timedOut { category = .timeout }

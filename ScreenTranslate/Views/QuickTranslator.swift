@@ -35,6 +35,7 @@ final class QuickTranslator: ObservableObject {
     @Published private(set) var enableSuggestion: TargetLanguage?
     @Published var configuration: TranslationSession.Configuration?
     private(set) var job: Job?
+    private var pass: LocalSystem.Next?
     private var allowDownload = false
     private var recordedID: UUID?
     private let store: SettingsStore
@@ -58,7 +59,7 @@ final class QuickTranslator: ObservableObject {
         guard !clean.isEmpty else { reset(); return }
         guard clean.count <= 16_000 else { finish(notice: TranslationError.tooMuchText.localizedDescription); return }
         var languageNote: String?
-        if settings.source == .automatic {
+        if settings.source == .automatic && ChineseScreen.plan(clean, settings: settings) == nil {
             do { languageNote = try LanguageIdentification.check(clean, origin: origin, enabled: settings.enabledLanguages) }
             catch {
                 if case TranslationError.languageNotEnabled(let language) = error { enableSuggestion = language }
@@ -69,7 +70,8 @@ final class QuickTranslator: ObservableObject {
         }
         let resolution = settings.resolvingTarget(for: clean, origin: origin)
         let snapshot = resolution.settings
-        let source = snapshot.source.targetLanguage ?? LanguageIdentification.quickSource(clean, enabled: snapshot.enabledLanguages, origin: origin)
+        let mixed = ChineseScreen.plan(clean, settings: snapshot)
+        let source = mixed?.languages.first(where: snapshot.enabledLanguages.contains) ?? snapshot.source.targetLanguage ?? LanguageIdentification.quickSource(clean, enabled: snapshot.enabledLanguages, origin: origin)
         let next = Job(text: clean, source: source, target: snapshot.target,
                        targetNote: LanguageIdentification.joined(languageNote, resolution.note),
                        settings: snapshot, origin: origin)
@@ -77,9 +79,10 @@ final class QuickTranslator: ObservableObject {
            job.text == next.text, job.source == next.source, job.target == next.target,
            job.settings == next.settings, job.origin == next.origin, job.targetNote == next.targetNote { return }
         output = ""; result = nil; allowDownload = false
+        pass = nil
         job = next
         status = .translating
-        if LocalTranslationPlan(clean).requests.isEmpty {
+        if LocalTranslationPlan(clean).requests.isEmpty || mixed?.languages.isEmpty == true {
             configuration = nil
             complete(next, translated: clean, seconds: 0)
             return
@@ -134,7 +137,7 @@ final class QuickTranslator: ObservableObject {
     }
 
     func reset() {
-        job = nil; configuration = nil; allowDownload = false
+        pass = nil; job = nil; configuration = nil; allowDownload = false
         output = ""; result = nil; status = .idle; enableSuggestion = nil
     }
 
@@ -173,6 +176,8 @@ final class QuickTranslator: ObservableObject {
         guard let result, result.hasMissingRows, var next = job, configuration != nil, status == .done else { return }
         next.id = UUID()
         next.previous = result.blocks
+        allowDownload = result.needsLanguagePack
+        pass = nil
         job = next
         status = .translating
         configuration?.invalidate()
@@ -192,11 +197,15 @@ final class QuickTranslator: ObservableObject {
             warning: nil, recognitionSeconds: nil, origin: job.origin, route: .app, previous: job.previous)
         let update = preview(job)
         do {
-            let reply = try await LocalSystem.translate(request, session: session, prepare: allowDownload,
+            let reply = try await LocalSystem.translate(request, session: session, prepare: allowDownload, continuing: pass,
                 progress: { count, _, answers in update(count, answers) })
             try Task.checkCancellation()
             complete(job, translated: reply.text, seconds: reply.translationSeconds, blocks: reply.blocks,
                      notice: reply.warning, recovery: reply.recovery)
+        } catch let next as LocalSystem.Next {
+            guard self.job?.id == next.id, !Task.isCancelled else { return }
+            pass = next
+            configuration = next.configuration
         } catch {
             guard self.job?.id == job.id else { return }
             if case LocalIssue.pack(let from, let to) = error {
@@ -215,9 +224,10 @@ final class QuickTranslator: ObservableObject {
 
     private func complete(_ job: Job, translated: String, seconds: TimeInterval, blocks: [ReadingBlock]? = nil, notice: String? = nil, recovery: LocalRecovery? = nil) {
         guard self.job?.id == job.id else { return }
+        pass = nil
         output = translated
         var value = TranslationResult(original: job.text, translated: output,
-            sourceLanguages: job.source?.title ?? LanguageDetector.describe(job.text),
+            sourceLanguages: ChineseScreen.plan(job.text, settings: job.settings)?.title ?? job.source?.title ?? LanguageDetector.describe(job.text),
             target: job.target.title, engine: "系统翻译", elapsed: seconds, warning: nil)
         value.mode = .quick
         value.module = .quick
@@ -232,7 +242,7 @@ final class QuickTranslator: ObservableObject {
     }
 
     private func finish(notice: String) {
-        job = nil; configuration = nil; allowDownload = false
+        pass = nil; job = nil; configuration = nil; allowDownload = false
         output = ""; result = nil; status = .notice(notice)
     }
 

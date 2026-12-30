@@ -108,6 +108,88 @@ final class SplitStageCoordinator: ObservableObject {
     // animating immediately without waiting for the destination view to measure.
     private var desiredY: [AppRouter.Tab: CGFloat] = [:]
     private var hasReceivedRealGeometry = false
+    private var visibleTab: AppRouter.Tab?
+    @Published private(set) var tabMotion: TabDividerMotion?
+    private var tabCompletion: Task<Void, Never>?
+    private(set) var pendingTabStart: TimeInterval?
+    @Published private(set) var localMotion: TabDividerMotion?
+    var visibleMotion: TabDividerMotion? { tabMotion ?? localMotion }
+    var displayedY: CGFloat {
+        visibleMotion?.position(at: pendingTabStart ?? ProcessInfo.processInfo.systemUptime) ?? lineY
+    }
+
+    /// TabView can keep the departing pane on screen during the handoff.
+    /// Both panes follow one divider. Keyboard motion belongs only to its tab.
+    func motion(for tab: AppRouter.Tab, activeTab: AppRouter.Tab, reduceMotion: Bool) -> TabDividerMotion? {
+        guard !reduceMotion else { return nil }
+        return tabMotion ?? (tab == activeTab ? localMotion : nil)
+    }
+
+    func lowerPane(for tab: AppRouter.Tab, activeTab: AppRouter.Tab, divider: CGFloat) -> (top: CGFloat, clip: CGFloat) {
+        // Keep the list under the opaque header on departure and re-entry.
+        // A quick reversal can otherwise leave the new header at rest while
+        // its rows are still offset by the previous tab's much taller pane.
+        if tab != .translate && (tab != activeTab || tabMotion != nil) {
+            let edge = min(targetY(for: tab), divider)
+            return (edge, edge)
+        }
+        return (holdLowerAtY ?? divider, divider)
+    }
+
+    private func interruptTabMotion() {
+        tabCompletion?.cancel()
+        tabCompletion = nil
+        guard visibleMotion != nil else { return }
+        lineY = displayedY
+        pendingTabStart = nil
+        localMotion = nil
+        tabMotion = nil
+    }
+
+    private func travel(to destination: CGFloat, reduceMotion: Bool, remeasure: Bool = false) {
+        let time = ProcessInfo.processInfo.systemUptime
+        let start = visibleMotion?.position(at: pendingTabStart ?? time) ?? lineY
+        localMotion = nil
+        let fadeStart = remeasure && pendingTabStart == nil ? tabMotion?.contentStart : nil
+        pendingTabStart = nil
+        tabCompletion?.cancel()
+        tabCompletion = nil
+        cancelGlowTask()
+        isSweeping = false
+        holdLowerAtY = nil
+        // The model stores the destination. A view mounted mid-switch samples
+        // the same curve instead of animating from its own default frame.
+        lineY = destination
+        guard !reduceMotion, abs(destination - start) > 0.5 else {
+            tabMotion = nil
+            return
+        }
+        // Laying out a tab for the first time can take longer than the
+        // transition. Hold both panes at the last visible point until the
+        // selected pane is mounted. A remeasurement during travel keeps time.
+        if fadeStart == nil { pendingTabStart = time }
+        let motion = TabDividerMotion(from: start, to: destination, at: time, contentStart: fadeStart)
+        tabMotion = motion
+        if pendingTabStart == nil { finishAfterTravel(motion) }
+    }
+
+    func startPresentedTravel(for tab: AppRouter.Tab, stamp: TimeInterval) {
+        guard visibleTab == tab, pendingTabStart == stamp,
+              let queued = tabMotion, queued.start == stamp else { return }
+        pendingTabStart = nil
+        let motion = TabDividerMotion(from: queued.from, to: queued.to, at: ProcessInfo.processInfo.systemUptime)
+        tabMotion = motion
+        finishAfterTravel(motion)
+    }
+
+    private func finishAfterTravel(_ motion: TabDividerMotion) {
+        tabCompletion = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(TabDividerMotion.duration)) } catch { return }
+            guard let self, self.tabMotion == motion else { return }
+            self.tabMotion = nil
+            self.tabCompletion = nil
+        }
+    }
     private var isSweeping = false
     private var glowTask: Task<Void, Never>?
     private var persistentGlowReasons: Set<String> = []
@@ -150,10 +232,17 @@ final class SplitStageCoordinator: ObservableObject {
         }
         // Keep the line aligned with the real device safe-area insets on launch and rotation
         // so the opening position never lags behind by a few points (fix #10).
+        if visibleTab == nil { visibleTab = activeTab }
+        guard visibleTab == activeTab else { return }
         if (!hasReceivedRealGeometry || changed), !isSweeping, persistentGlowReasons.isEmpty {
             hasReceivedRealGeometry = true
             let resolved = targetY(for: activeTab)
             if abs(lineY - resolved) > 0.5 {
+                if tabMotion != nil {
+                    travel(to: resolved, reduceMotion: false, remeasure: true)
+                    return
+                }
+                localMotion = nil
                 holdLowerAtY = nil
                 lineY = resolved
             }
@@ -167,23 +256,47 @@ final class SplitStageCoordinator: ObservableObject {
 
     func setDesiredY(_ y: CGFloat, for tab: AppRouter.Tab, activeTab: AppRouter.Tab, animated: Bool = false, duration: Double = 0.32, reduceMotion: Bool = false) {
         desiredY[tab] = y
-        guard tab == activeTab else { return }
+        guard tab == activeTab, visibleTab == nil || visibleTab == tab else { return }
         guard abs(lineY - y) > 0.5 || holdLowerAtY != nil else { return }
+        if tab == .translate && persistentGlowReasons.contains("translating") && holdLowerAtY != nil {
+            holdLowerAtY = y
+            return
+        }
+        if tabMotion != nil {
+            travel(to: y, reduceMotion: reduceMotion, remeasure: true)
+            return
+        }
         if animated && !reduceMotion {
             move(to: y, for: tab, activeTab: activeTab, duration: duration, glow: true, reduceMotion: false)
         } else {
             cancelGlowTask()
+            localMotion = nil
             isSweeping = false
             holdLowerAtY = nil
             lineY = y
         }
     }
 
+    func resumeBusyTranslation(rest: CGFloat, reduceMotion: Bool) {
+        desiredY[.translate] = rest
+        setPersistentGlow(true, reason: "translating")
+        // The child's tab callback and the root's callback can arrive in either order.
+        guard visibleTab == .translate else { return }
+        if lineY != screenSize.height {
+            travel(to: screenSize.height, reduceMotion: reduceMotion, remeasure: true)
+        }
+        holdLowerAtY = rest
+    }
+
     func switchTab(to tab: AppRouter.Tab, reduceMotion: Bool) {
-        let destination = targetY(for: tab)
-        isSweeping = false
-        holdLowerAtY = nil
-        move(to: destination, for: tab, activeTab: tab, duration: 0.42, glow: true, reduceMotion: reduceMotion)
+        visibleTab = tab
+        if tab == .translate, persistentGlowReasons.contains("translating"), !reduceMotion {
+            let rest = targetY(for: tab)
+            travel(to: screenSize.height, reduceMotion: false)
+            holdLowerAtY = rest
+        } else {
+            travel(to: targetY(for: tab), reduceMotion: reduceMotion)
+        }
     }
 
     /// Sets the line immediately only when `tab` is active; otherwise only updates `desiredY[tab]` if `rememberAsDesired`.
@@ -196,6 +309,11 @@ final class SplitStageCoordinator: ObservableObject {
     ) {
         if rememberAsDesired { desiredY[tab] = y }
         guard tab == activeTab else { return }
+        // An explicit placement already owns the on-screen line, even if
+        // the root tab callback is still pending. Stop must be able to
+        // release the held pane before that callback arrives.
+        visibleTab = tab
+        interruptTabMotion()
         cancelGlowTask()
         isSweeping = false
         var tx = Transaction()
@@ -220,6 +338,7 @@ final class SplitStageCoordinator: ObservableObject {
     ) {
         desiredY[tab] = restY
         guard tab == activeTab else { return }
+        interruptTabMotion()
         if reduceMotion || duration <= 0 {
             cancelGlowTask()
             isSweeping = false
@@ -244,6 +363,7 @@ final class SplitStageCoordinator: ObservableObject {
     ) {
         desiredY[tab] = y
         guard tab == activeTab else { return }
+        interruptTabMotion()
         cancelGlowTask()
         if reduceMotion || duration <= 0 {
             isSweeping = false
@@ -256,13 +376,20 @@ final class SplitStageCoordinator: ObservableObject {
         if glow {
             isGlowing = true
         }
-        withAnimation(Self.lineAnimation(duration: duration)) {
+        if isSweeping {
+            withAnimation(Self.lineAnimation(duration: duration)) { lineY = y }
+        } else {
+            // The model already holds the destination while the keyboard
+            // moves. Use the same clock for rendering and for tab handoff.
+            localMotion = TabDividerMotion(from: lineY, to: y, at: ProcessInfo.processInfo.systemUptime,
+                                           localDuration: duration)
             lineY = y
         }
         glowTask = Task { [weak self] in
             do { try await Task.sleep(for: .milliseconds(Int(duration * 1000))) } catch { return }
             guard let self else { return }
             self.glowTask = nil
+            self.localMotion = nil
             self.isSweeping = false
             self.holdLowerAtY = nil
             self.refreshGlow()
@@ -471,12 +598,20 @@ struct TextStageUpperSurface: Shape {
     }
 }
 
+extension TabDividerMotion {
+    /// TabView already crossfades the two pages. Keep incoming text readable
+    /// even if a cold layout holds the divider at its origin for several frames.
+    func paneOpacity(at time: TimeInterval) -> Double {
+        0.8 + 0.2 * opacity(at: time)
+    }
+}
+
 /// Renders the two-tone screen split by the shared orange line.
 struct SplitStageView<Upper: View, Lower: View, Overlay: View>: View {
     @Environment(\.appTheme) private var theme
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.readerReduceMotion) private var reduceMotion
-    @ObservedObject private var stage = SplitStageCoordinator.shared
+    @ObservedObject var stage = SplitStageCoordinator.shared
     @ObservedObject private var router = AppRouter.shared
 
     let tab: AppRouter.Tab
@@ -499,87 +634,130 @@ struct SplitStageView<Upper: View, Lower: View, Overlay: View>: View {
                 width: proxy.size.width,
                 height: proxy.size.height + safeTop + safeBottom
             )
-            let lineY = stage.lineY
-            let lowerTop = stage.holdLowerAtY ?? lineY
-            let metrics = SplitStageGeometry(
-                size: fullSize,
-                topInset: safeTop,
-                bottomInset: safeBottom,
-                lineY: lineY,
-                lowerTopY: lowerTop
-            )
+            let selected = router.tab == tab
+            let hasBounds = proxy.size.width > 0 && proxy.size.height > 0
+            let motion = stage.motion(for: tab, activeTab: router.tab, reduceMotion: reduceMotion)
+            let pending = stage.pendingTabStart
+            // Resolve ordinary tab layouts at the two endpoints. SwiftUI
+            // interpolates their frames, masks and offsets in one transaction
+            // without rebuilding both editors and all settings rows every tick.
+            // Image clipping and keyboard movement still need live coordinates.
+            let nativeTravel = !customSplitLayer && !reduceMotion && stage.tabMotion != nil
+            let presentedStart = nativeTravel && pending == nil ? motion?.start : nil
+            // Linear time, cubic ease-out for motion and quadratic for opacity.
+            // These are exactly the curves sampled by TabDividerMotion when
+            // reversing direction or interrupting a trip with a drag.
+            let travelCurve: Animation? = presentedStart == nil ? nil :
+                .timingCurve(1.0 / 3, 1, 2.0 / 3, 1, duration: TabDividerMotion.duration)
+            let fadeCurve: Animation? = presentedStart == nil ? nil :
+                .timingCurve(1.0 / 3, 2.0 / 3, 2.0 / 3, 1, duration: TabDividerMotion.fade)
+            TimelineView(.animation(paused: motion == nil || pending != nil || nativeTravel)) { _ in
+                let now = pending ?? ProcessInfo.processInfo.systemUptime
+                let lineY = presentedStart != nil ? stage.lineY : (motion?.position(at: now) ?? stage.lineY)
+                // The system already fades the outgoing pane. Fading it in
+                // again would flash its content over the incoming pane.
+                let opacity = selected && presentedStart == nil ? (motion?.paneOpacity(at: now) ?? 1) : 1
+                let pane = stage.lowerPane(for: tab, activeTab: router.tab, divider: lineY)
+                let lowerTop = pane.top
+                let metrics = SplitStageGeometry(
+                    size: fullSize,
+                    topInset: safeTop,
+                    bottomInset: safeBottom,
+                    lineY: lineY,
+                    lowerTopY: lowerTop
+                )
 
-            ZStack(alignment: .top) {
-                // Reduced motion leaves the divider at rest even while showing stage words.
-                ((!isTextStage || reduceMotion) && stage.preferDarkTabBar ? theme.upperBackground : theme.lowerBackground)
-                    .ignoresSafeArea()
+                ZStack(alignment: .top) {
+                    // Reduced motion leaves the divider at rest even while showing stage words.
+                    ((!isTextStage || reduceMotion) && stage.preferDarkTabBar ? theme.upperBackground : theme.lowerBackground)
+                        .ignoresSafeArea()
 
-                lower(metrics)
-                    .frame(width: fullSize.width, height: max(0, fullSize.height - lowerTop), alignment: .top)
-                    .clipped()
-                    .offset(y: lowerTop)
-                    .mask(alignment: .top) {
-                        Rectangle()
-                            .frame(width: fullSize.width, height: max(0, fullSize.height - lineY))
-                            .offset(y: lineY)
-                    }
+                    lower(metrics)
+                        .animation(fadeCurve) { $0.opacity(opacity) }
+                        .frame(width: fullSize.width, height: max(0, fullSize.height - lowerTop), alignment: .top)
+                        .clipped()
+                        .offset(y: lowerTop)
+                        .mask(alignment: .top) {
+                            Rectangle()
+                                .frame(width: fullSize.width, height: max(0, fullSize.height - pane.clip))
+                                .offset(y: pane.clip)
+                        }
 
-                if customSplitLayer {
-                    if canvasWidth > fullSize.width {
-                        theme.upperBackground
-                            .frame(height: SplitLineMetrics.imageTopY(topInset: safeTop))
-                            .allowsHitTesting(false)
-                    }
-                    upper(metrics)
-                } else {
-                    if isTextStage {
-                        TextStageUpperSurface(lineY: lineY, bottomInset: safeBottom)
-                            .fill(theme.upperBackground)
-                            .allowsHitTesting(false)
-                    }
-                    ZStack(alignment: .top) {
-                        if !isTextStage { theme.upperBackground }
-                        upper(metrics)
-                    }
-                    .frame(width: canvasWidth, height: max(0, lineY), alignment: .top)
-                    .clipped()
-                }
-
-                Group {
-                    if let stopMotion {
-                        StoppingOrangeLine(motion: stopMotion)
-                            .transition(.identity)
+                    if customSplitLayer {
+                        if canvasWidth > fullSize.width {
+                            theme.upperBackground
+                                .frame(height: SplitLineMetrics.imageTopY(topInset: safeTop))
+                                .allowsHitTesting(false)
+                        }
+                        upper(metrics).opacity(opacity)
                     } else {
-                        let divider = SplitOrangeLine(glowing: stage.isGlowing)
-                            .offset(y: lineY - 1)
-                            .transition(.identity)
                         if isTextStage {
-                            // Keep the stroke and its glow out of the glass sampling area.
-                            divider.frame(height: max(0, fullSize.height - safeBottom), alignment: .top)
-                                .clipped()
+                            TextStageUpperSurface(lineY: lineY, bottomInset: safeBottom)
+                                .fill(theme.upperBackground)
+                                .allowsHitTesting(false)
+                        }
+                        ZStack(alignment: .top) {
+                            if !isTextStage { theme.upperBackground }
+                            upper(metrics).animation(fadeCurve) { $0.opacity(opacity) }
+                        }
+                        .frame(width: canvasWidth, height: max(0, lineY), alignment: .top)
+                        .clipped()
+                    }
+
+                    Group {
+                        if let stopMotion {
+                            StoppingOrangeLine(motion: stopMotion)
+                                .transition(.identity)
                         } else {
-                            divider
+                            let divider = SplitOrangeLine(glowing: stage.isGlowing)
+                                .offset(y: lineY - 1)
+                                .transition(.identity)
+                            if isTextStage {
+                                // Keep the stroke and its glow out of the glass sampling area.
+                                divider.frame(height: max(0, fullSize.height - safeBottom), alignment: .top)
+                                    .clipped()
+                            } else {
+                                divider
+                            }
                         }
                     }
-                }
-                .allowsHitTesting(false)
-                .accessibilityIdentifier("splitOrangeLine")
+                    .allowsHitTesting(false)
+                    .accessibilityIdentifier("splitOrangeLine")
 
-                overlay(metrics)
-                    .zIndex(10)
+                    overlay(metrics)
+                        .zIndex(10)
+                }
+                .animation(travelCurve, value: presentedStart)
+                // A new hosting window can grow from zero width in the same
+                // transaction as a tab change. Only interpolate the divider,
+                // never the initial canvas or its half-width handle position.
+                .transaction(value: canvasWidth) { transaction in
+                    if nativeTravel {
+                        transaction.animation = nil
+                        transaction.disablesAnimations = true
+                    }
+                }
+                .frame(width: canvasWidth, height: fullSize.height, alignment: .top)
+                .ignoresSafeArea()
             }
-            .frame(width: canvasWidth, height: fullSize.height, alignment: .top)
-            .ignoresSafeArea()
+            .onChange(of: selected && hasBounds ? pending : nil, initial: true) { _, stamp in
+                guard let stamp, router.tab == tab else { return }
+                stage.startPresentedTravel(for: tab, stamp: stamp)
+            }
             .onAppear {
+                guard router.tab == tab else { return }
                 stage.updateGeometry(size: fullSize, topInset: safeTop, bottomInset: safeBottom, activeTab: router.tab)
             }
             .onChange(of: fullSize) { _, newSize in
+                guard router.tab == tab else { return }
                 stage.updateGeometry(size: newSize, topInset: safeTop, bottomInset: safeBottom, activeTab: router.tab)
             }
             .onChange(of: safeTop) { _, newTop in
+                guard router.tab == tab else { return }
                 stage.updateGeometry(size: fullSize, topInset: newTop, bottomInset: safeBottom, activeTab: router.tab)
             }
             .onChange(of: safeBottom) { _, newBottom in
+                guard router.tab == tab else { return }
                 stage.updateGeometry(size: fullSize, topInset: safeTop, bottomInset: newBottom, activeTab: router.tab)
             }
         }

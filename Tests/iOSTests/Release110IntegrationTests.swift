@@ -238,7 +238,7 @@ final class Release110IntegrationTests: XCTestCase {
         XCTAssertGreaterThan(sizes["scroll"] as! Double, sizes["visible"] as! Double)
         XCTAssertEqual(sizes["cells"] as! [String], ["茶", "2", "100日元", "", "200日元"])
         XCTAssertEqual(sizes["last"] as? String, "最后一行")
-        let attachment = XCTAttachment(image: try await view.takeSnapshot(configuration: nil))
+        let attachment = XCTAttachment(image: try await view.readerSnapshotAfterFade())
         attachment.name = "1.1.0-wide-table-320"; attachment.lifetime = .keepAlways; add(attachment)
     }
 

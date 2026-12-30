@@ -17,7 +17,7 @@ final class Build54IntegrationTests: XCTestCase {
     private func results() throws -> [(name: String, result: TranslationResult)] {
         var found: [(String, TranslationResult)] = []
         let own = Self.fixtures.appendingPathComponent("screens-v1")
-        let kept = URL(fileURLWithPath: "/Volumes/T9/开发/Temp/Builds/读屏翻译/54-lab/private")
+        let kept = ScreenTestAssets.privatePages
         for (folder, images) in [(own, Self.fixtures), (kept, kept)] {
             guard let data = try? Data(contentsOf: folder.appendingPathComponent("pages.json")) else { continue }
             let pages = try JSONDecoder().decode([String: Page].self, from: data)
@@ -150,8 +150,10 @@ final class Build54IntegrationTests: XCTestCase {
                     for token in ["1,350", "1,580", "1,860", "Lemon Tea", "Apple Soda", "Iced Tea", "Peach Juice", "确认订单内容"] {
                         XCTAssertTrue(text.contains(token), token)
                     }
-                    attach(try await web.takeSnapshot(configuration: nil), "全文页-\(name)-淡入完成")
                 }
+                // Retain the early frame and also capture every page after
+                // its last row has finished fading in, including paired text.
+                attach(try await web.readerSnapshotAfterFade(), "全文页-\(name)\(paired ? "-对照" : "")-淡入完成")
             }
         }
     }
@@ -384,7 +386,7 @@ final class Build54IntegrationTests: XCTestCase {
     /// results: the rules are checked against it on the Mac.
     func testTheStoredPicturesAreReadHere() async throws {
         for (folder, images) in [(Self.fixtures.appendingPathComponent("screens-v1"), Self.fixtures),
-                                 (URL(fileURLWithPath: "/Volumes/T9/开发/Temp/Builds/读屏翻译/54-lab/private"), URL(fileURLWithPath: "/Volumes/T9/开发/Temp/Builds/读屏翻译/54-lab/private"))] {
+                                 (ScreenTestAssets.privatePages, ScreenTestAssets.privatePages)] {
             guard let data = try? Data(contentsOf: folder.appendingPathComponent("pages.json")) else { continue }
             var pages = try JSONDecoder().decode([String: Page].self, from: data)
             for (name, page) in pages {
@@ -403,7 +405,7 @@ final class Build54IntegrationTests: XCTestCase {
     /// Vision on the simulator, from the picture to the popup's blocks: the
     /// bar's first name is only read again in one colour channel.
     func testABarsMissingNameIsReadAgain() async throws {
-        let url = URL(fileURLWithPath: "/Volumes/T9/开发/Temp/Builds/读屏翻译/54-lab/private/星巴克.jpg")
+        let url = ScreenTestAssets.privatePages.appendingPathComponent("星巴克.jpg")
         guard let data = try? Data(contentsOf: url) else { throw XCTSkip("Only on the development Mac") }
         let result = try await OCRService().recognize(data, source: .automatic, mode: .quick)
         XCTAssertTrue(result.blocks.contains { $0.text == "Home" }, result.text)

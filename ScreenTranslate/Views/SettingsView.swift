@@ -6,7 +6,7 @@ struct SettingsView: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @ObservedObject private var dictionary = DictionaryService.shared
     @ObservedObject private var router = AppRouter.shared
-    @ObservedObject private var stage = SplitStageCoordinator.shared
+    @ObservedObject var stage = SplitStageCoordinator.shared
     @ObservedObject var store: SettingsStore
 
     // Every page here applies a change as soon as it is made.
@@ -18,22 +18,10 @@ struct SettingsView: View {
     @State private var showHistoryConfirm = false
     @State private var cacheStats = TranslationCache.Statistics(count: 0, bytes: 0, hits: 0, misses: 0)
     @State private var ocrCacheStats = OCRCache.Statistics(count: 0, hits: 0, bytes: 0)
-    @State private var highlightedRow: String? = nil
-    @State private var highlightTask: Task<Void, Never>? = nil
     @State private var pushLanguages = false
     @FocusState private var editing: Bool
 
-    // Drop-dot animation state (2.3 #1: 0.45s light dot drops from tapped top icon down to target row)
     @State private var flowBottom: CGFloat?
-    @State private var nodeCenters: [String: CGPoint] = [:]
-    @State private var rowCenters: [String: CGPoint] = [:]
-    @State private var dropPulse: SettingsDropPulse? = nil
-
-    private struct SettingsDropPulse: Identifiable, Equatable {
-        let id = UUID()
-        let start: CGPoint
-        let end: CGPoint
-    }
 
     /// Disabling history and lowering its limit still require confirmation.
     private enum HistoryChange: Equatable {
@@ -45,8 +33,10 @@ struct SettingsView: View {
     }
 
     private var actionNodeTitle: String {
+        if store.settings.actionToChinese && store.settings.enabledLanguages.contains(.simplifiedChinese) { return "自动译中" }
+        if store.settings.lastModule != nil { return "跟随翻译页" }
         switch resolvedAction.module {
-        case .quick: return "快速翻译"
+        case .quick: return "快速"
         case .ai: return "AI 翻译"
         case .image: return "识图"
         }
@@ -64,41 +54,26 @@ struct SettingsView: View {
         engineNodeUsesModel ? store.settings.displayName(for: store.settings.activeID) : "系统翻译"
     }
 
-    private var engineNodeSubtitle: String {
-        engineNodeUsesModel ? "大模型" : "不用大模型"
+    private var targetTitle: String {
+        store.settings.target == .simplifiedChinese ? "简体中文" : store.settings.target.title
     }
 
-    private var targetNodeSubtitle: String {
-        store.settings.source == .automatic ? "自动识别原文" : "原文是\(store.settings.source.title)"
+    private var fixedChinese: Bool {
+        store.settings.source == .automatic && store.settings.target == .simplifiedChinese && store.settings.keepChineseTarget
     }
 
     var body: some View {
         NavigationStack {
-            SplitStageView(tab: .settings) { metrics in
+            SplitStageView(stage: stage, tab: .settings) { metrics in
                 settingsUpper(metrics)
             } lower: { metrics in
                 settingsLower(metrics)
-            } overlay: { _ in
-                if let pulse = dropPulse, !reduceMotion {
-                    SettingsDropDotView(start: pulse.start, end: pulse.end)
-                        .id(pulse.id)
-                        .allowsHitTesting(false)
-                }
-            }
-            .coordinateSpace(name: "settingsStage")
-            .onPreferenceChange(SettingsAnchorPreferenceKey.self) { anchors in
-                for (key, pt) in anchors {
-                    if key.hasPrefix("node:") {
-                        nodeCenters[String(key.dropFirst(5))] = pt
-                    } else if key.hasPrefix("row:") {
-                        rowCenters[String(key.dropFirst(4))] = pt
-                    }
-                }
-            }
+            } overlay: { _ in EmptyView() }
             .navigationDestination(isPresented: $pushLanguages) {
                 LanguagesSettingsView(store: store)
             }
             .onAppear {
+                store.refreshKeys()
                 updateSettingsLine(animated: false)
                 consumePendingLanguagesJump()
             }
@@ -126,7 +101,7 @@ struct SettingsView: View {
 
     private var settingsLineY: CGFloat {
         let normal = SplitLineMetrics.settingsY(height: stage.screenSize.height, topInset: stage.topInset)
-        guard typeSize.isAccessibilitySize, let flowBottom else { return normal }
+        guard let flowBottom else { return normal }
         // The two-point divider is centred on lineY. Leave 12pt above its top edge.
         return max(normal, SplitLineMetrics.settingsY(height: stage.screenSize.height, topInset: stage.topInset,
                                                      measuredBottom: flowBottom.rounded(.up) + 1))
@@ -136,118 +111,126 @@ struct SettingsView: View {
         stage.setDesiredY(settingsLineY, for: .settings, activeTab: router.tab, animated: animated, duration: 0.35, reduceMotion: reduceMotion)
     }
 
-    private func triggerDropAndFlash(nodeID: String, targetRowID: String) {
-        highlightTask?.cancel()
-        if reduceMotion {
-            flashRowImmediate(targetRowID)
-            return
-        }
-        if let start = nodeCenters[nodeID], let end = rowCenters[targetRowID] {
-            let pulse = SettingsDropPulse(start: start, end: end)
-            dropPulse = pulse
-            highlightTask = Task { @MainActor in
-                try? await Task.sleep(for: .milliseconds(450))
-                guard !Task.isCancelled else { return }
-                if dropPulse?.id == pulse.id { dropPulse = nil }
-                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                withAnimation(.easeOut(duration: 0.22)) {
-                    highlightedRow = targetRowID
-                }
-                try? await Task.sleep(for: .milliseconds(660))
-                guard !Task.isCancelled else { return }
-                withAnimation(.easeIn(duration: 0.44)) {
-                    highlightedRow = nil
-                }
-            }
-        } else {
-            flashRowImmediate(targetRowID)
-        }
-    }
-
-    private func flashRowImmediate(_ id: String) {
-        highlightTask?.cancel()
-        if reduceMotion {
-            highlightedRow = id
-            highlightTask = Task { @MainActor in
-                try? await Task.sleep(for: .milliseconds(900))
-                guard !Task.isCancelled else { return }
-                highlightedRow = nil
-            }
-            return
-        }
-        highlightedRow = nil
-        withAnimation(.easeOut(duration: 0.22)) {
-            highlightedRow = id
-        }
-        highlightTask = Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(660))
-            guard !Task.isCancelled else { return }
-            withAnimation(.easeIn(duration: 0.44)) {
-                highlightedRow = nil
-            }
-        }
-    }
-
-    // MARK: - Upper Half (Title + 3 Action-Button Flow Nodes: 62pt icons, 2.5pt line)
-
+    // Direct links use the same destinations as the rows below. The action
+    // summary describes the app's preference, never the iPhone's actual binding.
     private func settingsUpper(_ metrics: SplitStageGeometry) -> some View {
         let compact = metrics.size.height <= 820
         let headerTop = metrics.headerTop
-        let nodesTop = headerTop + (compact ? 48 : 54)
-        let iconBoxSize: CGFloat = compact ? 54 : 62
-
-        return ZStack(alignment: .topLeading) {
-            Text("设置")
-                .font(.system(size: compact ? 32 : 36, weight: .bold))
-                .tracking(-0.4)
-                .foregroundStyle(theme.upperText)
-                .padding(.horizontal, 20)
-                .frame(height: 44, alignment: .leading)
-                .offset(y: headerTop)
-                .accessibilityAddTraits(.isHeader)
-
-            SettingsFlowNodesView(
-                iconSize: iconBoxSize,
-                nodes: [
-                    .init(id: "action", icon: "button.programmable", title: actionNodeTitle, subtitle: "按一下操作按钮", targetRowID: "fullScreenShortcutLink"),
-                    .init(id: "engine", icon: "sparkles", title: engineNodeTitle, subtitle: engineNodeSubtitle, targetRowID: "apiSettingsLink"),
-                    .init(id: "target", icon: "globe", title: store.settings.target.title, subtitle: targetNodeSubtitle, targetRowID: "basicSettingsLink")
-                ],
-                onTapNode: { nodeID, targetRowID in
-                    triggerDropAndFlash(nodeID: nodeID, targetRowID: targetRowID)
+        return VStack(alignment: .leading, spacing: compact ? 2 : 4) {
+            // Keep the idle dictionary and settings titles on the same baseline.
+            HStack(spacing: 12) {
+                Text("设置")
+                    .font(.system(size: 46, weight: .bold))
+                    .tracking(-0.5)
+                    .padding(.leading, 2)
+                    .accessibilityAddTraits(.isHeader)
+                Spacer()
+                Menu {
+                    Picker("外观", selection: setting(\.appearance)) {
+                        ForEach(AppAppearance.allCases) { item in Text(item.title).tag(item) }
+                    }
+                } label: {
+                    Label(store.settings.appearance.title, systemImage: "circle.lefthalf.filled")
+                        .scaledFont(size: 14, weight: .medium, maxSize: 20)
+                        .padding(.horizontal, 12).padding(.vertical, 7)
+                        .background(theme.upperControlFill, in: Capsule())
+                        .frame(minHeight: 44)
                 }
-            )
-            .padding(.horizontal, 20)
-            .fixedSize(horizontal: false, vertical: true)
-            .onGeometryChange(for: CGFloat.self) { proxy in
-                nodesTop + proxy.size.height
-            } action: { flowBottom = $0 }
-            .offset(y: nodesTop)
+                .tint(theme.upperText)
+                .accessibilityLabel("外观，" + store.settings.appearance.title)
+                .accessibilityIdentifier("settingsAppearanceMenu")
+            }
+            .frame(minHeight: 44)
+            .padding(.top, 9)
+
+            NavigationLink { basicSettings } label: {
+                HStack(spacing: 12) {
+                    Text(store.settings.source.title)
+                    HStack(spacing: -4) {
+                        Circle().frame(width: 6, height: 6)
+                        Rectangle().frame(height: 1.5)
+                        Image(systemName: "chevron.right").font(.system(size: 11, weight: .bold))
+                    }
+                    .foregroundStyle(theme.scanLine)
+                    .accessibilityHidden(true)
+                    .frame(minWidth: 20, maxWidth: .infinity)
+                    .layoutPriority(-1)
+                    Text(targetTitle)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(theme.upperSecondary)
+                }
+                .scaledFont(size: compact ? 21 : 23, weight: .semibold, relativeTo: .title3, maxSize: 29)
+                .lineLimit(1).minimumScaleFactor(0.72)
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("\(store.settings.source.title)译成\(targetTitle)，翻译偏好")
+            .accessibilityIdentifier("settingsFlowNode-target")
+
+            NavigationLink { ShortcutGuideContent() } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "button.programmable").accessibilityHidden(true)
+                    Text("操作按钮").foregroundStyle(theme.upperSecondary)
+                    Text(actionNodeTitle + " · " + engineNodeTitle)
+                        .fontWeight(.medium).lineLimit(1).minimumScaleFactor(0.8)
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.right").font(.caption).foregroundStyle(theme.upperSecondary)
+                }
+                .scaledFont(size: 14, relativeTo: .callout, maxSize: 20)
+                .frame(minHeight: 44).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint("查看操作按钮的安装与绑定方法")
+            .accessibilityIdentifier("settingsFlowNode-action")
         }
+        .foregroundStyle(theme.upperText)
+        .padding(.horizontal, 20)
+        .fixedSize(horizontal: false, vertical: true)
+        .onGeometryChange(for: CGFloat.self) { proxy in
+            headerTop + proxy.size.height
+        } action: { flowBottom = $0 }
         .frame(width: metrics.size.width, height: max(0, metrics.lineY), alignment: .topLeading)
+        .offset(y: headerTop)
     }
 
-    // MARK: - Lower Half (9 Preserved Entry Rows: >= 50pt on 430×932, 22pt icon, 18pt name, 16pt value)
+    // MARK: - Lower Half
+
+    @ScaledMetric(relativeTo: .footnote) private var sectionSize: CGFloat = 13.5
+    @ScaledMetric(relativeTo: .footnote) private var creditSize: CGFloat = 14
+    @ScaledMetric(relativeTo: .caption) private var versionSize: CGFloat = 12.5
 
     private func settingsLower(_ metrics: SplitStageGeometry) -> some View {
-        let lowerHeight = max(0, metrics.size.height - metrics.lowerTopY)
-        let usableHeight = max(200, lowerHeight - max(metrics.bottomInset, 20))
-        let needsScroll = metrics.size.height < 760 || typeSize.isAccessibilitySize
-        let compact = metrics.size.height <= 830
-        let titleTop: CGFloat = compact ? 5 : 8
-        let titleBottom: CGFloat = compact ? 2 : 4
-        // Estimate fixed vertical overhead: 3 group titles + credit footer + small cushion.
-        let fixedOverhead: CGFloat = 3 * (titleTop + titleBottom + 16) + (compact ? 42 : 46) + 8
-        let rowHeight = needsScroll ? 58 : min(58, max(38, ((usableHeight - fixedOverhead) / 9).rounded(.down)))
+        // TabView keeps the departing page alive. The destination can be
+        // another tab, so its divider must never decide our row heights or
+        // swap our static stack for a scroll view during a quick reversal.
+        let lowerHeight = max(0, metrics.size.height - settingsLineY)
+        let bottom = max(metrics.bottomInset, metrics.size.height >= 760 ? 84 : 20)
+        let usableHeight = max(0, lowerHeight - bottom)
+        let compact = usableHeight < 550
+        // On compact phones keep all nine 44pt hit areas by putting the
+        // two short credit strings beside each other when they fit.
+        let inlineCredit = usableHeight < 510 && metrics.size.width >= 360 && typeSize <= .large
+        let titleTop: CGFloat = inlineCredit ? 2 : (compact ? 3 : 7)
+        let titleBottom: CGFloat = compact ? 1 : 3
+        // The three headers and footer scale with Dynamic Type, the separators don't.
+        func textHeight(_ points: CGFloat) -> CGFloat { ceil(UIFont.systemFont(ofSize: points).lineHeight) }
+        let titles = 3 * (titleTop + titleBottom + textHeight(min(sectionSize, 22)))
+        let credits = textHeight(min(creditSize, 24))
+            + (inlineCredit ? 5 : textHeight(min(versionSize, 22)) + (compact ? 8 : 11))
+        let available = usableHeight - titles - credits - 6 * 0.7 - 4
+        let needsScroll = metrics.size.height < 760 || typeSize.isAccessibilitySize || available < 9 * 44
+        let rowHeight: CGFloat = needsScroll ? 58 : min(58, (available / 9).rounded(.down))
 
         let content = VStack(alignment: .leading, spacing: 0) {
             sectionLabel("翻译与阅读", top: titleTop, bottom: titleBottom)
             settingsCard {
-                settingsRow("操作按钮", value: resolvedAction.module.title, icon: "button.programmable", id: "fullScreenShortcutLink", height: rowHeight) {
+                settingsRow("操作按钮", value: store.settings.actionToChinese && store.settings.enabledLanguages.contains(.simplifiedChinese) ? "自动识别 → 简体中文" : resolvedAction.module.title, icon: "button.programmable", id: "fullScreenShortcutLink", height: rowHeight) {
                     ShortcutGuideContent()
                 }
                 rowSeparator
-                settingsRow("翻译偏好", value: "\(store.settings.source.title) → \(store.settings.target.title)", icon: "bubble.left", id: "basicSettingsLink", height: rowHeight) {
+                settingsRow("翻译偏好", value: fixedChinese ? "固定为简体中文" : "\(store.settings.source.title) → \(store.settings.target.title)", icon: "bubble.left", id: "basicSettingsLink", height: rowHeight) {
                     basicSettings
                 }
                 rowSeparator
@@ -255,7 +238,7 @@ struct SettingsView: View {
                     LanguagesSettingsView(store: store)
                 }
                 rowSeparator
-                settingsRow("外观与阅读", icon: "textformat.size", id: "displaySettingsLink", height: rowHeight) {
+                settingsRow("外观与阅读", value: store.settings.appearance.title, icon: "textformat.size", id: "displaySettingsLink", height: rowHeight) {
                     displaySettings
                 }
             }
@@ -286,20 +269,27 @@ struct SettingsView: View {
                 }
             }
 
-            credit(compact: compact)
+            credit(compact: compact, inline: inlineCredit)
         }
         .padding(.horizontal, 16)
-        .padding(.bottom, max(metrics.bottomInset, 16) + (needsScroll ? 18 : 2))
-
+        .transaction { transaction in
+            // Animate the pane and its clip as one unit. Don't independently
+            // move row labels, icons or credits as the tab bar settles.
+            if stage.tabMotion != nil || router.tab != .settings { transaction.animation = nil }
+        }
         return Group {
             if needsScroll {
                 ScrollView(showsIndicators: false) {
-                    content
+                    content.padding(.bottom, bottom + 18)
                 }
+                .scrollBounceBehavior(.basedOnSize)
                 .accessibilityIdentifier("settingsAccessibleScroll")
             } else {
+                // Slide a stable layout behind the divider without compressing
+                // the last rows or the version as the visible pane changes.
                 content
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                    .frame(maxWidth: .infinity, alignment: .top)
+                    .fixedSize(horizontal: false, vertical: true)
                     .accessibilityElement(children: .contain)
                     .accessibilityIdentifier("settingsAccessibleScroll")
             }
@@ -328,16 +318,18 @@ struct SettingsView: View {
         Rectangle()
             .fill(theme.lowerSeparator)
             .frame(height: 0.7)
+            .padding(.leading, 58)
     }
 
-    private func credit(compact: Bool) -> some View {
+    private func credit(compact: Bool, inline: Bool) -> some View {
         let shortVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
         let buildNumber = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""
         let versionLine = buildNumber.isEmpty
             ? "读屏 · Screenreader  \(shortVersion)"
             : "读屏 · Screenreader  \(shortVersion)（\(buildNumber)）"
 
-        return VStack(spacing: 1) {
+        let layout = inline ? AnyLayout(HStackLayout(spacing: 8)) : AnyLayout(VStackLayout(spacing: 1))
+        return layout {
             Text("Jerry Wong")
                 .scaledFont(size: 14, weight: .semibold, relativeTo: .footnote, maxSize: 24)
                 .foregroundStyle(theme.lowerText)
@@ -350,7 +342,7 @@ struct SettingsView: View {
                 .reportLayoutFrame("appVersionLabel")
         }
         .frame(maxWidth: .infinity)
-        .padding(.top, compact ? 5 : 8)
+        .padding(.top, inline ? 3 : (compact ? 5 : 8))
         .padding(.bottom, 2)
     }
 
@@ -362,7 +354,6 @@ struct SettingsView: View {
         height: CGFloat,
         @ViewBuilder destination: () -> Destination
     ) -> some View {
-        let isHighlighted = highlightedRow == id
         let textLayout = typeSize.isAccessibilitySize
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
             : AnyLayout(HStackLayout(spacing: 8))
@@ -370,9 +361,10 @@ struct SettingsView: View {
         return NavigationLink(destination: destination()) {
             HStack(spacing: 12) {
                 Image(systemName: icon)
-                    .font(.system(size: 22, weight: .regular))
+                    .font(.system(size: 17, weight: .medium))
                     .foregroundStyle(theme.lowerAccent)
-                    .frame(width: 28, height: 28)
+                    .frame(width: 30, height: 30)
+                    .background(theme.lowerAccent.opacity(0.08), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
                     .accessibilityHidden(true)
 
                 textLayout {
@@ -400,24 +392,7 @@ struct SettingsView: View {
             .padding(.horizontal, 16)
             .padding(.vertical, typeSize.isAccessibilitySize ? 8 : 0)
             .frame(minHeight: height)
-            .background(isHighlighted ? theme.scanLine.opacity(0.24) : Color.clear)
-            .overlay(alignment: .leading) {
-                if isHighlighted {
-                    RoundedRectangle(cornerRadius: 1.5, style: .continuous)
-                        .fill(theme.scanLine)
-                        .frame(width: 3.5)
-                        .padding(.vertical, 7)
-                }
-            }
             .contentShape(Rectangle())
-            .background(
-                GeometryReader { geo in
-                    Color.clear.preference(
-                        key: SettingsAnchorPreferenceKey.self,
-                        value: ["row:\(id)": CGPoint(x: geo.frame(in: .named("settingsStage")).midX, y: geo.frame(in: .named("settingsStage")).midY)]
-                    )
-                }
-            )
         }
         .buttonStyle(SettingsCompactRowPressStyle())
         .accessibilityIdentifier(id)
@@ -780,10 +755,17 @@ struct SettingsView: View {
 
                         LineDivider()
 
+                        if store.settings.source == .automatic && store.settings.target == .simplifiedChinese {
+                            LineToggleRow(title: "固定译成简体中文",
+                                subtitle: "日语和英语分别翻译。开启后，全中文页面也保留原文。",
+                                isOn: setting(\.keepChineseTarget), identifier: "fixedChineseTarget")
+                            LineDivider()
+                        }
+
                         NavigationLink { LanguagePriorityView(store: store) } label: {
                             LineRowLabel(
                                 title: "语言优先级",
-                                value: store.settings.smartTarget
+                                value: fixedChinese ? "已固定中文" : store.settings.smartTarget
                                     ? store.settings.languagePriority.map(\.title).joined(separator: " › ")
                                     : "关闭",
                                 showChevron: true
@@ -800,7 +782,7 @@ struct SettingsView: View {
                         .buttonStyle(LineListRowButtonStyle())
                         .accessibilityIdentifier("languagesLink")
                     }
-                    LineSectionFooter(text: "自动识别到原文已经是目标语言时，按语言优先级改译成另一种语言。")
+                    LineSectionFooter(text: fixedChinese ? "切换到其他目标语言后，仍沿用原来的语言优先级。" : "自动识别到原文已经是目标语言时，按语言优先级改译成另一种语言。")
                 }
 
                 // 模块
@@ -826,7 +808,7 @@ struct SettingsView: View {
                         LineRowLabel(title: "操作按钮", value: actionButtonSummary)
                             .accessibilityIdentifier("actionButtonFollowsSummary")
                     }
-                    LineSectionFooter(text: "翻译页记住上次选的模块，“读屏弹窗”和旧版“读屏”都跟随本次选择。")
+                    LineSectionFooter(text: "操作按钮跟随翻译模块。截图翻译方向可在“设置 → 操作按钮”单独选择。")
                 }
 
                 // 操作按钮选项
@@ -963,7 +945,7 @@ struct SettingsView: View {
         return "上次 \(SpeedRecord.format(latest.total))"
     }
 
-    private var hasAIKey: Bool { !store.apiKey(for: store.settings.activeID).isEmpty }
+    private var hasAIKey: Bool { store.keyedIDs.contains(store.settings.activeID) }
 
     private var currentModule: Binding<AppModule> {
         Binding(get: { store.settings.openingModule(hasAIKey: hasAIKey) },
@@ -999,15 +981,6 @@ struct SettingsView: View {
     }
 }
 
-// MARK: - Settings Coordinate & Drop-Dot Animation Helpers (2.3 #1)
-
-private struct SettingsAnchorPreferenceKey: PreferenceKey {
-    static var defaultValue: [String: CGPoint] = [:]
-    static func reduce(value: inout [String: CGPoint], nextValue: () -> [String: CGPoint]) {
-        value.merge(nextValue(), uniquingKeysWith: { _, rhs in rhs })
-    }
-}
-
 private struct SettingsCompactRowPressStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         BodyView(configuration: configuration)
@@ -1032,160 +1005,5 @@ private struct SettingsCompactRowPressStyle: ButtonStyle {
                 }
                 .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: configuration.isPressed)
         }
-    }
-}
-
-/// Drops a glowing orange/cream point along the path from the tapped top icon
-/// down to its target settings row in 0.45 seconds.
-private struct SettingsDropDotView: View {
-    @Environment(\.appTheme) private var theme
-    let start: CGPoint
-    let end: CGPoint
-    @State private var t: CGFloat = 0
-
-    var body: some View {
-        let midY = start.y + (end.y - start.y) * 0.45
-        let currentX = start.x + (end.x - start.x) * t * t
-        let currentY = start.y + (end.y - start.y) * t
-        let trailTop = max(start.y, currentY - 34)
-
-        ZStack {
-            // Subtle guide trace behind the falling dot
-            Path { path in
-                path.move(to: CGPoint(x: start.x, y: trailTop))
-                path.addQuadCurve(
-                    to: CGPoint(x: currentX, y: currentY),
-                    control: CGPoint(x: start.x, y: min(midY, currentY))
-                )
-            }
-            .stroke(
-                LinearGradient(
-                    colors: [theme.scanLine.opacity(0), theme.scanLine.opacity(0.85)],
-                    startPoint: .top,
-                    endPoint: .bottom
-                ),
-                style: StrokeStyle(lineWidth: 2.5, lineCap: .round)
-            )
-            .opacity(Double(1 - max(0, (t - 0.85) / 0.15)))
-
-            Circle()
-                .fill(theme.upperText)
-                .frame(width: 10, height: 10)
-                .overlay(Circle().stroke(theme.scanLine, lineWidth: 2.5))
-                .shadow(color: theme.scanLine.opacity(0.85), radius: 8)
-                .position(x: currentX, y: currentY)
-                .opacity(Double(t > 0.92 ? (1 - t) / 0.08 : 1))
-        }
-        .onAppear {
-            t = 0
-            withAnimation(.timingCurve(0.28, 0.0, 0.25, 1.0, duration: 0.45)) {
-                t = 1
-            }
-        }
-    }
-}
-
-/// Three connected action-button flow nodes (62pt icons, 2.5pt connecting orange line).
-private struct SettingsFlowNodesView: View {
-    struct Node: Identifiable {
-        let id: String
-        let icon: String
-        let title: String
-        let subtitle: String
-        let targetRowID: String
-    }
-
-    @Environment(\.appTheme) private var theme
-    @Environment(\.readerReduceMotion) private var reduceMotion
-    let iconSize: CGFloat
-    let nodes: [Node]
-    let onTapNode: (String, String) -> Void
-
-    var body: some View {
-        ZStack(alignment: .top) {
-            GeometryReader { geo in
-                let startX = geo.size.width * 0.17
-                let endX = geo.size.width * 0.83
-                let lineY = iconSize / 2
-
-                Path { path in
-                    path.move(to: CGPoint(x: startX, y: lineY))
-                    path.addLine(to: CGPoint(x: endX, y: lineY))
-                }
-                .stroke(theme.scanLine, lineWidth: 2.5)
-
-                if !reduceMotion {
-                    TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { context in
-                        let period: Double = 2.6
-                        let t = context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: period) / period
-                        let progress = smoothstep(from: 0.12, to: 0.94, value: t)
-                        let dotX = geo.size.width * (0.22 + (0.78 - 0.22) * progress)
-                        let dotOpacity: Double = {
-                            if t < 0.12 || t > 0.94 { return 0 }
-                            if t < 0.24 { return (t - 0.12) / 0.12 }
-                            if t > 0.80 { return (0.94 - t) / 0.14 }
-                            return 1
-                        }()
-
-                        Circle()
-                            .fill(theme.upperText)
-                            .frame(width: 8, height: 8)
-                            .position(x: dotX, y: lineY)
-                            .opacity(dotOpacity)
-                    }
-                }
-            }
-            .frame(height: iconSize)
-            .allowsHitTesting(false)
-
-            HStack(alignment: .top, spacing: 0) {
-                ForEach(nodes) { node in
-                    Button {
-                        onTapNode(node.id, node.targetRowID)
-                    } label: {
-                        VStack(spacing: 3) {
-                            Image(systemName: node.icon)
-                                .font(.system(size: iconSize * 0.44, weight: .medium))
-                                .foregroundStyle(theme.upperBackground)
-                                .frame(width: iconSize, height: iconSize)
-                                .background(theme.upperText, in: RoundedRectangle(cornerRadius: 19, style: .continuous))
-                                .background(
-                                    GeometryReader { geo in
-                                        Color.clear.preference(
-                                            key: SettingsAnchorPreferenceKey.self,
-                                            value: ["node:\(node.id)": CGPoint(x: geo.frame(in: .named("settingsStage")).midX, y: geo.frame(in: .named("settingsStage")).maxY)]
-                                        )
-                                    }
-                                )
-                                .padding(.bottom, 5)
-
-                            Text(node.title)
-                                .scaledFont(size: 16, weight: .semibold, relativeTo: .body, maxSize: 22)
-                                .foregroundStyle(theme.upperText)
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.75)
-
-                            Text(node.subtitle)
-                                .scaledFont(size: 13, relativeTo: .caption, maxSize: 18)
-                                .foregroundStyle(theme.upperSecondary)
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.75)
-                        }
-                        .frame(maxWidth: .infinity)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(PressableStyle(scale: 0.95))
-                    .accessibilityElement(children: .combine)
-                    .accessibilityLabel("\(node.title)，\(node.subtitle)")
-                    .accessibilityHint("轻点在下方标出对应的设置项")
-                    .accessibilityIdentifier("settingsFlowNode-\(node.id)")
-                }
-            }
-        }
-    }
-
-    private func smoothstep(from a: Double, to b: Double, value: Double) -> Double {
-        let clamped = min(1, max(0, (value - a) / max(0.001, b - a)))
-        return clamped * clamped * (3 - 2 * clamped)
     }
 }

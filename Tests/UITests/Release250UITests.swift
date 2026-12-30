@@ -1133,17 +1133,23 @@ extension Release250UITests {
         let target = button("targetLanguageButton")
         XCTAssertTrue(target.isHittable)
         XCTAssertGreaterThanOrEqual(target.frame.minX, editor.frame.minX - 8)
-        shot("浅色-横屏主操作")
+        // app.screenshot() can crop a rotated simulator to the portrait width.
+        func landscapeShot(_ title: String) {
+            let capture = XCUIScreen.main.screenshot()
+            let size = capture.image.size
+            XCTAssertGreaterThan(size.width, size.height, title)
+            let attachment = XCTAttachment(screenshot: capture)
+            attachment.name = "250-" + title
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
+        landscapeShot("浅色-横屏主操作")
         action.tap()
         XCTAssertTrue(app.textViews["quickOutput"].firstMatch.waitForExistence(timeout: 15))
         let output = app.textViews["quickOutput"].firstMatch.frame
         XCTAssertEqual(output.midX, middle, accuracy: 1)
         XCTAssertLessThanOrEqual(output.maxY + 9, action.frame.minY)
-        // app.screenshot() can crop a rotated simulator to the portrait width.
-        let screen = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-        screen.name = "250-横屏译文与主操作"
-        screen.lifetime = .keepAlways
-        add(screen)
+        landscapeShot("横屏译文与主操作")
         XCUIDevice.shared.orientation = .portrait
         waitForPortrait()
         XCTAssertGreaterThan(editor.frame.maxY, app.frame.height / 3)

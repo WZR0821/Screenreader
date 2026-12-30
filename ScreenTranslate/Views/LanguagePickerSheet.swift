@@ -36,6 +36,7 @@ struct LanguagePickerSheet: View {
     init(
         store: SettingsStore,
         detectedSource: TargetLanguage?,
+        actionLanguages: ActionLanguages? = nil,
         hasInputText: Bool,
         onCommit: @escaping (SourceLanguage, TargetLanguage) -> Void,
         onManageLanguages: @escaping () -> Void
@@ -46,13 +47,14 @@ struct LanguagePickerSheet: View {
         self.onCommit = onCommit
         self.onManageLanguages = onManageLanguages
 
-        let enabled = store.settings.enabledLanguages
-        let autoOn = store.settings.source == .automatic
-        let initialTarget = enabled.contains(store.settings.target) ? store.settings.target : (enabled.first ?? .simplifiedChinese)
+        let settings = actionLanguages?.applying(to: store.settings) ?? store.settings
+        let enabled = settings.enabledLanguages
+        let autoOn = settings.source == .automatic
+        let initialTarget = enabled.contains(settings.target) ? settings.target : (enabled.first ?? .simplifiedChinese)
         let fallbackSource: TargetLanguage = detectedSource.flatMap { enabled.contains($0) ? $0 : nil }
             ?? enabled.first(where: { $0 != initialTarget })
             ?? initialTarget
-        let initialSource: TargetLanguage = store.settings.source.targetLanguage.flatMap { enabled.contains($0) ? $0 : nil } ?? fallbackSource
+        let initialSource: TargetLanguage = settings.source.targetLanguage.flatMap { enabled.contains($0) ? $0 : nil } ?? fallbackSource
 
         _isAuto = State(initialValue: autoOn)
         _selectedSource = State(initialValue: initialSource)

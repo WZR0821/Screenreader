@@ -48,7 +48,7 @@ struct ReaderLanguageBar: View {
                 }
             }
             if draft == nil && !working && result.incomplete && result.localRecovery != .changeLanguage {
-                Button(result.needsLanguagePack ? "准备语言包并续译" : (result.hasMissingRows ? "重试未译部分" : "重试本机翻译")) { start() }
+                Button(result.recoveryTitle) { start() }
                     .accessibilityIdentifier("retryLocalTranslation")
             }
             if draft != nil || working || error != nil {

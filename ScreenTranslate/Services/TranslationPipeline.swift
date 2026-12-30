@@ -6,6 +6,7 @@ struct TranslationPipeline {
     var ocr: OCRService
     var cache: TranslationCache
     var ocrCache: OCRCache
+    var screenshotTicket: UUID? = nil
 
     init(client: APIClient? = nil, ocr: OCRService = OCRService(), cache: TranslationCache? = nil, ocrCache: OCRCache? = nil) {
         self.ocr = ocr
@@ -18,8 +19,14 @@ struct TranslationPipeline {
         #endif
     }
 
+    func forScreenshot(_ ticket: UUID?) -> TranslationPipeline {
+        var copy = self
+        copy.screenshotTicket = ticket
+        return copy
+    }
+
     func recognize(_ data: Data, settings: AppSettings, direction: OCRTextDirection = .automatic,
-                   cleanScreenText: Bool? = nil) async throws -> OCRResult {
+                   cleanScreenText: Bool? = nil, protecting previous: TranslationResult? = nil) async throws -> OCRResult {
         try Task.checkCancellation()
         guard data.count <= 25 * 1_024 * 1_024 else { throw TranslationError.imageTooLarge }
         let words = TextPreparation.recognitionWords(glossary: settings.glossary)
@@ -30,12 +37,17 @@ struct TranslationPipeline {
             enabled: settings.enabledLanguages) : nil
         if let identity, let hit = await ocrCache.value(for: identity) {
             try Task.checkCancellation()
+            if ReaderRetranslation.losesSource(previous, candidate: hit) {
+                await ocrCache.discard(hit, for: identity, generation: generation)
+                throw ReaderRetranslation.lostSourceNotice
+            }
             return hit
         }
         let result = try await ocr.recognize(data, source: settings.source, customWords: words,
             cleanScreenText: clean, mode: settings.mode, direction: direction, enabled: settings.enabledLanguages)
         try Task.checkCancellation()
-        if let identity, !result.reviewTimedOut { await ocrCache.insert(result, for: identity, generation: generation) }
+        if ReaderRetranslation.losesSource(previous, candidate: result) { throw ReaderRetranslation.lostSourceNotice }
+        if let identity, !result.reviewTimedOut { await ocrCache.insert(result, for: identity, generation: generation, screenshotTicket: screenshotTicket) }
         return result
     }
 
@@ -85,9 +97,9 @@ struct TranslationPipeline {
         }
         try Task.checkCancellation()
         if cached == nil { output.engine = settings.engineLabel }
-        if cached == nil && settings.cacheTranslations { await cache.insert(output, for: identity, generation: generation) }
+        if cached == nil && settings.cacheTranslations { await cache.insert(output, for: identity, generation: generation, screenshotTicket: screenshotTicket) }
         var result = TranslationResult(original: clean, translated: output.text,
-            sourceLanguages: settings.source == .automatic ? (source ?? LanguageDetector.describe(clean)) : settings.source.title,
+            sourceLanguages: ChineseScreen.plan(clean, settings: settings)?.title ?? (settings.source == .automatic ? (source ?? LanguageDetector.describe(clean)) : settings.source.title),
             target: settings.target.title,
             engine: output.engine,
             elapsed: Date().timeIntervalSince(started),
@@ -97,6 +109,10 @@ struct TranslationPipeline {
         result.sourceChoice = selected.source
         result.targetChoice = settings.target
         result.blocks = output.blocks
+        if output.blocks == nil, settings.mode == .quick, let readingBlocks, !readingBlocks.isEmpty {
+            result.unpairedSourceBlocks = readingBlocks
+        }
+        if output.unverifiedCoverage { result.unverifiedCoverage = true }
         result.usedCache = cached != nil
         result.targetNote = LanguageIdentification.joined(languageNote, resolution?.note)
         return result
@@ -111,6 +127,9 @@ struct TranslationPipeline {
         guard var block = translated.blocks?.first, translated.blocks?.count == 1 else {
             throw TranslationError.incompleteLayout
         }
+        if block.untranslated == true, block.untranslatedCells?.isEmpty == false {
+            throw TranslationError.unexpectedLanguage
+        }
         block.id = blockID
         block.reviewEngine = translated.engine
         block.reviewSeconds = translated.elapsed
@@ -119,7 +138,7 @@ struct TranslationPipeline {
 
     func image(_ data: Data, settings: AppSettings, key: String, direction: OCRTextDirection = .automatic,
                progress: @escaping @Sendable (ImageProgress) -> Void = { _ in },
-               recognized: (@Sendable () -> Void)? = nil,
+               recognized: (@Sendable () -> Void)? = nil, recoveryRoute: TranslationDiagnostic.Route? = nil,
                onPartial: APIClient.PartialHandler? = nil) async throws -> TranslationResult {
         let started = Date()
         // Connect to the provider while the image is read; the request then
@@ -145,8 +164,18 @@ struct TranslationPipeline {
             recognized?()
             progress(.requesting)
             let requestStarted = Date()
-            let output = try await client.translate(input, settings: resolved,
-                apiKey: key, timeout: 60, imageJPEG: prepared.overview, imageDetails: prepared.details, onPartial: onPartial)
+            let output: TranslationOutput
+            do {
+                output = try await client.translate(input, settings: resolved,
+                    apiKey: key, timeout: 60, imageJPEG: prepared.overview, imageDetails: prepared.details, onPartial: onPartial)
+            } catch let problem as TranslationError where recoveryRoute != nil && problem.retryableResult {
+                try Task.checkCancellation()
+                guard let reference, !reference.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    throw TranslationError.noText
+                }
+                return Self.pendingAction(reference, settings: settings, problem: problem, started: started,
+                    recognitionSeconds: recognitionSeconds, route: recoveryRoute ?? .legacy, visual: true)
+            }
             try Task.checkCancellation()
             var result = TranslationResult(original: reference?.text ?? "", translated: output.text,
                 sourceLanguages: reference?.languages ?? "图片", target: resolved.target.title,
@@ -167,9 +196,50 @@ struct TranslationPipeline {
         let read = try await readScreenshot(data, settings: settings, key: nil, direction: direction)
         let recognitionSeconds = Date().timeIntervalSince(started)
         recognized?()
-        var result = try await translateRead(data, recognized: read.result, settings: settings, key: key, onPartial: onPartial)
+        var result: TranslationResult
+        do {
+            result = try await translateReading(data, recognized: read.result, settings: settings, key: key,
+                                                recoveryRoute: recoveryRoute, onPartial: onPartial).result
+        } catch let problem as TranslationError where recoveryRoute != nil && problem.retryableResult {
+            try Task.checkCancellation()
+            result = Self.pendingAction(read.result, settings: settings, problem: problem, started: started,
+                recognitionSeconds: recognitionSeconds, route: recoveryRoute ?? .legacy)
+        }
         result.recognitionSeconds = recognitionSeconds
         result.elapsed = Date().timeIntervalSince(started)
+        return result
+    }
+
+    static func pendingAction(_ reading: OCRResult, settings: AppSettings, problem: TranslationError,
+                              started: Date, recognitionSeconds: TimeInterval, route: TranslationDiagnostic.Route,
+                              visual: Bool = false) -> TranslationResult {
+        let text = reading.text
+        let target = settings.resolvingTarget(for: text, origin: .external).settings.target
+        var result = TranslationResult(original: text, translated: text,
+            sourceLanguages: ChineseScreen.plan(text, settings: settings)?.title ?? reading.languages,
+            target: target.title, engine: settings.engineLabel, elapsed: Date().timeIntervalSince(started),
+            warning: problem.recoveryMessage)
+        result.imageMode = .text
+        result.mode = visual ? .professional : settings.mode
+        result.module = .ai
+        result.sourceChoice = settings.source
+        result.targetChoice = target
+        result.localRecovery = .retry
+        result.requestSeconds = max(0, result.elapsed - recognitionSeconds)
+        if !reading.blocks.isEmpty {
+            result.blocks = reading.blocks.map { item in var block = item; block.original = item.text; return block }
+        }
+        reading.applyNotices(to: &result)
+        var failure = TranslationDiagnostic(route: route, module: .ai, source: result.detectedSource, target: target)
+        failure.ocr = recognitionSeconds
+        failure.translation = result.requestSeconds
+        failure.elapsed = result.elapsed
+        failure.failed(problem)
+        SpeedLog.diagnose(failure)
+        result.recognitionSeconds = recognitionSeconds
+        if visual {
+            result.warning = LanguageIdentification.joined(result.warning, "看图讲解未完成，继续时只重译本机识别的文字。")
+        }
         return result
     }
 
@@ -200,6 +270,7 @@ struct TranslationPipeline {
 
     /// `translateRead`, with the reading that was translated (corrected when 看图校对 fixed it).
     func translateReading(_ data: Data, recognized: OCRResult, settings: AppSettings, key: String, forceRefresh: Bool = false,
+                          recoveryRoute: TranslationDiagnostic.Route? = nil,
                           onPartial: APIClient.PartialHandler? = nil) async throws -> (result: TranslationResult, reading: OCRResult) {
         guard settings.visualProofread, recognized.lowConfidence, OCRProofreading.canCheck(recognized.lines.map(\.text)) else {
             return (try await recognizedText(recognized, settings: settings, key: key, forceRefresh: forceRefresh, onPartial: onPartial), recognized)
@@ -216,8 +287,16 @@ struct TranslationPipeline {
             if let checked, checked.fixes > 0 {
                 first.cancel()
                 gate.discard()
-                var result = try await recognizedText(checked.result, settings: settings, key: key, forceRefresh: forceRefresh,
+                var result: TranslationResult
+                do {
+                    result = try await recognizedText(checked.result, settings: settings, key: key, forceRefresh: forceRefresh,
                                                       proofread: checked.fixes, onPartial: onPartial)
+                } catch let problem as TranslationError where recoveryRoute != nil && problem.retryableResult {
+                    try Task.checkCancellation()
+                    result = Self.pendingAction(checked.result, settings: settings, problem: problem, started: started,
+                                                recognitionSeconds: 0, route: recoveryRoute ?? .legacy)
+                    result.hasReviewedSource = true
+                }
                 result.proofreadSeconds = seconds
                 result.proofreadText = checked.result.text
                 return (result, checked.result)

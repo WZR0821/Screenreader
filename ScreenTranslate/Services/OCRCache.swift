@@ -40,7 +40,7 @@ actor OCRCache {
     }
 
     func insert(_ result: OCRResult, for key: String, generation expected: Int,
-                now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+                now: TimeInterval = ProcessInfo.processInfo.systemUptime, screenshotTicket: UUID? = nil) {
         guard expected == generation, capacity > 0, !result.text.isEmpty else { return }
         expire(now)
         var strings = [result.text, result.rawText, result.languages]
@@ -52,12 +52,21 @@ actor OCRCache {
         let bytes = strings.reduce(0) { $0 + $1.utf8.count * 2 }
             + (result.lines.count + result.blocks.count + result.reviewItems.count) * 256
         guard bytes <= byteLimit else { return }
-        sequence += 1
-        entries[key] = .init(result: result, created: now, access: sequence, bytes: bytes)
+        ScreenshotGate.shared.commit(screenshotTicket) {
+            sequence += 1
+            entries[key] = .init(result: result, created: now, access: sequence, bytes: bytes)
+        }
         while entries.count > capacity || entries.values.reduce(0, { $0 + $1.bytes }) > byteLimit {
             guard let oldest = entries.min(by: { $0.value.access < $1.value.access })?.key else { break }
             entries.removeValue(forKey: oldest)
         }
+    }
+
+    // Do not evict a newer recognition that won a race with this retry.
+    func discard(_ rejected: OCRResult, for key: String, generation expected: Int) {
+        guard generation == expected, let current = entries[key]?.result,
+              current.text == rejected.text, current.blocks == rejected.blocks else { return }
+        entries.removeValue(forKey: key)
     }
 
     func generationToken() -> Int { generation }

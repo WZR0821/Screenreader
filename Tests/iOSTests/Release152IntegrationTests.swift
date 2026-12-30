@@ -66,7 +66,7 @@ final class Release152IntegrationTests: XCTestCase {
         _ = try await view.evaluateJavaScript("document.querySelector('label[for=show-original]').click(); true")
         let hidden = try await visibleSources(view)
         XCTAssertEqual(hidden, 0, "Pressing again hides them")
-        let image = try await view.takeSnapshot(configuration: nil)
+        let image = try await view.readerSnapshotAfterFade()
         let attachment = XCTAttachment(image: image); attachment.name = "1.5.2-对照原文-收起"; attachment.lifetime = .keepAlways; add(attachment)
     }
 

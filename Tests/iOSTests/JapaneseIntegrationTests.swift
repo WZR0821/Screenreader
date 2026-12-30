@@ -5,6 +5,12 @@ import WebKit
 @testable import ScreenTranslate
 
 final class JapaneseIntegrationTests: XCTestCase {
+    @MainActor static func recognizedLunchMenu() async throws -> (Data, OCRResult) {
+        let data = menuImage()
+        let reading = try await OCRService().recognize(data, source: .japanese, mode: .professional)
+        return (data, reading)
+    }
+
     @MainActor private static func menuImage() -> Data {
         let format = UIGraphicsImageRendererFormat(); format.scale = 1
         return UIGraphicsImageRenderer(size: CGSize(width: 900, height: 1900), format: format).pngData { context in
@@ -152,7 +158,7 @@ final class JapaneseIntegrationTests: XCTestCase {
         XCTAssertEqual(stats["scripts"] as? Int, 0)
         XCTAssertEqual(stats["ending"] as? String, "加入购物车 <script>不可执行</script>")
         XCTAssertEqual(stats["paragraphFont"] as? String, "17px"); XCTAssertEqual(stats["headingFont"] as? String, "20px")
-        let screenshot = try await view.takeSnapshot(configuration: nil)
+        let screenshot = try await view.readerSnapshotAfterFade()
         let attachment = XCTAttachment(image: screenshot); attachment.name = "日语菜单译文WebKit排版-1.9"; attachment.lifetime = .keepAlways; add(attachment)
     }
 }

@@ -38,13 +38,13 @@ struct LocalImageTranslationPlan {
 
     static func cells(_ text: String) -> [String] { text.components(separatedBy: "\t") }
 
-    func restored(_ responses: [Int: String], missing: Set<Int> = [], kept: [Int: [Int: String]] = [:]) throws -> [ReadingBlock] {
+    func restored(_ responses: [Int: String], missing: Set<Int> = [], kept: [Int: [Int: String]] = [:], partial: [Int: String] = [:]) throws -> [ReadingBlock] {
         try blocks.enumerated().map { index, source in
             let original = Self.cells(source.text)
             let cells = try cellIDs[index].enumerated().map { column, id -> String in
                 guard let id else { return original[column] }
                 if let saved = kept[index]?[column] { return saved }
-                if missing.contains(id) { return "〔未译〕" + original[column] }
+                if missing.contains(id) { return partial[id] ?? ("〔未译〕" + original[column]) }
                 guard let response = responses[id], !response.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                     throw TranslationError.incompleteSystemTranslation
                 }

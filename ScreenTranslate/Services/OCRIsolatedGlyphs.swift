@@ -325,6 +325,37 @@ enum OCRIsolatedGlyphs {
         line.text = text[..<quotes[0]] + "“" + text[text.index(after: quotes[0])..<end] + "”"
     }
 
+    /// On a mixed Japanese line Vision can merge two narrow stems before
+    /// a dotted i. Require both full stems and the separate dot in the
+    /// source pixels. Do not infer the spelling of a name from a dictionary.
+    static func reviewName(_ line: inout RecognizedLine, image: CGImage) {
+        let text = line.text
+        guard !line.vertical, abs(line.slope) < 0.03, text.contains("li"),
+              let name = text.range(of: #"^(?:[A-Z][a-z]+ ){1,3}[A-Z][a-z]+(?=\s*[\p{Han}\p{Hiragana}\p{Katakana}]|$)"#,
+                                    options: .regularExpression),
+              let pair = text[name].range(of: "li"), pair.lowerBound > text.startIndex,
+              text[text.index(before: pair.lowerBound)] != "l" else { return }
+        let em = line.height * Double(image.height)
+        guard (20...112).contains(em), text[name].count < 48 else { return }
+        let rect = CGRect(x: line.x * Double(image.width), y: (1 - line.y - line.height) * Double(image.height),
+                          width: line.width * Double(image.width), height: em)
+        let marks = glyphs(image, in: rect.insetBy(dx: -em * 0.2, dy: -em * 0.25))
+        let index = text[..<pair.lowerBound].filter { !$0.isWhitespace }.count
+        let count = text[name].filter { !$0.isWhitespace }.count + 1
+        guard marks.count >= count, index + 2 < count else { return }
+        let a = marks[index], b = marks[index + 1], dotted = marks[index + 2]
+        func emptyRows(_ mark: Glyph) -> Int {
+            (0..<32).filter { !mark.ink[($0 * 20)..<($0 * 20 + 20)].contains(true) }.count
+        }
+        guard [a, b, dotted].allSatisfy({ $0.aspect < 0.23 && $0.box.height >= em * 0.53 }),
+              abs(a.box.minY - b.box.minY) <= 2, abs(a.box.maxY - b.box.maxY) <= 2,
+              abs(a.box.maxY - dotted.box.maxY) <= 2, a.similarity(to: b) >= 0.82,
+              b.box.minX - a.box.maxX < em * 0.23, dotted.box.minX - b.box.maxX < em * 0.23,
+              emptyRows(a) == 0, emptyRows(b) == 0, (2...10).contains(emptyRows(dotted)) else { return }
+        if !line.alternatives.contains(text) { line.alternatives.append(text) }
+        line.text.insert("l", at: pair.lowerBound)
+    }
+
     /// Mixed-script OCR sometimes leaves a space after a period, joins
     /// the extension to a Han character or loses a letter next to a quote.
     /// Keep the first pass unless there is a unique, tightly set baseline

@@ -7,6 +7,8 @@ struct PendingImageHandoff: Identifiable {
     var id: UUID { requestID }
     let data: Data
     let expires: Date
+    var actionLanguages: ActionLanguages? = nil
+    var screenshotTicket: UUID? = nil
 }
 
 /// Hands work from the 读屏识图 shortcut to the running app.
@@ -31,14 +33,16 @@ final class AppRouter: ObservableObject {
     @Published private var presentations: [(id: UUID, editor: Bool)] = []
     @Published var imageExpired = false
 
-    func stageImage(_ data: Data, now: Date = Date()) throws -> UUID {
+    func stageImage(_ data: Data, now: Date = Date(), languages: ActionLanguages? = nil,
+                    ticket: UUID? = nil) throws -> UUID {
+        try ReaderSession.requireScreenshot(ticket)
         expiry?.cancel()
         staged = nil
         pendingImage = nil
         imageExpired = false
         guard !data.isEmpty else { throw TranslationError.invalidImage }
         guard data.count <= 25 * 1024 * 1024 else { throw TranslationError.imageTooLarge }
-        let request = PendingImageHandoff(data: data, expires: now.addingTimeInterval(120))
+        let request = PendingImageHandoff(data: data, expires: now.addingTimeInterval(120), actionLanguages: languages, screenshotTicket: ticket)
         let id = request.id
         staged = request
         expiry = Task { [weak self] in
@@ -56,7 +60,7 @@ final class AppRouter: ObservableObject {
     func activateImage(_ id: UUID, now: Date = Date()) -> Bool {
         guard let image = staged, image.id == id else { return false }
         staged = nil
-        guard image.expires > now else { return false }
+        guard image.expires > now, ReaderSession.isCurrent(image.screenshotTicket) else { return false }
         pendingResult = nil
         invalidReaderLink = false
         pendingImage = image
@@ -89,7 +93,7 @@ final class AppRouter: ObservableObject {
     }
     func consumeImage(_ id: UUID, now: Date = Date()) -> PendingImageHandoff? {
         guard readyImage == id, let image = pendingImage else { return nil }
-        guard image.expires > now else { expire(id); return nil }
+        guard image.expires > now, ReaderSession.isCurrent(image.screenshotTicket) else { expire(id); return nil }
         pendingImage = nil
         expiry?.cancel()
         return image
@@ -103,8 +107,8 @@ final class AppRouter: ObservableObject {
         reader = session
     }
 
-    func openImage(_ data: Data) throws {
-        let id = try stageImage(data)
+    func openImage(_ data: Data, languages: ActionLanguages? = nil, ticket: UUID? = nil) throws {
+        let id = try stageImage(data, languages: languages, ticket: ticket)
         _ = activateImage(id)
     }
 

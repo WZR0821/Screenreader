@@ -209,7 +209,7 @@ final class TranslationInteractionTests: XCTestCase {
         // Nothing on the page folds: a tap near the top must not hide Quick Look's close button.
         let folds = try await web.evaluateJavaScript("document.querySelectorAll('details, summary').length")
         XCTAssertEqual(folds as? Int, 0)
-        let image = try await web.takeSnapshot(configuration: nil)
+        let image = try await web.readerSnapshotAfterFade()
         let attachment = XCTAttachment(image: image); attachment.name = "快捷指令全文窗口-320pt"
         attachment.lifetime = .keepAlways; add(attachment)
     }

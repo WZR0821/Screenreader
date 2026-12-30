@@ -1116,6 +1116,22 @@ enum ScreenArrangement {
                 return (t.edge == .left ? 0 : t.edge == .right ? 1_000 : 2_000) + Int((t.line * 25).rounded())
             }
 
+            // In a column of Latin labels and Japanese instructions, Vision can
+            // give a full-width sentence a much taller box than a label at the
+            // same point size. Use the character advances of the prose as a
+            // second measure, independent of the number of English words.
+            let mixedBodyEm: Double? = {
+                guard page == .plain, rows.count >= 3, rows.allSatisfy({ $0.count == 1 }),
+                      texts.contains(where: { dominantScript(of: $0.text) == .latin }) else { return nil }
+                let widths = rows.dropFirst().compactMap { row -> Double? in
+                    let t = texts[row[0]]
+                    guard t.count == 1, t.text.hasSuffix("。"), t.em > 0,
+                          !t.quiet, !t.pill, !t.price else { return nil }
+                    return t.em
+                }.sorted()
+                return widths.isEmpty ? nil : widths[widths.count / 2]
+            }()
+
             var strokeBoldCandidates = Set<Int>()
             for (r, row) in rows.enumerated() {
                 for idx in row {
@@ -1127,6 +1143,17 @@ enum ScreenArrangement {
                     if r > 0 && isFigure(t.text) { continue }
                     let endsSentence = t.text.last.map { "。！？.!?".contains($0) } ?? false
                     if endsSentence && t.text.count > 16 { continue }
+
+                    if let em = mixedBodyEm {
+                        if r > 0, t.text.hasSuffix("。"), t.em < em * 1.18,
+                           t.em < restBodyEm * 1.25 { continue }
+                        if r == 0, t.count == 1, !endsSentence, t.size >= restBodySize,
+                           t.em >= em * 1.25, t.text.contains(where: { isCJK($0) }) {
+                            texts[idx].heading = true
+                            texts[idx].bold = true
+                            continue
+                        }
+                    }
 
                     // Page top line: >= 1.20x body height (also allow >= 1.12x height when em width is >= 1.25x body, e.g. Hangul titles above tall checkbox rows).
                     if r == 0 && row.count == 1 && t.count == 1 && (t.size >= restBodySize * 1.18 || (t.size >= restBodySize * 1.12 && t.em >= restBodyEm * 1.25)) {

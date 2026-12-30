@@ -63,8 +63,10 @@ final class WordPairController: ObservableObject {
     private var pendingTap: PendingTap? = nil
     private var tapGeneration = 0
     private let fetcher: Fetcher
+    private let stage: SplitStageCoordinator
 
-    init(fetcher: Fetcher? = nil) {
+    init(stage: SplitStageCoordinator = .shared, fetcher: Fetcher? = nil) {
+        self.stage = stage
         self.fetcher = fetcher ?? Self.defaultFetch
     }
 
@@ -88,7 +90,7 @@ final class WordPairController: ObservableObject {
         inFlightKey = nil
         pendingTap = nil
         isWaiting = false
-        SplitStageCoordinator.shared.setPersistentGlow(false, reason: "wordPairs")
+        stage.setPersistentGlow(false, reason: "wordPairs")
         if !highlight.isEmpty { highlight = Highlight() }
     }
 
@@ -172,7 +174,7 @@ final class WordPairController: ObservableObject {
         // Reuse the existing in-flight request if it covers the exact same text slice!
         if inFlightKey == key, inFlightTask != nil {
             isWaiting = true
-            SplitStageCoordinator.shared.setPersistentGlow(true, reason: "wordPairs")
+            stage.setPersistentGlow(true, reason: "wordPairs")
             return
         }
 
@@ -180,7 +182,7 @@ final class WordPairController: ObservableObject {
         inFlightTask?.cancel()
         inFlightKey = key
         isWaiting = true
-        SplitStageCoordinator.shared.setPersistentGlow(true, reason: "wordPairs")
+        stage.setPersistentGlow(true, reason: "wordPairs")
         requestCount += 1
 
         let sourceSlice = (source as NSString).substring(with: NSRange(scope.source))
@@ -211,7 +213,7 @@ final class WordPairController: ObservableObject {
             self.inFlightTask = nil
             self.inFlightKey = nil
             self.isWaiting = false
-            SplitStageCoordinator.shared.setPersistentGlow(false, reason: "wordPairs")
+            stage.setPersistentGlow(false, reason: "wordPairs")
 
             let pairs: WordPairs
             switch outcome {
@@ -242,7 +244,7 @@ final class WordPairController: ObservableObject {
         inFlightKey = nil
         pendingTap = nil
         isWaiting = false
-        SplitStageCoordinator.shared.setPersistentGlow(false, reason: "wordPairs")
+        stage.setPersistentGlow(false, reason: "wordPairs")
     }
 
     private func scheduleOpposite(

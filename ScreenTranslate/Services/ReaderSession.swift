@@ -7,8 +7,45 @@ import UIKit
 @MainActor
 final class ReaderSession: ObservableObject, Identifiable {
     static private(set) var latest: ReaderSession?
+    @discardableResult
+    static func startScreenshot() -> UUID {
+        // Shortcuts hands the old quick action only the original string.
+        // Keep a short-lived fingerprint to reject late, superseded replies.
+        if let old = quickImage, old.until > Date() {
+            retiredQuick[old.text.hashValue] = old.until
+        }
+        quickImage = nil
+        retiredQuick = retiredQuick.filter { $0.value > Date() }
+        return ScreenshotGate.shared.advance()
+    }
+
+    static func isCurrent(_ ticket: UUID?) -> Bool {
+        ScreenshotGate.shared.accepts(ticket)
+    }
+
+    static func requireScreenshot(_ ticket: UUID?) throws {
+        try Task.checkCancellation()
+        guard isCurrent(ticket) else { throw CancellationError() }
+    }
+
+    static func presentScreenshot(_ ticket: UUID?, result: TranslationResult, image: Data?,
+                                  store: SettingsStore, timing: String? = nil, resultCard: Bool = true) throws -> ReaderSession {
+        try requireScreenshot(ticket)
+        return begin(result, image: image, store: store, resultCard: resultCard, timing: timing, ticket: ticket)
+    }
+
     private static var expiry: Task<Void, Never>?
-    private static var quickImage: (id: UUID, text: String, data: Data, source: SourceLanguage, until: Date)?
+    struct QuickInput {
+        let ticket: UUID
+        let text: String
+        let image: Data
+        let source: SourceLanguage
+        let languages: ActionLanguages?
+        let blocks: [ReadingBlock]
+        let until: Date
+    }
+    private static var quickImage: QuickInput?
+    private static var retiredQuick: [Int: Date] = [:]
     let id = UUID()
     let deadline: Date
     private(set) var resultCard = false
@@ -109,26 +146,47 @@ final class ReaderSession: ObservableObject, Identifiable {
         self.deadline = Date().addingTimeInterval(300)
     }
 
-    static func forgetQuick() { quickImage = nil }
+    static func forgetQuick() {
+        quickImage = nil
+        retiredQuick.removeAll()
+    }
 
-    static func rememberQuick(_ image: Data, text: String, source: SourceLanguage) {
-        let id = UUID()
-        quickImage = (id, text, image, source, Date().addingTimeInterval(90))
+    static func rememberQuick(_ image: Data, text: String, source: SourceLanguage, blocks: [ReadingBlock] = [],
+                              ticket: UUID? = nil, languages: ActionLanguages? = nil) {
+        let id = ticket ?? startScreenshot()
+        guard isCurrent(id) else { return }
+        quickImage = QuickInput(ticket: id, text: text, image: image, source: source, languages: languages,
+                                blocks: blocks, until: Date().addingTimeInterval(90))
         Task {
             try? await Task.sleep(for: .seconds(90))
-            if quickImage?.id == id { quickImage = nil }
+            if quickImage?.ticket == id { quickImage = nil }
         }
     }
 
-    static func takeQuick(text: String) -> (image: Data, source: SourceLanguage)? {
-        guard let quickImage, quickImage.text == text, quickImage.until > Date() else { return nil }
+    static func takeQuick(text: String) -> QuickInput? {
+        guard let quickImage, quickImage.text == text, quickImage.until > Date(),
+              isCurrent(quickImage.ticket) else { return nil }
         self.quickImage = nil
-        return (quickImage.data, quickImage.source)
+        return quickImage
+    }
+
+    static func claimQuick(text: String) throws -> (ticket: UUID, input: QuickInput?, ambiguous: Bool) {
+        try Task.checkCancellation()
+        let overlaps = (retiredQuick[text.hashValue] ?? .distantPast) > Date()
+        if let input = takeQuick(text: text) {
+            // A legacy reply carries no run identifier. If both screens had
+            // the same text, translate the current one locally instead of
+            // attaching the unidentifiable reply to either image.
+            return (input.ticket, input, overlaps)
+        }
+        guard !overlaps, quickImage == nil else { throw CancellationError() }
+        return (startScreenshot(), nil, false)
     }
 
     @discardableResult
     static func begin(_ result: TranslationResult, image: Data?, store: SettingsStore, resultCard: Bool = false,
-                      timing: String? = nil) -> ReaderSession {
+                      timing: String? = nil, ticket: UUID? = nil) -> ReaderSession {
+        if ticket == nil { startScreenshot() }
         latest?.close()
         let session = ReaderSession(result: result, image: image, store: store)
         session.resultCard = resultCard
@@ -211,10 +269,7 @@ final class ReaderSession: ObservableObject, Identifiable {
 
     func commit(_ expected: TranslationResult, _ next: TranslationResult) throws {
         guard Self.find(id.uuidString) === self, result == expected else { throw TranslationError.reviewConflict }
-        if !expected.incomplete && next.incomplete {
-            throw ReaderRetranslation.Notice(message: "本次重译未完成，已保留上次完整译文。请重试或取消修改。")
-        }
-        do { result = try store.commitRevision(next, replacing: expected) }
+        do { result = try store.commitRevision(next, replacing: expected, fromReader: true) }
         catch TranslationError.reviewConflict {
             if let saved = store.history.first(where: { $0.id == expected.id }) {
                 result = saved

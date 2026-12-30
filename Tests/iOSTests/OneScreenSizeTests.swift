@@ -138,7 +138,7 @@ final class OneScreenSizeTests: XCTestCase {
         }
 
         let image = picture(of: window)
-        try assertSnapshotRendered(image, label: label)
+        try assertSnapshotRendered(image, label: label, settingsRows: page == 1 ? accessibilityFrames(in: window) : nil)
         attach(image, "3.0-size-\(phone.name)-\(name)")
     }
 
@@ -264,7 +264,7 @@ final class OneScreenSizeTests: XCTestCase {
 
     /// Verifies that the snapshot actually rendered both dark upper half and light lower half
     /// (not a blank single-color fallback).
-    private func assertSnapshotRendered(_ image: UIImage, label: String) throws {
+    private func assertSnapshotRendered(_ image: UIImage, label: String, settingsRows: [String: CGRect]? = nil) throws {
         let cg = try XCTUnwrap(image.cgImage, "\(label): missing cgImage")
         let width = cg.width, height = cg.height
         XCTAssertGreaterThan(width, 100)
@@ -287,6 +287,31 @@ final class OneScreenSizeTests: XCTestCase {
             let g = Double(rgba[offset + 1]) / 255.0
             let b = Double(rgba[offset + 2]) / 255.0
             return 0.2126 * r + 0.7152 * g + 0.0722 * b
+        }
+
+        // Layout probes report the unmasked frames. Also inspect actual ink
+        // where each row title should be, so an overlaid upper pane, an empty
+        // card or a clipped first row cannot pass a coordinates-only check.
+        if let settingsRows {
+            for id in settingsRowIDs {
+                let row = try XCTUnwrap(settingsRows[id], "\(label): missing pixels for \(id)")
+                let x0 = max(0, Int((row.minX + 50) * image.scale))
+                let x1 = min(width, Int((row.minX + 108) * image.scale))
+                let y0 = max(0, Int((row.midY - 10) * image.scale))
+                let y1 = min(height, Int((row.midY + 10) * image.scale))
+                guard x1 > x0, y1 > y0 else { return XCTFail("\(label): \(id) title off screen") }
+                var paper = 0
+                var ink = 0
+                for y in y0..<y1 {
+                    for x in x0..<x1 {
+                        let level = luminance(x: x, y: y)
+                        if level > 0.75 { paper += 1 }
+                        if level < 0.4 { ink += 1 }
+                    }
+                }
+                XCTAssertGreaterThan(paper, (x1 - x0) * (y1 - y0) / 2, "\(label): \(id) covered by upper pane")
+                XCTAssertGreaterThan(ink, 20, "\(label): \(id) missing title")
+            }
         }
 
         // Sample dark upper half near top margin (avoiding centered light icons on Settings)

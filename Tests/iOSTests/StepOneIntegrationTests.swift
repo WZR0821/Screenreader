@@ -1043,3 +1043,199 @@ extension StepOneIntegrationTests {
         }
     }
 }
+
+extension StepOneIntegrationTests {
+    func testEmptyLegacyShortcutCreatesRecoverableDocumentWithoutSaving() async throws {
+        try await isolated { store in
+            ReaderSession.forgetQuick()
+            SpeedLog.beginRun()
+            let work = try await QuickDocumentIntent.finish(original: "新宿駅です\nSettings", translated: " \n ",
+                                                           route: "读屏快速", using: store)
+            XCTAssertFalse(work.saved)
+            XCTAssertTrue(work.result.incomplete)
+            XCTAssertEqual(work.result.original, work.result.translated)
+            XCTAssertTrue(store.history.isEmpty)
+            XCTAssertNil(SpeedLog.recentRun())
+            let session = ReaderSession.begin(work.result, image: nil, store: store)
+            defer { session.close() }
+            XCTAssertTrue(session.canRetry)
+            let page = TranslationDocument.html(work.result, settings: store.settings, readerID: session.id)
+            XCTAssertTrue(String(decoding: page, as: UTF8.self).contains("在读屏中继续翻译"))
+        }
+    }
+
+    func testScreenshotRecoveryPreservesOCRAndRejectsAnOlderCompletion() async throws {
+        try await isolated { store in
+            let source = "次の電車です。\nPlatform 3"
+            let input = OCRResult(text: source, languages: "日语、英语", lowConfidence: false,
+                blocks: [.init(id: 23, text: source)])
+            let pending = TranslationPipeline.pendingAction(input, settings: store.settings, problem: .emptyResponse,
+                started: Date(), recognitionSeconds: 0.12, route: .screenCard)
+            XCTAssertEqual(pending.blocks?.first?.original, source)
+            XCTAssertEqual(pending.localRecovery, .retry)
+            XCTAssertTrue(pending.recoveryTitle.contains("AI"))
+            try store.record(pending)
+            XCTAssertTrue(store.history.isEmpty)
+            let stale = ReaderSession.startScreenshot()
+            let active = ReaderSession.startScreenshot()
+            let session = try ReaderSession.presentScreenshot(active, result: pending, image: Data([2]), store: store, timing: nil)
+            defer { session.close() }
+            XCTAssertThrowsError(try ReaderSession.presentScreenshot(stale, result: pending, image: Data([1]), store: store, timing: nil))
+            XCTAssertTrue(ReaderSession.latest === session)
+            XCTAssertEqual(session.image, Data([2]))
+        }
+    }
+
+    func testBlankSystemOutputNeverReachesHistoryOrCache() async throws {
+        guard #available(iOS 26, *) else { throw XCTSkip() }
+        try await isolated { store in
+            let cache = TranslationCache()
+            let result = try await CardTranslation.quick("今すぐ予約\nSettings", store: store,
+                screenshotStart: Date(), cache: cache) { _ in
+                .init(text: "\n ", preparationSeconds: 0, translationSeconds: 0)
+            }
+            XCTAssertTrue(result.incomplete)
+            XCTAssertEqual(result.original, result.translated)
+            XCTAssertTrue(store.history.isEmpty)
+            let stats = await cache.statistics()
+            XCTAssertEqual(stats.count, 0)
+        }
+    }
+}
+
+extension StepOneIntegrationTests {
+    func testReenteringListsHaveContentUnderTheMovingHeader() throws {
+        for tab in [AppRouter.Tab.settings, .dictionary] {
+            let stage = SplitStageCoordinator()
+            stage.updateGeometry(size: CGSize(width: 430, height: 932), topInset: 59, bottomInset: 88, activeTab: .translate)
+            stage.recordDesiredY(242, for: tab)
+            stage.switchTab(to: tab, reduceMotion: false)
+            let start = try XCTUnwrap(stage.tabMotion).from
+            XCTAssertGreaterThan(start, 242)
+            XCTAssertEqual(stage.lowerPane(for: tab, activeTab: tab, divider: start).top, 242)
+            XCTAssertEqual(stage.lowerPane(for: tab, activeTab: tab, divider: 242).clip, 242)
+            XCTAssertEqual(stage.lowerPane(for: tab, activeTab: tab, divider: 198).top, 198)
+        }
+    }
+
+    func testLeavingListsNeverSlideAheadOfTheDivider() {
+        for tab in [AppRouter.Tab.settings, .dictionary] {
+            let stage = SplitStageCoordinator()
+            stage.updateGeometry(size: CGSize(width: 430, height: 932), topInset: 59, bottomInset: 88, activeTab: tab)
+            stage.recordDesiredY(242, for: tab)
+            stage.switchTab(to: .translate, reduceMotion: false)
+            for position: CGFloat in [242, 285, 360, 419] {
+                let list = stage.lowerPane(for: tab, activeTab: .translate, divider: position)
+                XCTAssertEqual(list.top, 242)
+                XCTAssertEqual(list.clip, list.top)
+                let incoming = stage.lowerPane(for: .translate, activeTab: .translate, divider: position)
+                XCTAssertEqual(incoming.top, position)
+                XCTAssertEqual(incoming.clip, position)
+            }
+            stage.setImmediate(932, for: .translate, activeTab: .translate, rememberAsDesired: false, holdLowerAt: 419)
+            let held = stage.lowerPane(for: .translate, activeTab: .translate, divider: 932)
+            XCTAssertEqual(held.top, 419)
+            XCTAssertEqual(held.clip, 932)
+        }
+    }
+
+    func testPendingPageIsReadableBeforeTheFirstLayoutFinishes() throws {
+        let stage = SplitStageCoordinator()
+        stage.updateGeometry(size: CGSize(width: 430, height: 932), topInset: 59, bottomInset: 88, activeTab: .translate)
+        stage.switchTab(to: .settings, reduceMotion: false)
+        let stamp = try XCTUnwrap(stage.pendingTabStart)
+        let motion = try XCTUnwrap(stage.tabMotion)
+        let first = motion.paneOpacity(at: stamp)
+        let middle = motion.paneOpacity(at: stamp + TabDividerMotion.fade / 2)
+        XCTAssertGreaterThanOrEqual(first, 0.8)
+        XCTAssertGreaterThan(middle, first)
+        XCTAssertLessThan(middle, 1)
+        XCTAssertEqual(motion.paneOpacity(at: stamp + 1), 1)
+        XCTAssertEqual(stage.displayedY, motion.from)
+    }
+
+    func testMountedTabOwnsTheStartOfTravel() throws {
+        let stage = SplitStageCoordinator()
+        stage.updateGeometry(size: CGSize(width: 430, height: 932), topInset: 59, bottomInset: 88, activeTab: .dictionary)
+        let first = stage.lineY
+        stage.switchTab(to: .settings, reduceMotion: false)
+        let stale = try XCTUnwrap(stage.pendingTabStart)
+        stage.switchTab(to: .translate, reduceMotion: false)
+        let current = try XCTUnwrap(stage.pendingTabStart)
+        stage.startPresentedTravel(for: .settings, stamp: stale)
+        XCTAssertEqual(stage.pendingTabStart, current)
+        XCTAssertEqual(stage.displayedY, first, accuracy: 0.001)
+        stage.startPresentedTravel(for: .translate, stamp: current)
+        XCTAssertNil(stage.pendingTabStart)
+        let running = try XCTUnwrap(stage.tabMotion)
+        XCTAssertEqual(running.from, first)
+        XCTAssertGreaterThanOrEqual(running.start, current)
+        stage.setDesiredY(stage.lineY - 15, for: .translate, activeTab: .translate)
+        XCTAssertEqual(stage.tabMotion?.contentStart, running.contentStart)
+        XCTAssertNil(stage.pendingTabStart)
+        stage.setImmediate(330, for: .translate, activeTab: .translate)
+        XCTAssertNil(stage.tabMotion)
+        XCTAssertEqual(stage.displayedY, 330)
+    }
+
+    func testIncomingAndOutgoingPanesShareTabMotion() throws {
+        for origin in [AppRouter.Tab.settings, .dictionary] {
+            let stage = SplitStageCoordinator()
+            stage.updateGeometry(size: CGSize(width: 430, height: 932), topInset: 59, bottomInset: 88, activeTab: origin)
+            for (from, to) in [(origin, AppRouter.Tab.translate), (.translate, origin)] {
+                stage.switchTab(to: to, reduceMotion: false)
+                let incoming = try XCTUnwrap(stage.motion(for: to, activeTab: to, reduceMotion: false))
+                let outgoing = try XCTUnwrap(stage.motion(for: from, activeTab: to, reduceMotion: false))
+                XCTAssertEqual(incoming, outgoing)
+                let middle = incoming.start + TabDividerMotion.duration / 2
+                XCTAssertEqual(incoming.position(at: middle), outgoing.position(at: middle))
+                XCTAssertNotEqual(outgoing.position(at: middle), stage.lineY)
+                XCTAssertNil(stage.motion(for: to, activeTab: to, reduceMotion: true))
+                stage.switchTab(to: to, reduceMotion: true)
+            }
+            stage.move(to: stage.lineY + 25, for: origin, activeTab: origin)
+            XCTAssertNotNil(stage.motion(for: origin, activeTab: origin, reduceMotion: false))
+            XCTAssertNil(stage.motion(for: .translate, activeTab: origin, reduceMotion: false))
+        }
+    }
+
+    func testStopBeforeRootTabChangeReleasesHeldPane() {
+        for origin in [AppRouter.Tab.dictionary, .settings] {
+            let stage = SplitStageCoordinator()
+            stage.updateGeometry(size: CGSize(width: 430, height: 932), topInset: 59, bottomInset: 88, activeTab: origin)
+            let rest = stage.defaultY(for: .translate)
+            let previous = stage.lineY
+            stage.setImmediate(932, for: .translate, activeTab: origin, rememberAsDesired: false, holdLowerAt: rest)
+            XCTAssertEqual(stage.lineY, previous)
+            XCTAssertNil(stage.holdLowerAtY)
+
+            stage.setImmediate(932, for: .translate, activeTab: .translate, rememberAsDesired: false, holdLowerAt: rest)
+            XCTAssertEqual(stage.holdLowerAtY, rest)
+            stage.setDesiredY(rest, for: .translate, activeTab: .translate, reduceMotion: true)
+            XCTAssertEqual(stage.displayedY, rest, accuracy: 0.5)
+            XCTAssertNil(stage.holdLowerAtY)
+            stage.switchTab(to: .translate, reduceMotion: false)
+            XCTAssertEqual(stage.displayedY, rest, accuracy: 0.5)
+            XCTAssertNil(stage.tabMotion)
+        }
+    }
+
+    func testTabCallbacksCanArriveInEitherOrderAndDraggingCancelsMotion() {
+        let stage = SplitStageCoordinator()
+        stage.updateGeometry(size: CGSize(width: 430, height: 932), topInset: 59, bottomInset: 83, activeTab: .settings)
+        let origin = stage.lineY
+        stage.setDesiredY(411, for: .translate, activeTab: .translate)
+        XCTAssertEqual(stage.lineY, origin)
+        stage.switchTab(to: .translate, reduceMotion: false)
+        XCTAssertEqual(stage.tabMotion?.from, origin)
+        stage.setDesiredY(420, for: .translate, activeTab: .translate)
+        XCTAssertEqual(stage.tabMotion?.to, 420)
+        stage.setImmediate(351, for: .translate, activeTab: .translate)
+        XCTAssertNil(stage.tabMotion)
+        XCTAssertEqual(stage.displayedY, 351)
+        stage.switchTab(to: .dictionary, reduceMotion: true)
+        XCTAssertNil(stage.tabMotion)
+        stage.switchTab(to: .translate, reduceMotion: true)
+        XCTAssertEqual(stage.lineY, 351)
+    }
+}

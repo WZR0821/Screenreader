@@ -1,4 +1,5 @@
 import XCTest
+import UIKit
 
 /// 3.0.0 (55) end-to-end QA checklist & visual comparison suite.
 /// Covers all Section 6 real-device/simulator checks, all 21 bug-fix regressions,
@@ -26,6 +27,71 @@ final class Build55VisualAndFlowUITests: XCTestCase {
 
     private func wait(_ seconds: TimeInterval) {
         RunLoop.current.run(until: Date().addingTimeInterval(seconds))
+    }
+
+    func testPasteForgotPasswordCaption() {
+        checkPastedCaption("パスワードをお忘れの方 / Forgot password", expected: "忘记密码")
+    }
+
+    func testPasteSeeDetailsCaption() {
+        checkPastedCaption("詳細はこちら / See details", expected: "查看详情")
+    }
+
+    func testPasteBillCaption() {
+        checkPastedCaption("お会計 / Bill", expected: "结账")
+    }
+
+    private func checkPastedCaption(_ source: String, expected: String) {
+        UIPasteboard.general.setItems([["public.utf8-plain-text": source]],
+            options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(150)])
+        launch(["--fixture-module=ai", "--fixture-caption-paste"])
+        let paste = app.descendants(matching: .any)["pasteInput"].firstMatch
+        XCTAssertTrue(paste.waitForExistence(timeout: 8))
+        XCTAssertTrue(paste.isEnabled)
+        paste.tap()
+        let editor = app.textViews["sourceEditor"].firstMatch
+        let pasted = expectation(for: NSPredicate(format: "value == %@", source), evaluatedWith: editor)
+        wait(for: [pasted], timeout: 10)
+        shot(expected + "-系统粘贴")
+        app.buttons["translateButton"].firstMatch.tap()
+        let output = app.textViews["quickOutput"].firstMatch
+        let translated = expectation(for: NSPredicate(format: "value == %@", expected), evaluatedWith: output)
+        wait(for: [translated], timeout: 15)
+        XCTAssertEqual(editor.value as? String, source)
+        XCTAssertFalse(app.descendants(matching: .any)["errorBanner"].firstMatch.exists)
+        shot(expected + "-自动识别译中")
+        app.openTranslationHistory()
+        let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'historyRow-'"))
+        XCTAssertTrue(rows.firstMatch.waitForExistence(timeout: 8))
+        XCTAssertEqual(rows.count, 1)
+        shot(expected + "-翻译历史")
+    }
+
+    func testShoppingClipboardWithBilingualCheckout() {
+        let source = "数量  2  在庫  7\n\n購入手続きへ / Checkout"
+        let expected = "数量 2 库存 7\n去结算"
+        UIPasteboard.general.setItems([["public.utf8-plain-text": source]],
+            options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(150)])
+        launch(["--fixture-module=ai", "--fixture-checkout-paste"])
+        let paste = app.descendants(matching: .any)["pasteInput"].firstMatch
+        XCTAssertTrue(paste.waitForExistence(timeout: 8))
+        XCTAssertTrue(paste.isEnabled)
+        paste.tap()
+        let editor = app.textViews["sourceEditor"].firstMatch
+        let pasted = expectation(for: NSPredicate(format: "value == %@", source), evaluatedWith: editor)
+        wait(for: [pasted], timeout: 10)
+        shot("购物页-系统粘贴两行")
+        app.buttons["translateButton"].firstMatch.tap()
+        let output = app.textViews["quickOutput"].firstMatch
+        let translated = expectation(for: NSPredicate(format: "value == %@", expected), evaluatedWith: output)
+        wait(for: [translated], timeout: 15)
+        XCTAssertFalse(app.descendants(matching: .any)["errorBanner"].firstMatch.exists)
+        XCTAssertEqual(editor.value as? String, source)
+        shot("购物页-自动识别译中")
+        app.openTranslationHistory()
+        let row = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'historyRow-'")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 8))
+        shot("购物页-翻译历史")
     }
 
     /// Checklist Section 6:
@@ -284,7 +350,12 @@ final class Build55VisualAndFlowUITests: XCTestCase {
         XCTAssertTrue(versionLabel.contains("3.0.1（56）"), versionLabel)
         XCTAssertTrue(versionLabel.contains("（"), "Version label must include build number: \(versionLabel)")
         app.buttons["settingsFlowNode-action"].firstMatch.tap()
-        wait(0.35)
+        XCTAssertTrue(app.waitForPage("操作按钮", timeout: 5))
+        app.goBack()
+        app.buttons["settingsFlowNode-target"].firstMatch.tap()
+        XCTAssertTrue(app.waitForPage("翻译偏好", timeout: 5))
+        app.goBack()
+        XCTAssertTrue(app.buttons["fullScreenShortcutLink"].firstMatch.waitForExistence(timeout: 5))
         shot("B55-12-设置")
 
         // Fix #20: All 9 settings row identifiers must exist AND be hittable directly!

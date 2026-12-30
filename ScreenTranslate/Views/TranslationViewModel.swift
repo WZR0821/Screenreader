@@ -87,6 +87,7 @@ final class TranslationViewModel: ObservableObject {
         // The picker owns restarting; a settings change alone sends nothing.
         languageChanges = store.$settings.removeDuplicates {
             $0.source == $1.source && $0.target == $1.target && $0.smartTarget == $1.smartTarget
+                && $0.keepChineseTarget == $1.keepChineseTarget
                 && $0.languagePriority == $1.languagePriority && $0.enabledLanguages == $1.enabledLanguages
         }.dropFirst().sink { [weak self] _ in
             guard let self, self.isTranslating else { return }

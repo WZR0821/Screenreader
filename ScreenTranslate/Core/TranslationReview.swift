@@ -30,6 +30,9 @@ enum TranslationReview {
         // The isolated paragraph needs its original language context, rather
         // than whichever source the user has selected since this translation.
         settings.source = result.sourceChoice ?? SourceLanguage.allCases.first { $0 != .automatic && $0.title == result.sourceLanguages } ?? .automatic
+        // The saved target is fixed for a correction. An isolated control
+        // no longer has its neighbouring Japanese rows to trigger the check.
+        settings.keepChineseTarget = target == .simplifiedChinese && settings.source == .automatic
         return settings
     }
 
@@ -59,6 +62,14 @@ enum TranslationReview {
         // single-row edit must not commit that fallback over the saved answer.
         guard replacement.untranslated != true, let original = replacement.original else {
             throw TranslationError.incompleteLayout
+        }
+        guard !ScreenLabels.invalidShortAnswer(original, replacement.text) else {
+            throw TranslationError.incompleteLayout
+        }
+        if result.resolvedTarget == .simplifiedChinese,
+           result.sourceChoice == .automatic || result.imageMode == .text || result.module == .image,
+           APIClient.checkedChinese([replacement]).first?.untranslated == true {
+            throw TranslationError.unexpectedLanguage
         }
         let source = try sourceBlock(in: result, blockID: blockID, correctedText: original)
         guard replacement.id == blockID, replacement.kind == source.kind,
@@ -91,11 +102,19 @@ enum TranslationReview {
         // one paragraph cannot resolve that failure for the whole document.
         let completed = result.hasMissingRows && !updated.hasMissingRows
         if completed { updated.localRecovery = nil }
+        // Missing translations independently keep the result incomplete.
+        // Resolve the numeric hold on the edit that fixes the last price,
+        // even if another row still needs translation. Never clear an
+        // unrelated coverage hold merely because the last gap was filled.
+        if result.unverifiedCoverage == true, result.unpairedSourceBlocks == nil, oldNumbers != nil {
+            updated.unverifiedCoverage = after.contains { $0.checkNumbers == true } ? true : nil
+        }
         func notes(_ text: String?) -> String? {
             let lines = text?.components(separatedBy: "\n").compactMap { line -> String? in
                 if line == oldNumbers { return nil }
                 if line == oldFiles { return ScreenFilenames.missingWarning(for: after) }
                 if line == oldLines { return NumberedLines.missingWarning(for: after) }
+                if line == ChineseScreen.missingWarning { return ChineseScreen.missingWarning(for: after) }
                 if !updated.hasMissingRows && line == LocalWork.missingWarning { return nil }
                 if completed && line.hasPrefix(LocalWork.partialWarningPrefix) { return nil }
                 return line

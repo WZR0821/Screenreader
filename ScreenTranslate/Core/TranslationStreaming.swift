@@ -54,6 +54,7 @@ struct TranslationStreamAccumulator {
         case .chatCompletions:
             guard let choice = (event["choices"] as? [[String: Any]])?.first else { break }
             if let delta = choice["delta"] as? [String: Any] {
+                if let reason = delta["refusal"] as? String, !reason.isEmpty { refused = true }
                 // Reasoning deltas (e.g. reasoning_content) are never shown.
                 if let value = delta["content"] as? String { text += value }
                 else if let parts = delta["content"] as? [[String: Any]] {
@@ -62,10 +63,12 @@ struct TranslationStreamAccumulator {
             }
             if let reason = choice["finish_reason"] as? String {
                 ended = true
-                if reason != "stop" { incomplete = true }
+                if reason == "content_filter" { refused = true }
+                else if reason != "stop" { incomplete = true }
             }
         case .responses:
             switch event["type"] as? String {
+            case "response.refusal.delta", "response.refusal.done": refused = true
             case "response.output_text.delta":
                 if let value = event["delta"] as? String { text += value }
             case "response.completed", "response.done":
@@ -88,7 +91,8 @@ struct TranslationStreamAccumulator {
 
     func finish() throws -> TranslationOutput {
         if incomplete { throw TranslationError.incompleteTranslation }
-        if refused || failed { throw TranslationError.emptyResponse }
+        if refused { throw TranslationError.modelRefused }
+        if failed { throw TranslationError.modelFailed }
         let clean = TranslationFormatting.normalized(text)
         guard !clean.isEmpty else { throw TranslationError.emptyResponse }
         // The connection closed before the provider finished.

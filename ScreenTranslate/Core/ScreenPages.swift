@@ -981,6 +981,10 @@ struct ScreenPages {
             return !hasPeriod && !isList && !t.text.contains(":") && !t.text.contains("：")
         }
         guard shortLines.count >= 6, shortLines.count * 10 >= texts.count * 6 else { return false }
+        // Left-aligned controls do not always have a filled button or a border.
+        // Look for several different whole labels, so a repeated refrain can still be verse.
+        if ScreenLabels.isControlList(shortLines.map { texts[$0].text }) { return false }
+
         // Exclude short factual notes/logs packed with dates, quantities, or metrics.
         let numericLines = shortLines.filter { texts[$0].text.contains(where: \.isNumber) }.count
         guard numericLines * 3 < shortLines.count else { return false }

@@ -4,6 +4,8 @@
 > **本 APP 由 Claude Fable 5.2 及 Opus 5.5 开发完成。**
 >
 > 3.0.0 的界面重做和复验由 GPT-6.3 Astra 完成。
+>
+> 3.0.2 的功能改进、修复和复验由 GPT（Codex）完成。
 
 读屏可以在 iPhone 上查词、翻译文字和截图。长按操作按钮可翻译当前画面，也可以在 App 里输入文字、粘贴、拍照或选图。界面为中文，支持简体中文、英语、日语、韩语、法语、德语、西班牙语、俄语和繁体中文。
 
@@ -11,7 +13,7 @@
 
 | 平台 | 当前版本 | 开发者 | 许可 |
 |---|---|---|---|
-| iOS 18+（iPhone） | 3.0.1（build 56） | Jerry Wong | [MIT](LICENSE) |
+| iOS 18+（iPhone） | 3.0.2（build 57） | Jerry Wong | [MIT](LICENSE) |
 
 ## 主要功能
 
@@ -43,7 +45,8 @@
 - 原文语言选“自动识别”、内容又已经是所选的目标语言时，按优先顺序改译成另一种语言。默认顺序是 中文 › 日语 › 英语：目标语言是中文时输入中文，译成日语。
 - 顺序在“设置 → 翻译偏好 → 语言优先级”里拖动调整，也可以关掉“自动改译”。所选的目标语言不会被改掉。
 - 翻译页的译文区会显示本次实际的目标语言。手动指定了原文语言，或者内容是中日文分量相当的混排、繁体中文时，都按所选的目标语言翻译。
-- 截图、照片、操作按钮和识图按画面的主要内容判断，链接、@账号和界面上的短标签不算：中文手机上的日语截图、目标是日语时，译成中文。主要内容是排在第一位的语言（默认中文）时，要整张都是这种语言才改译，以免漏译夹在里面的外语。
+- 在 App 内选「自动识别 → 简体中文」时，可以在「设置 → 翻译偏好」开启「固定译成简体中文」。同一张图里的日语和英语都会译成中文，已有的中文保留原样。
+- 没有固定翻译方向时，截图和照片按画面主要内容判断，忽略链接、账号和界面上的短标签。主要内容是优先级最高的语言（默认中文）时，要整张图都是这种语言才改译。
 - 判断在本机完成，不发请求。规则和例子见 [1.3.4 更新说明](Docs/Release-1.3.4/更新说明.md) 和 [1.4.0 更新说明](Docs/Release-1.4.0/更新说明.md)。
 
 ### 识字与专业排版
@@ -56,7 +59,7 @@
 
 在翻译页点原文或译文里的词，两边会标出对应内容。第一次为某段做词语对照时，如果配了 API Key，读屏会把相关的原文和译文片段交给模型匹配。成功后可复用这次匹配。没有密钥时用本机的句子对照。
 
-在译文详情里可以逐段核对，查看原文和对应的截图区域。修正原文后只重译对应段落或表格行。记录里不保存原图，从历史记录打开时只能核对文字。
+在译文详情里可以逐段核对，查看原文和对应的截图区域。修正原文后只重译对应段落或表格行。之后换语言、重译整张图或从历史记录重开，仍沿用改过的原文。记录里不保存原图，从历史记录打开时只能核对文字。
 
 ### 日语注音
 
@@ -68,6 +71,7 @@
 
 ### 操作按钮与全文阅读
 
+- **单独选择翻译方向**　操作按钮和「读屏文字」默认译成简体中文。比如在 App 里用中文写日语消息，按操作按钮看日英混排的网页，得到的仍是中文。关闭「设置 → 操作按钮 → 操作按钮固定译成简体中文」后，快捷指令跟随翻译页。单张截图里换语言、重译都不会改变翻译页的选择。
 - **截屏翻译**　iOS 26 可在「设置 → 操作按钮」安装「读屏弹窗」。卡片里可切换语言、重译和对照原文。「完成」收起卡片，「查看详情」打开全文。复制了文字时，运行「读屏文字」即可跳过截图。
 - **阅读长文**　卡片按阅读设置排字，超过系统高度时先显示开头。点「查看详情」接着读，不用缩小字号。全文里可以横滑宽表、切换语言、重译和分享。分享附有截图的文稿时，原图也会一起发出。
 - **本次换语言**　在卡片或全文里选择本次的原文和译文语言。重译后保留这次的对照选择，全局默认语言不变。
@@ -100,7 +104,7 @@
 
 ## 下载与安装
 
-在 [GitHub Releases](https://github.com/WZR0821/Screenreader/releases/tag/v3.0.1) 下载 `Screenreader-iOS-v3.0.1-build56-unsigned.ipa`。这是 iPhone 用的未签名 Release 包，含文字共享和默认翻译两个扩展。请先核对 SHA-256，再用支持这些扩展的工具自行签名安装。
+在 [GitHub Releases](https://github.com/WZR0821/Screenreader/releases/tag/v3.0.2) 下载 `Screenreader-iOS-v3.0.2-build57-unsigned.ipa`。这是 iPhone 用的未签名 Release 包，含文字共享和默认翻译两个扩展。请先核对 SHA-256，再用支持这些扩展的工具自行签名安装。
 
 使用 SideStore 时，请选安装源里的兼容包。它带本地临时签名，安装时仍要重签。开发者也可按下文自行构建。
 
@@ -132,7 +136,7 @@ xcodebuild build -project ScreenTranslate.xcodeproj -scheme ScreenTranslate \
 
 python3 Scripts/package_unsigned_ipa.py --sidestore \
   work/DeviceBuild/Build/Products/Release-iphoneos/ScreenTranslate.app \
-  work/Release-3.0.1/Screenreader-iOS-v3.0.1-build56-sidestore.ipa
+  work/Release-3.0.2/Screenreader-iOS-v3.0.2-build57-sidestore.ipa
 ```
 
 去掉 `--sidestore` 可生成含两个扩展的未签名包。用 `--sidestore --no-extensions` 可生成不占用额外扩展 App ID 的备用包。完整 Xcode 工程保留两个扩展。
@@ -141,7 +145,7 @@ python3 Scripts/package_unsigned_ipa.py --sidestore \
 
 ```sh
 xcrun simctl list devices available
-export SR_BUILD_DIR="$(mktemp -d /tmp/Screenreader.XXXXXX)"
+export SR_BUILD_DIR="$(mktemp -d)"
 bash Scripts/regression.sh "$SIMULATOR_UDID" -only-testing:ScreenTranslateTests
 SR_REUSE_BUILD=1 bash Scripts/regression.sh "$SIMULATOR_UDID" -only-testing:ScreenTranslateUITests
 ```
@@ -164,6 +168,7 @@ SR_REUSE_BUILD=1 bash Scripts/regression.sh "$SIMULATOR_UDID" -only-testing:Scre
 
 ## 版本记录
 
+- **3.0.2（57）**　操作按钮可单独固定译成简体中文。改善日英混排、短按钮和漏译检查，保留手动修正的原文，优化设置页和切页动效。详见[更新记录](Docs/CHANGELOG.md)。
 - **3.0.1（56）**　修复首次输入时字号变小、键盘难以收起的问题。识图翻译时，同一栏的标题、说明和参数按原图对齐。加强漏译和数字检查，修复快速翻译重译时切换引擎的问题。详见[更新记录](Docs/CHANGELOG.md)。
 - **3.0.0（55）**　重做词典、翻译和设置界面。原文和译文上下对照，支持点词联动、长按选字和拖动分隔线。卡片、全文和 App 内阅读共用截图排版。详见[逐版更新记录](Docs/CHANGELOG.md)。
 
@@ -209,7 +214,7 @@ SR_REUSE_BUILD=1 bash Scripts/regression.sh "$SIMULATOR_UDID" -only-testing:Scre
 - 模糊、微小竖排和艺术字可能识别不全；可点“让 AI 看图”，模型也不应猜补无法辨认的文字。
 - 全文窗口使用系统 Quick Look，其关闭工具栏、推荐应用和高度由 iOS 控制；工具栏被收起时轻点页面可以让它重新出现，这是系统的行为。
 - 图片中的装饰、头像和极小文字有时会误识别。聊天的左右位置、表格列和价格也可能需要手动核对。
-- 文件名开头的词偶尔会被翻译。日语把几个操作连在一起写，或译文把同一个操作重复两次时，读屏可能漏掉一步而没有提示。请核对完整文件名和操作顺序。
+- 补译后仍可能保存带警告的错误金额，文件名开头的词可能被当成指令，连续的操作步骤可能漏译或重复，两种语言写的不同菜单项也可能被合成一项，请对照原文核对。
 - 快速翻译需要苹果提供的语言包。模拟器无法验证真机上的系统翻译效果。本版没有在真机上验证安装、覆盖升级、操作按钮或 VoiceOver。
 - 日汉词库的中文释义由 AI 批量生成，可能有不准的地方；词典卡上注明了来源。“AI 查词”和词条的 AI 按钮写的内容也来自模型，可能有错，卡片上都标明“由 AI 生成”。
 - GitHub 提供未签名 IPA，安装前需要自行签名。

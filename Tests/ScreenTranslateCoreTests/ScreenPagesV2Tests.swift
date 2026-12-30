@@ -1076,6 +1076,79 @@ final class ScreenPagesV2Tests: XCTestCase {
         return ScreenArrangement.read(rec, aspect: Double(page.height) / Double(page.width), pixels: ScreenPixels(img))
     }
 
+    /// Single column. Vision's tight boxes can make Latin capitals much shorter than
+    /// the Japanese instructions next to them, even with the same point size.
+    private func mixedRows(_ samples: [(String, Double, Double)]) -> ScreenArrangement.Result {
+        let lines = samples.enumerated().map { index, sample in
+            let (text, height, em) = sample
+            return Line(text: text, x: 0.05, y: 1 - (90 + 140 * Double(index) + height) / 1400,
+                        width: ScreenArrangement.units(text) * em / 1200, height: height / 1400,
+                        confidence: 1, slope: 0)
+        }
+        return arrange(Page(width: 1200, height: 1400, lines: lines))
+    }
+
+    func testShortControlLabelsAreNotLyrics() throws {
+        let controls = ["Sign in", "SETTINGS", "Notifications", "Privacy", "Help"]
+        let samples = [("ご利用案内", 54.0, 54.0)] + controls.map { ($0, 32.0, 44.0) } + [("予約を確認してください。", 42.0, 44.0)]
+        let result = mixedRows(samples)
+        XCTAssertEqual(result.page, .plain)
+        let column = Array(result.rows.joined())
+        XCTAssertEqual(column.map(\.text), samples.map { $0.0 })
+        let top = try XCTUnwrap(column.first)
+        XCTAssertTrue(top.heading && top.bold)
+        for item in column {
+            XCTAssertFalse(item.stanza)
+            XCTAssertEqual(item.edge, .left)
+            XCTAssertEqual(item.line, top.line, accuracy: 0.001)
+        }
+        XCTAssertTrue(column.dropFirst().allSatisfy { !$0.heading && !$0.bold })
+    }
+
+    func testShortSwitchAndNavigationMenuKeepsOneLeftEdge() throws {
+        let rows: [(String, Double, Double)] = [
+            ("操作メニュー", 55, 56), ("次へ", 45, 48), ("GO", 41, 48),
+            ("ON", 43, 48), ("OFF", 43, 48), ("Track order", 44, 48),
+            ("Refund・キャンセルについて", 43, 48), ("ID A102", 37, 48)
+        ]
+        let result = mixedRows(rows)
+        XCTAssertEqual(result.page, .plain)
+        let column = Array(result.rows.joined())
+        XCTAssertEqual(column.map(\.text), rows.map { $0.0 })
+        let first = try XCTUnwrap(column.first)
+        XCTAssertTrue(first.heading && first.bold)
+        for item in column {
+            XCTAssertEqual(item.edge, .left)
+            XCTAssertEqual(item.line, first.line, accuracy: 0.001)
+            XCTAssertFalse(item.stanza)
+        }
+        XCTAssertFalse(ScreenLabels.isControlList(["GO", "Go", "go", "ON", "on", "On"]))
+        XCTAssertFalse(ScreenLabels.isControlList(["Go home", "Always on", "Turn off", "Go on", "Go", "Home"]))
+    }
+
+    func testRepeatedWordDoesNotTurnVerseIntoAMenu() {
+        let verse = ["Home", "Along the road", "Home", "Beneath the moon", "Home", "Beyond the hill", "Home"]
+        let result = mixedRows(verse.map { ($0, 40.0, 43.0) })
+        XCTAssertEqual(result.page, .lyrics)
+        XCTAssertEqual(result.rows.joined().map(\.text), verse)
+    }
+
+    func testJapaneseSentencesBetweenLatinRowsAreNotHeadings() throws {
+        let entries: [(String, Double, Double)] = [
+            ("ご予約の詳細", 54, 55), ("Breakfast included", 32, 44),
+            ("朝食は7時からです。", 42, 44), ("Room information", 32, 45),
+            ("Free cancellation", 32, 43), ("前日の18時まで変更できます。", 42, 44)
+        ]
+        let result = mixedRows(entries)
+        let column = Array(result.rows.joined())
+        XCTAssertEqual(column.map(\.text), entries.map { $0.0 })
+        XCTAssertTrue(try XCTUnwrap(column.first).heading)
+        for item in column.dropFirst() {
+            XCTAssertFalse(item.heading, item.text)
+            XCTAssertFalse(item.bold, item.text)
+        }
+    }
+
     /// Rework #1: top row of page >= 1.2x body height must always be bold heading.
     func testRework01TopRowTitlesAreAlwaysHeadingAndBold() throws {
         let pages = try loadPages()
@@ -1156,7 +1229,7 @@ final class ScreenPagesV2Tests: XCTestCase {
         let formRes = try arrangeV1(formV1, imageURL: fixturesRoot.appendingPathComponent(formV1.image ?? "登录表单"))
         XCTAssertTrue(formRes.rows.joined().first(where: { $0.text == "登録する" })?.pill == true, "Primary submit button must remain pill")
 
-        let privateDir = URL(fileURLWithPath: "/Volumes/T9/开发/Temp/Builds/读屏翻译/54-lab/private")
+        let privateDir = ScreenTestAssets.privatePages
         if FileManager.default.fileExists(atPath: privateDir.appendingPathComponent("pages.json").path) {
             let privPages = try JSONDecoder().decode([String: V1Page].self, from: Data(contentsOf: privateDir.appendingPathComponent("pages.json")))
             if let mcd = privPages["麦当劳"] {
@@ -1292,7 +1365,7 @@ final class ScreenPagesV2Tests: XCTestCase {
     /// Rework #8: secondary/quiet text with no original stays grey in paired mode.
     func testRework08UntranslatedQuietTextStaysGreyWhenPaired() throws {
         let pages = try loadPages()
-        let imgV2Dir = URL(fileURLWithPath: "/Volumes/T9/开发/Temp/Builds/读屏翻译/54-lab/img-v2")
+        let imgV2Dir = ScreenTestAssets.root.appendingPathComponent("img-v2")
         let check1ImgURL = imgV2Dir.appendingPathComponent("checklist_01_std_zh.png")
         let check1Pixels: ScreenPixels? = FileManager.default.fileExists(atPath: check1ImgURL.path)
             ? ScreenPixels(try loadImage(check1ImgURL)) : nil

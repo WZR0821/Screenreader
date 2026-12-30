@@ -27,6 +27,9 @@ struct ReadingBlock: Codable, Equatable, Identifiable, Sendable {
     var missingLine: Bool? = nil
     /// Zero-based positions in the original OCR row. Plain text uses the part ID.
     var untranslatedCells: [Int]? = nil
+    /// Only present on unfinished local rows. A retry may need another
+    /// language pack for the other half of the same cell.
+    var translatedFragments: [String: String]? = nil
     /// Where it sits on its screen; results from before 3.0.0 (54) have none.
     var place: ScreenPlace? = nil
 

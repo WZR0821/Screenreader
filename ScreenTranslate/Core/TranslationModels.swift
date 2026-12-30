@@ -241,6 +241,35 @@ enum SourceLanguage: String, Codable, CaseIterable, Identifiable {
                                             "es-ES", "it-IT", "pt-BR", "ja-JP", "zh-Hans", "zh-Hant"]
 }
 
+/// Only carry the chosen languages through the image handoff. Never write
+/// them back to the editor or keep a copy of the provider configuration.
+struct ActionLanguages: Sendable {
+    let source: SourceLanguage
+    let target: TargetLanguage
+    let smart: Bool
+    let keepChinese: Bool
+
+    func applying(to settings: AppSettings) -> AppSettings {
+        var copy = settings
+        copy.source = source
+        copy.target = target
+        copy.smartTarget = smart
+        copy.keepChineseTarget = keepChinese
+        return copy
+    }
+}
+
+extension AppSettings {
+    var actionLanguages: ActionLanguages {
+        if actionToChinese && enabledLanguages.contains(.simplifiedChinese) {
+            return ActionLanguages(source: .automatic, target: .simplifiedChinese, smart: false, keepChinese: true)
+        }
+        return ActionLanguages(source: source, target: target, smart: smartTarget, keepChinese: keepChineseTarget)
+    }
+
+    var forAction: AppSettings { actionLanguages.applying(to: self) }
+}
+
 /// The three parts of the translation page.
 enum AppModule: String, Codable, CaseIterable, Identifiable, Sendable {
     case quick, ai, image
@@ -522,6 +551,10 @@ struct AppSettings: Codable, Equatable {
     var languagePriority: [TargetLanguage] = AppSettings.defaultLanguagePriority
     /// Applies `languagePriority` when the source is 自动识别.
     var smartTarget: Bool = true
+    /// Applies only to automatic source + Simplified Chinese. Existing priority order stays intact.
+    var keepChineseTarget = false
+    /// The Action Button can translate into Chinese while the editor stays Chinese → Japanese.
+    var actionToChinese = true
     var tone: TranslationTone = .natural
     var glossary: String = ""
     // Keys use stable mode IDs; labels and the app name may change independently.
@@ -628,7 +661,7 @@ struct AppSettings: Codable, Equatable {
         case mode, quickEngine, askModeInShortcuts, cacheTranslations, imageOverlay
         case translationService, historyLimit, appearance, accentTheme, customAccent, reader, modePrompts
         case activeProvider, providerList = "providers"
-        case languagePriority, smartTarget
+        case languagePriority, smartTarget, keepChineseTarget, actionToChinese
         case defaultModule, aiLayout, imageEngine, visualProofread, enabledLanguages, sourceLanguage
         case lastModule, dictionaryModel, actionNotification, actionLanguagePicker
         case dictionaryTextStep, translationTextSize
@@ -656,6 +689,8 @@ struct AppSettings: Codable, Equatable {
         let savedPriority = try values.decodeIfPresent([String].self, forKey: .languagePriority) ?? []
         languagePriority = savedPriority.compactMap(TargetLanguage.init(rawValue:))
         smartTarget = try values.decodeIfPresent(Bool.self, forKey: .smartTarget) ?? true
+        keepChineseTarget = try values.decodeIfPresent(Bool.self, forKey: .keepChineseTarget) ?? false
+        actionToChinese = try values.decodeIfPresent(Bool.self, forKey: .actionToChinese) ?? true
         tone = try values.decodeIfPresent(TranslationTone.self, forKey: .tone) ?? .natural
         glossary = try values.decodeIfPresent(String.self, forKey: .glossary) ?? ""
         let legacyPrompt = try values.decodeIfPresent(String.self, forKey: .customPrompt) ?? ""
@@ -748,6 +783,8 @@ struct AppSettings: Codable, Equatable {
         try values.encode(reader, forKey: .reader)
         try values.encode(languagePriority.map(\.rawValue), forKey: .languagePriority)
         try values.encode(smartTarget, forKey: .smartTarget)
+        try values.encode(keepChineseTarget, forKey: .keepChineseTarget)
+        try values.encode(actionToChinese, forKey: .actionToChinese)
     }
 
     mutating func swapLanguages() {
@@ -878,10 +915,15 @@ struct TranslationResult: Codable, Equatable, Identifiable {
     var hasReviewedSource: Bool? = nil
     var manuallyTranslated: Bool? = nil
     var localRecovery: LocalRecovery? = nil
+    // Optional so earlier history records decode without a migration.
+    var unverifiedCoverage: Bool? = nil
+    // Input only. Untagged output has no trustworthy overlay positions,
+    // but the next reader request still needs the original OCR boundaries.
+    var unpairedSourceBlocks: [ReadingBlock]? = nil
 
     var needsLanguagePack: Bool { localRecovery == .pack }
     var hasMissingRows: Bool { blocks?.contains { $0.untranslated == true } == true }
-    var incomplete: Bool { localRecovery != nil || hasMissingRows }
+    var incomplete: Bool { localRecovery != nil || hasMissingRows || unverifiedCoverage == true }
 
     var resolvedTarget: TargetLanguage? { targetChoice ?? TargetLanguage.named(target) }
     var detectedSource: TargetLanguage? { sourceChoice?.targetLanguage ?? TargetLanguage.named(sourceLanguages) }
@@ -903,6 +945,7 @@ struct TranslationOutput: Equatable, Sendable {
     var warning: String?
     var blocks: [ReadingBlock]? = nil
     var engine: String? = nil
+    var unverifiedCoverage = false
 }
 
 enum TranslationError: LocalizedError, Equatable {
@@ -914,7 +957,7 @@ enum TranslationError: LocalizedError, Equatable {
     /// The provider reported an error after a streamed reply had started.
     case streamFailure(String)
     case incompleteLayout, imageRequired, systemUnavailable
-    case modeUnavailable, incompleteTranslation
+    case modeUnavailable, incompleteTranslation, modelRefused, modelFailed
     case systemLanguageUnsupported, incompleteSystemTranslation
     case reviewUnavailable, reviewConflict, reviewColumns
     /// 2.3: 用通知显示结果 is on but 读屏 may not show notifications.
@@ -947,6 +990,8 @@ enum TranslationError: LocalizedError, Equatable {
         case .visionUnsupported: return "当前模型不支持看图。请到“设置 › AI 大模型”换一个能看图的模型。"
         case .malformedResponse: return "接口返回格式不兼容。请检查接口格式、API 地址和模型名称。"
         case .unexpectedLanguage: return "模型未按所选目标语言输出，请重试或更换模型。"
+        case .modelRefused: return "模型拒绝了本次翻译。可选择本机翻译或调整原文。"
+        case .modelFailed: return "翻译服务未能完成本次请求，请稍后再试。"
         case .emptyResponse: return "模型没有返回译文。请换一个模型，或稍后重试。"
         case .http(let status): return Self.httpMessage(status)
         case .httpDetail(let status, let detail): return Self.httpMessage(status) + "\n服务商原话：\(detail)"
@@ -1121,5 +1166,30 @@ extension TranslationResult {
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
         if !source, incomplete, !text.contains("〔未译〕") { return "〔未译〕" + text }
         return text
+    }
+}
+
+extension TranslationError {
+    /// These failures happen after OCR. Respect authentication, validation
+    /// and cancellation errors instead of turning them into translation data.
+    var retryableResult: Bool {
+        switch self {
+        case .emptyResponse, .modelRefused, .modelFailed, .malformedResponse, .timeout, .network,
+             .incompleteTranslation, .incompleteLayout, .unexpectedLanguage, .streamFailure: return true
+        case .http(let status), .httpDetail(let status, _): return status == 429 || status >= 500
+        default: return false
+        }
+    }
+
+    var recoveryMessage: String {
+        switch self {
+        case .emptyResponse: return "模型返回了空白内容。已保留原文，可重新翻译。"
+        case .modelRefused: return "模型拒绝了本次翻译。已保留原文，可在快速页用本机翻译。"
+        case .timeout: return "翻译超时，已保留原文。"
+        case .network: return "网络连接中断，已保留原文。"
+        case .incompleteTranslation: return "译文被截断，已保留原文。"
+        case .incompleteLayout, .unexpectedLanguage: return "回复与原文段落或目标语言不符，已保留原文。"
+        default: return "翻译服务未完成请求，已保留原文。"
+        }
     }
 }
